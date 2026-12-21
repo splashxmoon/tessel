@@ -15,7 +15,7 @@ let side = polygon([
     [-l, 6], [-l, bonnet * 0.72], [-l + 10, bonnet * 0.9], [start, bonnet],
     [top, h], [l - tail, h], [l, bonnet * 1.05], [l, 8], [l - 6, 5], [-l + 6, 5]
 ]).fillet(3);
-let body = side.extrude(width).rotate(90, 0, 0).on_bed().move(0, 0, 5);
+let body = side.extrude(width).rotate(90, 0, 0).on_bed().move(0, 0, h * 0.18);
 let wheel = cylinder(h * 0.2, 11).rotate(90, 0, 0);
 let car = body;
 for x in [-l * 0.62, l * 0.6] {

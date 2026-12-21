@@ -1,5 +1,12 @@
 //! Tessel: parametric CAD, 3D-print preparation and airflow simulation,
 //! usable from the desktop app, the command line or by AI agents.
+pub mod agent;
+pub mod api;
+pub mod bambu;
+pub mod cfd;
 pub mod export;
 pub mod mesh;
+pub mod print;
+pub mod raster;
 pub mod script;
+pub mod slicer;

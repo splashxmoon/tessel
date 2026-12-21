@@ -1,0 +1,104 @@
+/** The Rust core. In the app it is a direct call; in the browser (development) a local server. */
+type Tauri = { core: { invoke<T>(cmd: string, args?: Record<string, unknown>): Promise<T> } };
+const tauri = (window as unknown as { __TAURI__?: Tauri }).__TAURI__;
+export const inApp = !!tauri;
+
+async function http(kind: string, name: string, args: unknown) {
+  const r = await fetch(`/api/${kind}/${name}`, { method: "POST", body: JSON.stringify(args ?? {}) });
+  if (!r.ok) throw new Error(await r.text());
+  return r;
+}
+const fail = (e: unknown) => new Error(e instanceof Error ? e.message : String(e));
+
+export async function call<T = null>(name: string, args: Record<string, unknown> = {}): Promise<T> {
+  try {
+    if (tauri) return await tauri.core.invoke<T>("call", { name, args });
+    return (await (await http("call", name, args)).json()) as T;
+  } catch (e) {
+    throw fail(e);
+  }
+}
+export async function bin(name: string): Promise<ArrayBuffer> {
+  try {
+    if (tauri) return await tauri.core.invoke<ArrayBuffer>("bin", { name });
+    return await (await http("bin", name, {})).arrayBuffer();
+  } catch (e) {
+    throw fail(e);
+  }
+}
+/** Ask where to save or what to open. Null when the person cancels. */
+export const pickSave = (name: string) => shell<string | null>("pick_save", { name });
+export const pickOpen = (kind: "rhai" | "dxf" = "rhai") => shell<string | null>("pick_open", { kind });
+export const openUrl = (url: string) => shell<null>("open_url", { url });
+/** Show a file in Finder, or open it in the program that owns it. */
+export const reveal = (path: string) => shell<null>("reveal", { path });
+async function shell<T>(name: string, args: Record<string, unknown>): Promise<T> {
+  try {
+    if (tauri) return await tauri.core.invoke<T>(name, args);
+    return (await (await http("shell", name, args)).json()) as T;
+  } catch (e) {
+    throw fail(e);
+  }
+}
+
+export type Vec3 = [number, number, number];
+export type Param = { name: string; value: number; min: number; max: number; whole: boolean };
+export type ModelInfo = {
+  parts: { name: string; color: Vec3; triangles: number }[];
+  params: Param[];
+  log: string[];
+  min: Vec3;
+  max: Vec3;
+  volume: number;
+};
+export type Machine = { name: string; bed: Vec3; bambu: boolean };
+export type Material = { name: string; density: number; nozzle: number; bed: number };
+export type Issue = { level: "stop" | "warn" | "ok"; title: string; detail: string };
+export type Check = {
+  size: Vec3; volume_cm3: number; solid_grams: number; bed_contact_mm2: number;
+  overhang_mm2: number; thinnest_mm: number; bodies: number; issues: Issue[];
+};
+export type Account = { id: string; tool: string; label: string; dir: string; ready: boolean; detail: string };
+export type ChatItem = {
+  kind: "say" | "step" | "error";
+  who?: "You" | "Designer" | "Reviewer";
+  text?: string;
+  id?: number; name?: string; summary?: string; input?: string; output?: string; error?: string;
+  state?: "running" | "success" | "error"; at?: number; took?: number;
+};
+export type FlowReport = {
+  drag_n: number; lift_n: number; side_n: number; cd: number; cl: number; frontal_area_mm2: number;
+  reynolds: number; reynolds_simulated: number; unsteadiness: number; settled: boolean;
+  grid: Vec3; cell_mm: number; seconds: number; notes: string[];
+};
+export type PrinterStatus = {
+  online: boolean; state: string; percent: number; minutes_left: number; layer: number; layers: number;
+  nozzle: number; nozzle_target: number; bed: number; bed_target: number; file: string; error: string;
+  ams: { slot: number; material: string; color: string }[];
+};
+export type PrinterState = {
+  printer: { name: string; ip: string; serial: string; model: string; has_code: boolean } | null;
+  busy: string; error: string | null; status: PrinterStatus | null;
+};
+export type Poll = {
+  slice: { running: boolean; error: string | null; summary: { layers: number; minutes: number; grams: number; metres: number } | null };
+  flow: { running: boolean; progress: number; history: [number, number][]; field: number; report: FlowReport | null; error: string | null; direction: string };
+  chat: { running: boolean; status: string; from: number; items: ChatItem[]; rev: number; script: string | null; draw: { id: number; script: string } | null };
+  printer: PrinterState;
+};
+export type Start = {
+  version: string; script: string | null; drawing: unknown; prefs: Prefs | null; examples: { name: string; script: string }[];
+  language: string; machines: Machine[]; materials: Material[]; slicer: string | null; printer: PrinterState;
+};
+export type SliceSettings = { layer: number; walls: number; infill: number; shells: number; supports: boolean; brim: boolean; speed: number };
+export type FlowSettings = { direction: string; speed: number; fluid: string; cells: number; ground: boolean; passes: number };
+export type Prefs = {
+  machine: string; material: string; slice: SliceSettings; flow: FlowSettings;
+  account: string; model: string; review: boolean;
+};
+export const DEFAULTS: Prefs = {
+  machine: "Bambu Lab A1", material: "PLA",
+  slice: { layer: 0.2, walls: 3, infill: 15, shells: 4, supports: false, brim: false, speed: 100 },
+  flow: { direction: "+x", speed: 20, fluid: "air", cells: 32, ground: false, passes: 2 },
+  account: "", model: "", review: true,
+};

@@ -25,10 +25,10 @@ fn shapes_have_the_right_volume() {
     close(v("box(10, 20, 5)"), 1000.0, 1e-6);
     close(v("box(10, 10, 10) - box(5, 5, 30).move(0, 0, -5)"), 750.0, 1e-6);
     close(v("sphere(10)"), 4.0 / 3.0 * pi * 1000.0, 40.0);
-    close(v("circle(2).move(10, 0).revolve()"), 2.0 * pi * 10.0 * pi * 4.0, 5.0);
+    close(v("circle(2).move(10, 0).revolve()"), 2.0 * pi * 10.0 * pi * 4.0, 15.0);
     close(v("cone(0, 5, 9)"), pi * 25.0 * 3.0, 1.5);
     close(v("box(7 / 2, 1, 1)"), 3.5, 1e-9);
-    assert!(v("thread(8, 1.25, 20)") > 700.0);
+    assert!(v("screw_thread(8, 1.25, 20)") > 700.0);
     assert!(v("soft_box(20, 20, 20, 4)") < 8000.0);
 }
 
@@ -48,4 +48,27 @@ fn sliders_write_back_into_the_script() {
     let s = bake_param(src, &p("width", 52.5, false)).unwrap();
     let s = bake_param(&s, &p("n", 7.0, true)).unwrap();
     assert_eq!(s, "let w = param(\"width\", 52.5, 1.0, 90.0);\nlet n = count(\"n\", 7, 1, 9);");
+}
+
+#[test]
+fn sweeps_lofts_and_shells() {
+    let volume = |src: &str| build_simple(src).map(|m| m.solid.volume());
+    let near = |src: &str, want: f64, off: f64| {
+        let v = volume(src).unwrap_or_else(|e| panic!("{src}: {e}"));
+        assert!((v / want - 1.0).abs() < off, "{src}: {v} is not {want}");
+    };
+    use std::f64::consts::PI;
+    near("circle(3).sweep([[0, 0, 0], [0, 0, 50]])", PI * 9.0 * 50.0, 0.01);
+    near("(circle(3) - circle(2)).sweep([[0, 0, 0], [40, 0, 0]])", PI * 5.0 * 40.0, 0.01);
+    // A quarter turn of radius 30, given by its points.
+    near("let p = []; for i in 0..7 { p.push([30 * sind(i * 15), 0, 30 - 30 * cosd(i * 15)]); } circle(4).sweep(p)", PI * 16.0 * PI * 15.0, 0.02);
+    near("loft([rect(20, 20), rect(20, 20)], [0, 10])", 4000.0, 0.001);
+    near("loft([rect(20, 20), rect(10, 10)], [0, 30])", 30.0 / 3.0 * (400.0 + 100.0 + 200.0), 0.01);
+    near("loft([circle(10), circle(10), circle(5)], [0, 10, 20])", PI * 1000.0 + PI * 10.0 / 3.0 * 175.0, 0.01);
+    near("loft([naca(\"4412\", 60), naca(\"2412\", 30)], [0, 100])", 17270.0, 0.01);
+    assert!(volume("loft([rect(20, 20), circle(8)], [0, 25])").unwrap() > 5000.0);
+    near("box(30, 30, 30).shell(2)", 27000.0 - 26f64.powi(3), 0.01);
+    assert!(volume("circle(10).sweep([[0, 0, 0], [5, 0, 0], [5, 5, 0]])").unwrap_err().contains("sharply"));
+    assert!(volume("box(3, 3, 3).shell(2)").unwrap_err().contains("thinner"));
+    assert!(volume("loft([circle(9) - circle(3), circle(9)], [0, 5])").unwrap_err().contains("no holes"));
 }

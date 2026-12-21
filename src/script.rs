@@ -4,7 +4,8 @@ use crate::mesh::Mesh;
 use manifold_rust::cross_section::CrossSection;
 use manifold_rust::linalg::{Vec2, Vec3};
 use manifold_rust::manifold::Manifold;
-use manifold_rust::types::{Box as Bounds, Error, OpType};
+use manifold_rust::polygon::triangulate;
+use manifold_rust::types::{Box as Bounds, Error, MeshGL, OpType};
 use rhai::{Array, Dynamic, Engine, EvalAltResult, Position, Scope};
 use std::collections::HashMap;
 use std::f64::consts::PI;
@@ -110,6 +111,199 @@ fn solids(list: Array) -> Res<Vec<Manifold>> {
             None => err("the list must contain only solids"),
         })
         .collect()
+}
+
+/// Skin between rings of equally many points, closed by flat ends.
+fn skin(rings: &[Vec<Vec3>], end: &[Vec2]) -> Res<Solid> {
+    let n = end.len();
+    let caps = triangulate(&vec![end.to_vec()], -1.0, true);
+    if caps.is_empty() {
+        return err("the end of that shape could not be closed");
+    }
+    let mut mesh = MeshGL { num_prop: 3, ..Default::default() };
+    mesh.vert_properties = rings.iter().flatten().flat_map(|p| [p.x as f32, p.y as f32, p.z as f32]).collect();
+    let last = ((rings.len() - 1) * n) as u32;
+    for t in &caps {
+        mesh.tri_verts.extend([t.z as u32, t.y as u32, t.x as u32]);
+        mesh.tri_verts.extend([last + t.x as u32, last + t.y as u32, last + t.z as u32]);
+    }
+    for r in 0..rings.len() - 1 {
+        for i in 0..n {
+            let (a, b) = ((r * n + i) as u32, (r * n + (i + 1) % n) as u32);
+            let (c, d) = (a + n as u32, b + n as u32);
+            mesh.tri_verts.extend([a, b, d, a, d, c]);
+        }
+    }
+    solid(Manifold::from_mesh_gl(&mesh))
+}
+fn outline(s: &Sketch, what: &str) -> Res<Vec<Vec2>> {
+    let mut p = s.0.to_polygons();
+    if p.len() != 1 {
+        return err(format!("{what} needs sketches with one outline and no holes; cut the hole afterwards"));
+    }
+    Ok(p.remove(0))
+}
+
+fn dot(a: Vec3, b: Vec3) -> f64 {
+    a.x * b.x + a.y * b.y + a.z * b.z
+}
+fn cross(a: Vec3, b: Vec3) -> Vec3 {
+    Vec3::new(a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x)
+}
+fn size(a: Vec3) -> f64 {
+    dot(a, a).sqrt()
+}
+fn unit(a: Vec3) -> Vec3 {
+    a * (1.0 / size(a).max(1e-12))
+}
+
+/// Carry a sketch along a smooth curve through the points.
+fn sweep(s: &Sketch, path: &[Vec3]) -> Res<Solid> {
+    let path: Vec<Vec3> = path.iter().enumerate().filter(|(i, p)| *i == 0 || size(**p - path[i - 1]) > 1e-6).map(|(_, p)| *p).collect();
+    if path.len() < 2 {
+        return err("sweep() needs a path of at least two different points");
+    }
+    let shape = s.0.to_polygons();
+    let reach = shape.iter().flatten().map(|p| p.x.hypot(p.y)).fold(0.0, f64::max);
+    // Catmull-Rom through the points, straight when there are only two.
+    let mut line = vec![path[0]];
+    for i in 0..path.len() - 1 {
+        let (b, c) = (path[i], path[i + 1]);
+        let a = if i > 0 { path[i - 1] } else { b * 2.0 - c };
+        let d = path.get(i + 2).copied().unwrap_or(c * 2.0 - b);
+        let steps = if path.len() == 2 { 1 } else { 16 };
+        for k in 1..=steps {
+            let t = f64::from(k) / f64::from(steps);
+            let (t2, t3) = (t * t, t * t * t);
+            line.push(
+                a * (-0.5 * t3 + t2 - 0.5 * t) + b * (1.5 * t3 - 2.5 * t2 + 1.0) + c * (-1.5 * t3 + 2.0 * t2 + 0.5 * t) + d * (0.5 * t3 - 0.5 * t2),
+            );
+        }
+    }
+    let along = |i: usize| unit(line[(i + 1).min(line.len() - 1)] - line[i.saturating_sub(1)]);
+    let mut up = if along(0).z.abs() > 0.99 { Vec3::new(0.0, 1.0, 0.0) } else { Vec3::new(0.0, 0.0, 1.0) };
+    let mut frames = Vec::new();
+    for i in 0..line.len() {
+        let t = along(i);
+        let right = unit(cross(up, t));
+        up = cross(t, right);
+        frames.push((line[i], right, up));
+        if i > 0 {
+            let (turn, step) = (dot(along(i - 1), t).clamp(-1.0, 1.0).acos(), size(line[i] - line[i - 1]));
+            if turn * reach > step * 1.02 {
+                return err("that path bends too sharply for the size of the sketch: use a smaller sketch or a gentler path");
+            }
+        }
+    }
+    let mut parts = Vec::new();
+    for hole in [false, true] {
+        for ring in &shape {
+            let area: f64 = (0..ring.len()).map(|i| ring[i].x * ring[(i + 1) % ring.len()].y - ring[(i + 1) % ring.len()].x * ring[i].y).sum();
+            if (area < 0.0) != hole {
+                continue;
+            }
+            let mut end = ring.clone();
+            if hole {
+                end.reverse();
+            }
+            let rings: Vec<Vec<Vec3>> = frames.iter().map(|(p, r, u)| end.iter().map(|q| *p + *r * q.x + *u * q.y).collect()).collect();
+            parts.push((hole, skin(&rings, &end)?));
+        }
+    }
+    let mut out = Manifold::empty();
+    for (hole, p) in parts {
+        out = out.boolean(&p.0, if hole { OpType::Subtract } else { OpType::Add });
+    }
+    solid(out)
+}
+
+/// A solid that changes from one sketch to the next on its way up.
+fn loft(list: Vec<(f64, Sketch)>) -> Res<Solid> {
+    const N: usize = 180;
+    if list.len() < 2 {
+        return err("loft() needs at least two sketches");
+    }
+    if list.windows(2).any(|w| w[1].0 <= w[0].0) {
+        return err("loft() needs heights that go up");
+    }
+    let mut rings: Vec<(f64, Vec<Vec2>)> = Vec::new();
+    for (z, s) in &list {
+        let p = outline(s, "loft()")?;
+        let n = p.len();
+        let c = p.iter().fold(Vec2::new(0.0, 0.0), |a, b| a + *b) * (1.0 / n as f64);
+        // Start every outline on its +x side so the skin does not twist.
+        let mut start = (0, p[0], f64::MIN);
+        for i in 0..n {
+            let (a, b) = (p[i], p[(i + 1) % n]);
+            if (a.y <= c.y) != (b.y <= c.y) {
+                let q = a + (b - a) * ((c.y - a.y) / (b.y - a.y));
+                if q.x > start.2 {
+                    start = (i + 1, q, q.x);
+                }
+            }
+        }
+        let mut walk = vec![start.1];
+        walk.extend((0..n).map(|k| p[(start.0 + k) % n]));
+        walk.push(start.1);
+        let mut at = vec![0.0];
+        for w in walk.windows(2) {
+            at.push(at[at.len() - 1] + (w[1].x - w[0].x).hypot(w[1].y - w[0].y));
+        }
+        let all = at[at.len() - 1];
+        let mut ring: Vec<Vec2> = (0..N)
+            .map(|k| {
+                let d = all * k as f64 / N as f64;
+                let i = at.partition_point(|v| *v <= d).clamp(1, at.len() - 1);
+                let span = (at[i] - at[i - 1]).max(1e-12);
+                walk[i - 1] + (walk[i] - walk[i - 1]) * ((d - at[i - 1]) / span)
+            })
+            .collect();
+        // Keep sharp corners sharp: the nearest sample moves onto each.
+        for i in 1..walk.len() - 1 {
+            let (a, b, c) = (walk[i - 1], walk[i], walk[i + 1]);
+            let turn = ((b.x - a.x) * (c.y - b.y) - (b.y - a.y) * (c.x - b.x)).atan2((b.x - a.x) * (c.x - b.x) + (b.y - a.y) * (c.y - b.y));
+            if turn.abs() > 0.3 {
+                ring[(at[i] / all * N as f64).round() as usize % N] = b;
+            }
+        }
+        rings.push((*z, ring));
+    }
+    // Both ends are closed with the first outline's order, so each is cut to its own outline.
+    let up: Vec<Vec<Vec3>> = rings.iter().map(|(z, r)| r.iter().map(|p| Vec3::new(p.x, p.y, *z)).collect()).collect();
+    let mut out = Manifold::empty();
+    for k in 0..up.len() - 1 {
+        out = out.boolean(&slab(&up[k], &rings[k].1, &up[k + 1], &rings[k + 1].1)?.0, OpType::Add);
+    }
+    solid(out)
+}
+/// One storey of a loft.
+fn slab(low: &[Vec3], a: &[Vec2], high: &[Vec3], b: &[Vec2]) -> Res<Solid> {
+    let (n, mut mesh) = (low.len() as u32, MeshGL { num_prop: 3, ..Default::default() });
+    mesh.vert_properties = low.iter().chain(high).flat_map(|p| [p.x as f32, p.y as f32, p.z as f32]).collect();
+    for t in triangulate(&vec![a.to_vec()], -1.0, true) {
+        mesh.tri_verts.extend([t.z as u32, t.y as u32, t.x as u32]);
+    }
+    for t in triangulate(&vec![b.to_vec()], -1.0, true) {
+        mesh.tri_verts.extend([n + t.x as u32, n + t.y as u32, n + t.z as u32]);
+    }
+    for i in 0..n {
+        let j = (i + 1) % n;
+        mesh.tri_verts.extend([i, j, n + j, i, n + j, n + i]);
+    }
+    solid(Manifold::from_mesh_gl(&mesh))
+}
+
+/// Hollow a solid out, leaving walls of the given thickness.
+fn shell(s: &Solid, wall: f64) -> Res<Solid> {
+    if s.0.num_tri() > 3000 {
+        return err("that solid has too much detail for shell(): hollow it before adding fine features, or cut a smaller copy out");
+    }
+    let ball = Manifold::sphere(wall, 12);
+    let inside = s.0.minkowski_difference(&ball);
+    if inside.is_empty() {
+        return err("those walls fill the whole solid: use a thinner wall");
+    }
+    solid(s.0.boolean(&inside, OpType::Subtract))
 }
 
 /// NACA 4-digit aerofoil, leading edge at x = 0, chord along +x.
@@ -305,7 +499,7 @@ fn engine(state: Arc<Mutex<State>>, set: HashMap<String, f64>, cancel: Arc<Atomi
         let c = CrossSection::circle(small, facets(small)).translate(Vec2::new(big, 0.0));
         solid(Manifold::revolve(&c.to_polygons(), facets(big), 360.0))
     });
-    e.register_fn("thread", |d: Dynamic, pitch: Dynamic, l: Dynamic| -> Res<Solid> {
+    e.register_fn("screw_thread", |d: Dynamic, pitch: Dynamic, l: Dynamic| -> Res<Solid> {
         let (d, p, l) = (pos(&d, "diameter")?, pos(&pitch, "pitch")?, pos(&l, "length")?);
         let depth = 0.6 * p;
         if depth * 2.0 >= d || l / p > 200.0 {
@@ -330,12 +524,31 @@ fn engine(state: Arc<Mutex<State>>, set: HashMap<String, f64>, cancel: Arc<Atomi
                 wall / 2.0 - g.abs() / (k * 1.5)
             };
             let b = Bounds {
-                min: Vec3::new(-x / 2.0, -y / 2.0, 0.0),
-                max: Vec3::new(x / 2.0, y / 2.0, z),
+                min: Vec3::new(-x / 2.0 - edge, -y / 2.0 - edge, -edge),
+                max: Vec3::new(x / 2.0 + edge, y / 2.0 + edge, z + edge),
             };
-            solid(Manifold::level_set(f, b, edge))
+            // Sampled a little large, then trimmed, for clean flat sides.
+            solid(Manifold::level_set(f, b, edge).boolean(&boxed(x, y, z), OpType::Intersect))
         },
     );
+    e.register_fn("shell", |s: Solid, wall: Dynamic| shell(&s, pos(&wall, "wall")?));
+    e.register_fn("loft", |sketches: Array, heights: Array| -> Res<Solid> {
+        if sketches.len() != heights.len() {
+            return err("loft() needs one height for each sketch");
+        }
+        let list = sketches.into_iter().zip(&heights).map(|(s, z)| match s.try_cast::<Sketch>() {
+            Some(s) => Ok((num(z)?, s)),
+            None => err("loft() takes a list of sketches and a list of heights"),
+        });
+        loft(list.collect::<Res<_>>()?)
+    });
+    e.register_fn("sweep", |s: Sketch, path: Array| -> Res<Solid> {
+        let path = path.into_iter().map(|p| match p.into_array() {
+            Ok(a) if a.len() == 3 => Ok(Vec3::new(num(&a[0])?, num(&a[1])?, num(&a[2])?)),
+            _ => err("sweep() takes a list of [x, y, z] points"),
+        });
+        sweep(&s, &path.collect::<Res<Vec<_>>>()?)
+    });
     e.register_fn("hull", |l: Array| -> Res<Solid> { solid(Manifold::hull_manifolds(&solids(l)?)) });
     e.register_fn("union", |l: Array| -> Res<Solid> {
         solid(Manifold::batch_boolean(&solids(l)?, OpType::Add))
