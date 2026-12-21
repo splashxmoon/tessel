@@ -1,0 +1,27 @@
+[workspace]
+members = ["."]
+default-members = ["."]
+
+[package]
+name = "tessel"
+version = "0.1.0"
+edition = "2024"
+description = "Lightweight CAD, 3D printing and airflow simulation with AI agents"
+
+[dependencies]
+manifold-rust = { version = "0.19", features = ["parallel"] }
+rhai = { version = "1.27", features = ["sync"] }
+rayon = "1.12"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+png = "0.18"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+strip = true
+
+[profile.dev]
+opt-level = 2
+debug = 1
