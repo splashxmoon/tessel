@@ -15,7 +15,9 @@ impl Image {
         let mut e = png::Encoder::new(&mut out, self.w as u32, self.h as u32);
         e.set_color(png::ColorType::Rgb);
         e.set_depth(png::BitDepth::Eight);
-        e.write_header().and_then(|mut w| w.write_image_data(&self.rgb)).expect("write to memory");
+        e.write_header()
+            .and_then(|mut w| w.write_image_data(&self.rgb))
+            .expect("write to memory");
         out
     }
 }
@@ -23,7 +25,11 @@ impl Image {
 /// Four views on one sheet: three-quarter, front, right and top.
 pub fn sheet(model: &Model, cell: usize) -> Image {
     let (w, h) = (cell * 2, cell * 2);
-    let mut img = Image { w, h, rgb: vec![250; w * h * 3] };
+    let mut img = Image {
+        w,
+        h,
+        rgb: vec![250; w * h * 3],
+    };
     let views: [(V3, V3); 4] = [
         // (screen right, screen up); the eye looks along right x up
         (norm([0.78, 0.62, 0.0]), norm([-0.32, 0.40, 0.86])),
@@ -67,20 +73,33 @@ fn draw(model: &Model, (right, up): (V3, V3), img: &mut Image, at: (usize, usize
         let (corners, _) = part.mesh.draw_data();
         for t in corners.chunks_exact(3) {
             let p = [project(t[0].pos), project(t[1].pos), project(t[2].pos)];
-            let area = (p[1][0] - p[0][0]) * (p[2][1] - p[0][1]) - (p[2][0] - p[0][0]) * (p[1][1] - p[0][1]);
+            let area = (p[1][0] - p[0][0]) * (p[2][1] - p[0][1])
+                - (p[2][0] - p[0][0]) * (p[1][1] - p[0][1]);
             if area >= 0.0 {
                 continue; // facing away (screen y points down)
             }
             let range = |a: usize| {
-                let lo = p.iter().map(|q| q[a]).fold(f32::MAX, f32::min).floor().max(0.0) as usize;
-                let hi = p.iter().map(|q| q[a]).fold(f32::MIN, f32::max).ceil().min(cell as f32) as usize;
+                let lo = p
+                    .iter()
+                    .map(|q| q[a])
+                    .fold(f32::MAX, f32::min)
+                    .floor()
+                    .max(0.0) as usize;
+                let hi = p
+                    .iter()
+                    .map(|q| q[a])
+                    .fold(f32::MIN, f32::max)
+                    .ceil()
+                    .min(cell as f32) as usize;
                 lo..hi
             };
             for y in range(1) {
                 for x in range(0) {
                     let (fx, fy) = (x as f32 + 0.5, y as f32 + 0.5);
                     let e = |a: usize, b: usize| {
-                        ((p[b][0] - p[a][0]) * (fy - p[a][1]) - (fx - p[a][0]) * (p[b][1] - p[a][1])) / area
+                        ((p[b][0] - p[a][0]) * (fy - p[a][1])
+                            - (fx - p[a][0]) * (p[b][1] - p[a][1]))
+                            / area
                     };
                     let (u, v, w) = (e(1, 2), e(2, 0), e(0, 1));
                     if u < 0.0 || v < 0.0 || w < 0.0 {
@@ -91,7 +110,8 @@ fn draw(model: &Model, (right, up): (V3, V3), img: &mut Image, at: (usize, usize
                         continue;
                     }
                     depth[y * cell + x] = z;
-                    let n: V3 = [0, 1, 2].map(|k| u * t[0].normal[k] + v * t[1].normal[k] + w * t[2].normal[k]);
+                    let n: V3 = [0, 1, 2]
+                        .map(|k| u * t[0].normal[k] + v * t[1].normal[k] + w * t[2].normal[k]);
                     let shade = 0.38 + 0.66 * dot(norm(n), light).max(0.0);
                     let o = ((at.1 + y) * img.w + at.0 + x) * 3;
                     for k in 0..3 {

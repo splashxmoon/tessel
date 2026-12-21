@@ -89,7 +89,7 @@ export function PrintPanel(p: Props) {
 
 const BLANK = { name: "", ip: "", serial: "", model: "A1", access_code: "" };
 
-function Bambu({ printer: st, slicer, prefs, check, onExport, onOpenInSlicer, say }: Props) {
+function Bambu({ printer: st, slicer, prefs, setPrefs, machines, check, onExport, onOpenInSlicer, say }: Props) {
   const [adding, setAdding] = useState(false);
   const [form, setForm] = useState(BLANK);
   const [found, setFound] = useState<(typeof BLANK)[] | null>(null);
@@ -110,6 +110,10 @@ function Bambu({ printer: st, slicer, prefs, check, onExport, onOpenInSlicer, sa
       await call("printer_connect", { printer, trust_again: trust });
       setAdding(false);
       setTrust(false);
+      // Check and slice for the printer that is really there.
+      const its = `Bambu Lab ${printer?.model ?? own?.model}`;
+      const same = machines.find((m) => m.name === its) ?? machines.find((m) => its.startsWith("Bambu Lab X1") && m.name.startsWith("Bambu Lab X1"));
+      if (same) setPrefs({ machine: same.name });
       say("Printer connected");
     } catch (e) {
       const m = (e as Error).message;

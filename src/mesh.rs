@@ -86,7 +86,11 @@ impl Mesh {
                 hi[k] = hi[k].max(v[k]);
             }
         }
-        if self.verts.is_empty() { ([0.0; 3], [0.0; 3]) } else { (lo, hi) }
+        if self.verts.is_empty() {
+            ([0.0; 3], [0.0; 3])
+        } else {
+            (lo, hi)
+        }
     }
 
     /// Unnormalised face normal: its length is twice the triangle's area.
@@ -135,7 +139,10 @@ impl Mesh {
                         n = add(n, raw[*o as usize]);
                     }
                 }
-                out.push(DrawVert { pos: self.verts[*v as usize], normal: norm(n) });
+                out.push(DrawVert {
+                    pos: self.verts[*v as usize],
+                    normal: norm(n),
+                });
             }
         }
         (out, sharp)

@@ -110,7 +110,27 @@ const C: [[i32; 3]; Q] = [
 ];
 const A: f32 = 1.0 / 18.0;
 const D: f32 = 1.0 / 36.0;
-const W: [f32; Q] = [1.0 / 3.0, A, A, A, A, A, A, D, D, D, D, D, D, D, D, D, D, D, D];
+const W: [f32; Q] = [
+    1.0 / 3.0,
+    A,
+    A,
+    A,
+    A,
+    A,
+    A,
+    D,
+    D,
+    D,
+    D,
+    D,
+    D,
+    D,
+    D,
+    D,
+    D,
+    D,
+    D,
+];
 
 /// Cells handled at once in the inner loop.
 const B: usize = 16;
@@ -270,9 +290,8 @@ fn collide(f: &mut [[f32; B]; Q], tau: &[f32; B], les: f32) {
         let nyz = s15 - s17 - eyz;
         let mean = (nxx + nyy + nzz) * (1.0 / 3.0);
         let (nxx, nyy, nzz) = (nxx - mean, nyy - mean, nzz - mean);
-        let size = (nxx * nxx + nyy * nyy + nzz * nzz
-            + 2.0 * (nxy * nxy + nxz * nxz + nyz * nyz))
-            .sqrt();
+        let size =
+            (nxx * nxx + nyy * nyy + nzz * nzz + 2.0 * (nxy * nxy + nxz * nxz + nyz * nyz)).sqrt();
         let t = tau[k];
         let t = 0.5 * (t + (t * t + les * size * inv).sqrt());
         let keep = 1.0 - 1.0 / t;
@@ -311,16 +330,18 @@ impl Tunnel {
         let [nx, ny, _] = self.n;
         let u = self.speed;
         let mut f = vec![0.0f32; self.slab() * self.n[2]];
-        f.par_chunks_mut(self.slab()).enumerate().for_each(|(z, slab)| {
-            let solid = &self.solid[z * ny * nx..];
-            for i in 0..Q {
-                let cu = C[i][0] as f32 * u;
-                let v = W[i] * (3.0 * cu + 4.5 * cu * cu - 1.5 * u * u);
-                for (c, s) in slab[i * ny * nx..(i + 1) * ny * nx].iter_mut().zip(solid) {
-                    *c = if *s { 0.0 } else { v };
+        f.par_chunks_mut(self.slab())
+            .enumerate()
+            .for_each(|(z, slab)| {
+                let solid = &self.solid[z * ny * nx..];
+                for i in 0..Q {
+                    let cu = C[i][0] as f32 * u;
+                    let v = W[i] * (3.0 * cu + 4.5 * cu * cu - 1.5 * u * u);
+                    for (c, s) in slab[i * ny * nx..(i + 1) * ny * nx].iter_mut().zip(solid) {
+                        *c = if *s { 0.0 } else { v };
+                    }
                 }
-            }
-        });
+            });
         f
     }
 
@@ -336,31 +357,38 @@ impl Tunnel {
         let dipole = twin * 3.0 * volume / (8.0 * pi);
         let source = twin * cda / (8.0 * pi);
         let first = self.ground as usize;
-        f.par_chunks_mut(self.slab()).enumerate().skip(first).for_each(|(z, slab)| {
-            let lid = z == nz - 1 || z == 0;
-            for y in 0..ny {
-                let whole = lid || y == 0 || y == ny - 1;
-                for x in 0..if whole { nx } else { 1 } {
-                    let r = [x as f32 - centre[0], y as f32 - centre[1], z as f32 - centre[2]];
-                    let r2 = r[0] * r[0] + r[1] * r[1] + r[2] * r[2];
-                    let r3 = r2 * r2.sqrt();
-                    let along = source / r3 - 3.0 * dipole * r[0] / (r3 * r2);
-                    let u = [
-                        self.speed * (1.0 + dipole / r3 + along * r[0]),
-                        self.speed * along * r[1],
-                        self.speed * along * r[2],
-                    ];
-                    let u2 = u[0] * u[0] + u[1] * u[1] + u[2] * u[2];
-                    let dr = 1.5 * (self.speed * self.speed - u2);
-                    for i in 0..Q {
-                        let c = C[i];
-                        let cu = c[0] as f32 * u[0] + c[1] as f32 * u[1] + c[2] as f32 * u[2];
-                        slab[(i * ny + y) * nx + x] =
-                            W[i] * (dr + (1.0 + dr) * (3.0 * cu + 4.5 * cu * cu - 1.5 * u2));
+        f.par_chunks_mut(self.slab())
+            .enumerate()
+            .skip(first)
+            .for_each(|(z, slab)| {
+                let lid = z == nz - 1 || z == 0;
+                for y in 0..ny {
+                    let whole = lid || y == 0 || y == ny - 1;
+                    for x in 0..if whole { nx } else { 1 } {
+                        let r = [
+                            x as f32 - centre[0],
+                            y as f32 - centre[1],
+                            z as f32 - centre[2],
+                        ];
+                        let r2 = r[0] * r[0] + r[1] * r[1] + r[2] * r[2];
+                        let r3 = r2 * r2.sqrt();
+                        let along = source / r3 - 3.0 * dipole * r[0] / (r3 * r2);
+                        let u = [
+                            self.speed * (1.0 + dipole / r3 + along * r[0]),
+                            self.speed * along * r[1],
+                            self.speed * along * r[2],
+                        ];
+                        let u2 = u[0] * u[0] + u[1] * u[1] + u[2] * u[2];
+                        let dr = 1.5 * (self.speed * self.speed - u2);
+                        for i in 0..Q {
+                            let c = C[i];
+                            let cu = c[0] as f32 * u[0] + c[1] as f32 * u[1] + c[2] as f32 * u[2];
+                            slab[(i * ny + y) * nx + x] =
+                                W[i] * (dr + (1.0 + dr) * (3.0 * cu + 4.5 * cu * cu - 1.5 * u2));
+                        }
                     }
                 }
-            }
-        });
+            });
     }
 
     /// One time step from `src` into `dst`. Returns the force on the body.
@@ -402,7 +430,9 @@ impl Tunnel {
                 }
             }
             let row = &self.rows[z];
-            let mut links = self.links[z][row[y] as usize..row[y + 1] as usize].iter().peekable();
+            let mut links = self.links[z][row[y] as usize..row[y + 1] as usize]
+                .iter()
+                .peekable();
             for x in (1..nx - 1).step_by(B) {
                 for i in 0..Q {
                     let s = &src[from[i] + x..from[i] + x + B];
@@ -416,7 +446,11 @@ impl Tunnel {
                     let v = src[z * slab + (o * ny + y) * nx + lx];
                     f[i][lx - x] = v;
                     // Off the floor and then the body: the floor takes the lift.
-                    let axes = if self.slippery && z == 1 && C[i][2] == 1 { 2 } else { 3 };
+                    let axes = if self.slippery && z == 1 && C[i][2] == 1 {
+                        2
+                    } else {
+                        3
+                    };
                     for a in 0..axes {
                         force[a] += (2 * C[o][a]) as f64 * v as f64;
                     }
@@ -471,7 +505,11 @@ impl Tunnel {
                     for x in 1..nx {
                         let [u, v, w, r] = self.flow(f, x, y, z);
                         let s = u * u + v * v + w * w + 0.0 * r;
-                        top = if s.is_finite() { top.max(s) } else { f32::INFINITY };
+                        top = if s.is_finite() {
+                            top.max(s)
+                        } else {
+                            f32::INFINITY
+                        };
                     }
                 }
                 top
@@ -481,7 +519,12 @@ impl Tunnel {
     }
 
     /// Turn the flow into a field in model axes, keeping every `every`-th cell.
-    fn field(&self, fr: Frame, every: usize, get: impl Fn(usize, usize, usize) -> [f32; 4] + Sync) -> Field {
+    fn field(
+        &self,
+        fr: Frame,
+        every: usize,
+        get: impl Fn(usize, usize, usize) -> [f32; 4] + Sync,
+    ) -> Field {
         let mut dims = [0; 3];
         let mut origin = [0.0f32; 3];
         for t in 0..3 {
@@ -498,8 +541,10 @@ impl Tunnel {
         let kp = 2.0 / (3.0 * self.speed * self.speed);
         let mut data = vec![[0.0f32; 4]; dx * dy * dz];
         let mut solid = vec![false; data.len()];
-        data.par_chunks_mut(dx * dy).zip(solid.par_chunks_mut(dx * dy)).enumerate().for_each(
-            |(mz, (data, solid))| {
+        data.par_chunks_mut(dx * dy)
+            .zip(solid.par_chunks_mut(dx * dy))
+            .enumerate()
+            .for_each(|(mz, (data, solid))| {
                 for my in 0..dy {
                     for mx in 0..dx {
                         let m = [mx, my, mz];
@@ -524,8 +569,7 @@ impl Tunnel {
                         data[at] = o;
                     }
                 }
-            },
-        );
+            });
         // Carry the pressure into the skin of the body, so it can be painted.
         let skin: Vec<(usize, f32)> = (0..data.len())
             .into_par_iter()
@@ -550,12 +594,23 @@ impl Tunnel {
         for (i, p) in skin {
             data[i][3] = p;
         }
-        Field { origin, cell: (self.h * every as f64) as f32, dims, data }
+        Field {
+            origin,
+            cell: (self.h * every as f64) as f32,
+            dims,
+            data,
+        }
     }
 
     fn preview(&self, fr: Frame, f: &[f32]) -> Field {
         let mut every = 1;
-        while self.n.iter().map(|n| (n - 1) / every + 1).product::<usize>() > PREVIEW_CELLS {
+        while self
+            .n
+            .iter()
+            .map(|n| (n - 1) / every + 1)
+            .product::<usize>()
+            > PREVIEW_CELLS
+        {
             every += 1;
         }
         self.field(fr, every, |x, y, z| self.flow(f, x, y, z))
@@ -582,11 +637,19 @@ fn layout(lo: [f64; 3], hi: [f64; 3], length: f64, h: f64, ground: bool) -> Layo
     let below = if ground { 1 } else { beside };
     Layout {
         // The inner loop works on whole blocks between inlet and outlet.
-        n: [inside.next_multiple_of(B) + 2, size(1) + 2 * beside, below + size(2) + beside],
+        n: [
+            inside.next_multiple_of(B) + 2,
+            size(1) + 2 * beside,
+            below + size(2) + beside,
+        ],
         origin: [
             start(0, ahead),
             start(1, beside),
-            if ground { lo[2] - 0.5 * h } else { start(2, below) },
+            if ground {
+                lo[2] - 0.5 * h
+            } else {
+                start(2, below)
+            },
         ],
     }
 }
@@ -608,8 +671,12 @@ pub fn run(
 ) -> Result<(Report, Field), String> {
     let clock = Instant::now();
     let mut notes = Vec::new();
-    let fr = Frame::new(&s.direction)
-        .ok_or_else(|| format!("Unknown wind direction \"{}\". Use +x, -x, +y, -y, +z or -z.", s.direction))?;
+    let fr = Frame::new(&s.direction).ok_or_else(|| {
+        format!(
+            "Unknown wind direction \"{}\". Use +x, -x, +y, -y, +z or -z.",
+            s.direction
+        )
+    })?;
     let (density, viscosity) = match s.fluid.as_str() {
         "air" => (1.204, 1.516e-5),
         "water" => (998.2, 1.004e-6),
@@ -632,14 +699,20 @@ pub fn run(
         notes.push("The floor was left out: the wind blows straight up or down.".into());
     }
     if s.fluid == "air" && s.speed > 100.0 {
-        notes.push("Above about 100 m/s air compresses noticeably, which this wind tunnel ignores.".into());
+        notes.push(
+            "Above about 100 m/s air compresses noticeably, which this wind tunnel ignores.".into(),
+        );
     }
 
     // Into tunnel axes.
     let tris: Vec<[[f64; 3]; 3]> = (0..mesh.tris.len())
         .map(|t| {
             mesh.corners(t).map(|p| {
-                [(p[fr.axis[0]] * fr.sign()) as f64, p[fr.axis[1]] as f64, p[fr.axis[2]] as f64]
+                [
+                    (p[fr.axis[0]] * fr.sign()) as f64,
+                    p[fr.axis[1]] as f64,
+                    p[fr.axis[2]] as f64,
+                ]
             })
         })
         .collect();
@@ -680,7 +753,9 @@ pub fn run(
 
     // Fill the body: a cell is solid where a ray has entered more than left.
     let mut hits: Vec<Vec<(f64, i32)>> = vec![Vec::new(); ny * nz];
-    cast(&tris, [origin[1], origin[2]], h, [ny, nz], |y, z, x, w| hits[z * ny + y].push((x, w)));
+    cast(&tris, [origin[1], origin[2]], h, [ny, nz], |y, z, x, w| {
+        hits[z * ny + y].push((x, w))
+    });
     let mut solid = vec![false; nx * ny * nz];
     let mut leaks = 0;
     for (row, hits) in hits.iter_mut().enumerate() {
@@ -701,7 +776,8 @@ pub fn run(
         return Err("The body is thinner than one grid cell. Use more cells.".into());
     }
     if leaks > 0 {
-        notes.push("The mesh is not closed everywhere, so parts of the body may be missing.".into());
+        notes
+            .push("The mesh is not closed everywhere, so parts of the body may be missing.".into());
     }
     let ratio = filled as f64 * h.powi(3) / (mesh.volume().abs()).max(1e-30);
     if ratio < 0.25 && leaks == 0 {
@@ -718,7 +794,13 @@ pub fn run(
     let fine = h / 4.0;
     let m = [1, 2].map(|k| (size[k] / fine).ceil() as usize + 1);
     let mut seen = vec![false; m[0] * m[1]];
-    cast(&tris, [lo[1] + fine / 2.0, lo[2] + fine / 2.0], fine, m, |y, z, _, _| seen[z * m[0] + y] = true);
+    cast(
+        &tris,
+        [lo[1] + fine / 2.0, lo[2] + fine / 2.0],
+        fine,
+        m,
+        |y, z, _, _| seen[z * m[0] + y] = true,
+    );
     let frontal = seen.iter().filter(|s| **s).count() as f64 * fine * fine;
 
     // Pick the lattice's viscosity, and own up when it cannot match.
@@ -733,7 +815,11 @@ pub fn run(
     }
     nu = nu.max(MIN_VISCOSITY);
     let simulated = speed * across / nu;
-    let simulated = if (simulated / reynolds - 1.0).abs() < 1e-6 { reynolds } else { simulated };
+    let simulated = if (simulated / reynolds - 1.0).abs() < 1e-6 {
+        reynolds
+    } else {
+        simulated
+    };
     if simulated < reynolds {
         notes.push(format!(
             "The real Reynolds number is {reynolds:.0}, but this grid can only follow {simulated:.0}. The coefficients are those at {simulated:.0}; streamlined bodies in particular will show too much drag."
@@ -779,7 +865,10 @@ pub fn run(
                         p[2] = 1;
                     }
                     if solid[at(p[0] as usize, p[1] as usize, p[2] as usize)] {
-                        l.push(Link { x: x as u32, dir: i as u32 });
+                        l.push(Link {
+                            x: x as u32,
+                            dir: i as u32,
+                        });
                     }
                 }
                 x += 1;
@@ -797,11 +886,32 @@ pub fn run(
             (0.5 + 3.0 * (nu + near * near * (0.05 - nu).max(0.0))) as f32
         })
         .collect();
-    let les = if turbulent { 18.0 * 2f64.sqrt() * SMAGORINSKY * SMAGORINSKY } else { 0.0 };
-    let t = Tunnel { n, h, origin, solid, links, rows, runs, ground, slippery, speed: speed as f32, tau, les: les as f32 };
+    let les = if turbulent {
+        18.0 * 2f64.sqrt() * SMAGORINSKY * SMAGORINSKY
+    } else {
+        0.0
+    };
+    let t = Tunnel {
+        n,
+        h,
+        origin,
+        solid,
+        links,
+        rows,
+        runs,
+        ground,
+        slippery,
+        speed: speed as f32,
+        tau,
+        les: les as f32,
+    };
 
     let centre = [0, 1, 2].map(|k| {
-        let middle = if k == 2 && ground { lo[2] } else { (lo[k] + hi[k]) / 2.0 };
+        let middle = if k == 2 && ground {
+            lo[2]
+        } else {
+            (lo[k] + hi[k]) / 2.0
+        };
         ((middle - t.origin[k]) / h) as f32
     });
     let area = frontal / (h * h);
@@ -811,7 +921,9 @@ pub fn run(
     let steps = ((s.passes * nx as f64 / speed).ceil() as usize).max(100);
     let per_length = speed / across;
     // Forces are averaged over short stretches, which also hides sound waves.
-    let stretch = (steps / 1000).max((0.05 / per_length) as usize).clamp(1, steps / 10);
+    let stretch = (steps / 1000)
+        .max((0.05 / per_length) as usize)
+        .clamp(1, steps / 10);
     let half = steps / 2;
     let to_cd = 1.0 / (0.5 * speed * speed * area);
     let mut history: Vec<[f32; 2]> = Vec::new();
@@ -851,15 +963,18 @@ pub fn run(
                 step as f64 * per_length
             ));
         }
-        if step > half && (step - half) % average_every == 0 {
-            average.par_chunks_mut(nx * ny).enumerate().for_each(|(z, out)| {
-                for (i, o) in out.iter_mut().enumerate() {
-                    let v = t.flow(&a, i % nx, i / nx, z);
-                    for k in 0..4 {
-                        o[k] += v[k];
+        if step > half && (step - half).is_multiple_of(average_every) {
+            average
+                .par_chunks_mut(nx * ny)
+                .enumerate()
+                .for_each(|(z, out)| {
+                    for (i, o) in out.iter_mut().enumerate() {
+                        let v = t.flow(&a, i % nx, i / nx, z);
+                        for k in 0..4 {
+                            o[k] += v[k];
+                        }
                     }
-                }
-            });
+                });
             averaged += 1;
         }
         if told.elapsed().as_millis() > 100 {
@@ -882,7 +997,9 @@ pub fn run(
     let drift = (mean(late) - mean(early)).abs() / cd.abs().max(1e-9);
     let settled = s.passes >= 1.0 && drift < 0.03;
     if !settled {
-        notes.push("The drag had not settled by the end. Run more passes for a figure to rely on.".into());
+        notes.push(
+            "The drag had not settled by the end. Run more passes for a figure to rely on.".into(),
+        );
     }
     let newtons = 0.5 * density * s.speed * s.speed * frontal * 1e-6;
     let mut grid = [0; 3];
@@ -950,7 +1067,9 @@ fn sample(f: &Field, p: [f32; 3]) -> Option<[f32; 4]> {
 /// over a window slightly larger than the body. Each point is x, y, z in mm
 /// and the speed over the wind speed. Unknown directions give no trails.
 pub fn streamlines(f: &Field, direction: &str, count: usize) -> Vec<Vec<[f32; 4]>> {
-    let Some(fr) = Frame::new(direction) else { return Vec::new() };
+    let Some(fr) = Frame::new(direction) else {
+        return Vec::new();
+    };
     let [dx, dy, dz] = f.dims;
     if count == 0 || dx * dy * dz == 0 || f.data.len() != dx * dy * dz {
         return Vec::new();
@@ -975,10 +1094,17 @@ pub fn streamlines(f: &Field, direction: &str, count: usize) -> Vec<Vec<[f32; 4]
     let window = |k: usize, t: f32| {
         let margin = 0.15 * extent(u).max(extent(v)) + 1.0;
         let (a, b) = (lo[k] as f32 - margin, hi[k] as f32 + margin);
-        place(k, a.max(0.0) + t * (b.min((f.dims[k] - 1) as f32) - a.max(0.0)))
+        place(
+            k,
+            a.max(0.0) + t * (b.min((f.dims[k] - 1) as f32) - a.max(0.0)),
+        )
     };
     let ahead = extent(along).max((extent(u) * extent(v)).sqrt());
-    let release = if fr.flip { hi[along] as f32 + ahead } else { lo[along] as f32 - ahead };
+    let release = if fr.flip {
+        hi[along] as f32 + ahead
+    } else {
+        lo[along] as f32 - ahead
+    };
     let limit = 8 * (dx + dy + dz);
     (0..count)
         .into_par_iter()
@@ -1000,7 +1126,9 @@ pub fn streamlines(f: &Field, direction: &str, count: usize) -> Vec<Vec<[f32; 4]
                     let k = far * f.cell / v[3];
                     [p[0] + v[0] * k, p[1] + v[1] * k, p[2] + v[2] * k]
                 };
-                let Some(m) = sample(f, go(a, 0.25)) else { break };
+                let Some(m) = sample(f, go(a, 0.25)) else {
+                    break;
+                };
                 p = go(m, 0.5);
             }
             (line.len() > 1).then_some(line)

@@ -24,10 +24,16 @@ fn run() -> Result<(), String> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let flag = |n: &str| args.iter().any(|a| a == n);
     let opt = |n: &str, d: &str| {
-        args.iter().position(|a| a == n).and_then(|i| args.get(i + 1)).cloned().unwrap_or(d.into())
+        args.iter()
+            .position(|a| a == n)
+            .and_then(|i| args.get(i + 1))
+            .cloned()
+            .unwrap_or(d.into())
     };
     let number = |n: &str, d: f64| -> Result<f64, String> {
-        opt(n, &d.to_string()).parse().map_err(|_| format!("{n} needs a number"))
+        opt(n, &d.to_string())
+            .parse()
+            .map_err(|_| format!("{n} needs a number"))
     };
     let at = |i: usize| args.get(i).cloned().ok_or(HELP.to_string());
     let load = || -> Result<script::Model, String> {
@@ -35,10 +41,16 @@ fn run() -> Result<(), String> {
         script::build_simple(&std::fs::read_to_string(&p).map_err(|e| format!("{p}: {e}"))?)
     };
     let save = |p: &str, d: &[u8]| std::fs::write(p, d).map_err(|e| format!("{p}: {e}"));
-    let named = |n: String| print::MACHINES.iter().find(|m| m.name == n).ok_or(format!(
-        "Unknown printer. Known: {}",
-        print::MACHINES.iter().map(|m| m.name).collect::<Vec<_>>().join(", ")
-    ));
+    let named = |n: String| {
+        print::MACHINES.iter().find(|m| m.name == n).ok_or(format!(
+            "Unknown printer. Known: {}",
+            print::MACHINES
+                .iter()
+                .map(|m| m.name)
+                .collect::<Vec<_>>()
+                .join(", ")
+        ))
+    };
     let mat = print::material(&opt("--material", "PLA"));
     match args.first().map(String::as_str) {
         Some("build") => {
@@ -52,7 +64,14 @@ fn run() -> Result<(), String> {
             save(&out, &data)?;
             println!("{out}: {} triangles", m.mesh.tris.len());
         }
-        Some("check") => println!("{}", api::describe_check(&print::check(&load()?, named(opt("--printer", "Bambu Lab A1"))?, mat))),
+        Some("check") => println!(
+            "{}",
+            api::describe_check(&print::check(
+                &load()?,
+                named(opt("--printer", "Bambu Lab A1"))?,
+                mat
+            ))
+        ),
         Some("slice") => {
             let s = slicer::Settings {
                 layer: number("--layer", 0.2)?,
@@ -79,28 +98,53 @@ fn run() -> Result<(), String> {
                 ground: flag("--ground"),
                 passes: number("--passes", 2.0)?,
             };
-            let (r, _) = cfd::run(&load()?.mesh, &s, &AtomicBool::new(false), &|p, _, _| eprint!("\r{:3.0}%", p * 100.0))?;
+            let (r, _) = cfd::run(&load()?.mesh, &s, &AtomicBool::new(false), &|p, _, _| {
+                eprint!("\r{:3.0}%", p * 100.0)
+            })?;
             eprintln!();
-            println!("{}\nGrid {:?}, {:.2} mm cells, {:.1} s", api::describe_flow(&r), r.grid, r.cell_mm, r.seconds);
+            println!(
+                "{}\nGrid {:?}, {:.2} mm cells, {:.1} s",
+                api::describe_flow(&r),
+                r.grid,
+                r.cell_mm,
+                r.seconds
+            );
         }
         Some("make") => {
             let (request, out) = (at(1)?, at(2)?);
             let tool = opt("--with", "claude");
             let from = opt("--from", "");
-            let start = if from.is_empty() { String::new() } else { std::fs::read_to_string(&from).map_err(|e| e.to_string())? };
+            let start = if from.is_empty() {
+                String::new()
+            } else {
+                std::fs::read_to_string(&from).map_err(|e| e.to_string())?
+            };
             let account = agent::Account {
-                id: tool.clone(), tool, label: String::new(), dir: opt("--account", ""), ready: true, detail: String::new(),
+                id: tool.clone(),
+                tool,
+                label: String::new(),
+                dir: opt("--account", ""),
+                ready: true,
+                detail: String::new(),
             };
             let job = agent::Job {
-                account: &account, model: &opt("--model", ""), request: &request, script: &start, drawing: None,
-                history: &[], review: flag("--review"), cancel: &AtomicBool::new(false),
+                account: &account,
+                model: &opt("--model", ""),
+                request: &request,
+                script: &start,
+                drawing: None,
+                history: &[],
+                review: flag("--review"),
+                cancel: &AtomicBool::new(false),
             };
             let last = std::cell::RefCell::new(None);
             let end = agent::run(&job, &api::Bench::default(), &|e| match e {
                 agent::Event::Status(s) => eprintln!("… {s}"),
                 agent::Event::Say(who, t) => eprintln!("{who:?}: {t}"),
                 agent::Event::Step(_, n, s, _) => eprintln!("→ {n}: {s}"),
-                agent::Event::StepDone(_, ok, s, d) => eprintln!("{} {}", if ok { "✓" } else { "✗" }, if ok { s } else { d }),
+                agent::Event::StepDone(_, ok, s, d) => {
+                    eprintln!("{} {}", if ok { "✓" } else { "✗" }, if ok { s } else { d })
+                }
                 agent::Event::Script(s) => *last.borrow_mut() = Some(s),
             });
             if let Some(s) = last.take() {

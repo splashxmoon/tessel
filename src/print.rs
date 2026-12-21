@@ -13,16 +13,43 @@ pub struct Machine {
 }
 
 pub const MACHINES: &[Machine] = &[
-    Machine { name: "Bambu Lab A1", bed: [256.0, 256.0, 256.0], bambu: true },
-    Machine { name: "Bambu Lab A1 mini", bed: [180.0, 180.0, 180.0], bambu: true },
-    Machine { name: "Bambu Lab P1S", bed: [256.0, 256.0, 256.0], bambu: true },
-    Machine { name: "Bambu Lab X1 Carbon", bed: [256.0, 256.0, 256.0], bambu: true },
-    Machine { name: "Prusa MK4", bed: [250.0, 210.0, 220.0], bambu: false },
-    Machine { name: "Creality Ender 3", bed: [220.0, 220.0, 250.0], bambu: false },
+    Machine {
+        name: "Bambu Lab A1",
+        bed: [256.0, 256.0, 256.0],
+        bambu: true,
+    },
+    Machine {
+        name: "Bambu Lab A1 mini",
+        bed: [180.0, 180.0, 180.0],
+        bambu: true,
+    },
+    Machine {
+        name: "Bambu Lab P1S",
+        bed: [256.0, 256.0, 256.0],
+        bambu: true,
+    },
+    Machine {
+        name: "Bambu Lab X1 Carbon",
+        bed: [256.0, 256.0, 256.0],
+        bambu: true,
+    },
+    Machine {
+        name: "Prusa MK4",
+        bed: [250.0, 210.0, 220.0],
+        bambu: false,
+    },
+    Machine {
+        name: "Creality Ender 3",
+        bed: [220.0, 220.0, 250.0],
+        bambu: false,
+    },
 ];
 
 pub fn machine(name: &str) -> &'static Machine {
-    MACHINES.iter().find(|m| m.name == name).unwrap_or(&MACHINES[0])
+    MACHINES
+        .iter()
+        .find(|m| m.name == name)
+        .unwrap_or(&MACHINES[0])
 }
 
 #[derive(Clone, Copy, Serialize)]
@@ -35,14 +62,37 @@ pub struct Material {
 }
 
 pub const MATERIALS: &[Material] = &[
-    Material { name: "PLA", density: 1.24, nozzle: 215, bed: 60 },
-    Material { name: "PETG", density: 1.27, nozzle: 240, bed: 80 },
-    Material { name: "ABS", density: 1.04, nozzle: 250, bed: 100 },
-    Material { name: "TPU", density: 1.21, nozzle: 228, bed: 50 },
+    Material {
+        name: "PLA",
+        density: 1.24,
+        nozzle: 215,
+        bed: 60,
+    },
+    Material {
+        name: "PETG",
+        density: 1.27,
+        nozzle: 240,
+        bed: 80,
+    },
+    Material {
+        name: "ABS",
+        density: 1.04,
+        nozzle: 250,
+        bed: 100,
+    },
+    Material {
+        name: "TPU",
+        density: 1.21,
+        nozzle: 228,
+        bed: 50,
+    },
 ];
 
 pub fn material(name: &str) -> &'static Material {
-    MATERIALS.iter().find(|m| m.name == name).unwrap_or(&MATERIALS[0])
+    MATERIALS
+        .iter()
+        .find(|m| m.name == name)
+        .unwrap_or(&MATERIALS[0])
 }
 
 #[derive(Clone, Serialize)]
@@ -103,7 +153,9 @@ fn thinnest(mesh: &Mesh) -> f64 {
             (a, sub(b, a), sub(c, a))
         })
         .collect();
-    let areas: Vec<f32> = (0..tris.len()).map(|t| len(mesh.face_normal(t)) / 2.0).collect();
+    let areas: Vec<f32> = (0..tris.len())
+        .map(|t| len(mesh.face_normal(t)) / 2.0)
+        .collect();
     let total: f32 = areas.iter().sum();
     if total <= 0.0 {
         return 0.0;
@@ -164,33 +216,80 @@ pub fn check(model: &Model, m: &Machine, mat: &Material) -> Check {
     let thin = thinnest(mesh);
     let mut issues = Vec::new();
     let mut say = |level, title: &str, detail: String| {
-        issues.push(Issue { level, title: title.into(), detail })
+        issues.push(Issue {
+            level,
+            title: title.into(),
+            detail,
+        })
     };
     let fits = size[2] <= m.bed[2]
-        && ((size[0] <= m.bed[0] && size[1] <= m.bed[1]) || (size[1] <= m.bed[0] && size[0] <= m.bed[1]));
+        && ((size[0] <= m.bed[0] && size[1] <= m.bed[1])
+            || (size[1] <= m.bed[0] && size[0] <= m.bed[1]));
     if !fits {
-        say("stop", "Too big for this printer", format!(
-            "The model is {:.0} x {:.0} x {:.0} mm and the {} prints up to {:.0} x {:.0} x {:.0} mm.",
-            size[0], size[1], size[2], m.name, m.bed[0], m.bed[1], m.bed[2]
-        ));
+        say(
+            "stop",
+            "Too big for this printer",
+            format!(
+                "The model is {:.0} x {:.0} x {:.0} mm and the {} prints up to {:.0} x {:.0} x {:.0} mm.",
+                size[0], size[1], size[2], m.name, m.bed[0], m.bed[1], m.bed[2]
+            ),
+        );
     }
     if thin < 0.4 {
-        say("stop", "Walls too thin to print", format!("Some walls are about {thin:.2} mm; a 0.4 mm nozzle needs 0.8 mm or more."));
+        say(
+            "stop",
+            "Walls too thin to print",
+            format!("Some walls are about {thin:.2} mm; a 0.4 mm nozzle needs 0.8 mm or more."),
+        );
     } else if thin < 0.8 {
-        say("warn", "Thin walls", format!("Some walls are about {thin:.2} mm. Make them 0.8 mm or more so they get two passes."));
+        say(
+            "warn",
+            "Thin walls",
+            format!(
+                "Some walls are about {thin:.2} mm. Make them 0.8 mm or more so they get two passes."
+            ),
+        );
     }
     if contact < 25.0 {
-        say("warn", "Little contact with the bed", format!("Only {contact:.0} mm² touches the bed. Turn the part or give it a flat base."));
+        say(
+            "warn",
+            "Little contact with the bed",
+            format!("Only {contact:.0} mm² touches the bed. Turn the part or give it a flat base."),
+        );
     } else if size[2] > 6.0 * contact.sqrt() {
-        say("warn", "Tall and narrow", "It could tip over while printing. Lay it down or add a brim.".into());
+        say(
+            "warn",
+            "Tall and narrow",
+            "It could tip over while printing. Lay it down or add a brim.".into(),
+        );
     }
     if (30.0..250.0).contains(&overhang) {
-        say("warn", "Small overhangs", format!("{overhang:.0} mm² hangs over. Short bridges like slots and holes usually print without supports."));
+        say(
+            "warn",
+            "Small overhangs",
+            format!(
+                "{overhang:.0} mm² hangs over. Short bridges like slots and holes usually print without supports."
+            ),
+        );
     } else if overhang >= 250.0 {
-        say("warn", "Needs supports", format!("{:.1} cm² leans out more than 45 degrees or hangs in the air.", overhang / 100.0));
+        say(
+            "warn",
+            "Needs supports",
+            format!(
+                "{:.1} cm² leans out more than 45 degrees or hangs in the air.",
+                overhang / 100.0
+            ),
+        );
     }
     if bodies > model.parts.len() {
-        say("warn", "Loose pieces", format!("There are {bodies} separate pieces for {} named part(s).", model.parts.len()));
+        say(
+            "warn",
+            "Loose pieces",
+            format!(
+                "There are {bodies} separate pieces for {} named part(s).",
+                model.parts.len()
+            ),
+        );
     }
     if issues.is_empty() {
         issues.push(Issue {

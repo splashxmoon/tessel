@@ -20,9 +20,7 @@ use flate2::{Crc, read::DeflateDecoder};
 use ring::{digest, signature as sig};
 use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
 use rustls::pki_types::{CertificateDer, ServerName, UnixTime};
-use rustls::{
-    ClientConfig, ClientConnection, DigitallySignedStruct, SignatureScheme, StreamOwned,
-};
+use rustls::{ClientConfig, ClientConnection, DigitallySignedStruct, SignatureScheme, StreamOwned};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use std::collections::BTreeMap;
@@ -121,7 +119,10 @@ fn model_name(s: &str) -> Option<&'static str> {
     if s == "x1c" {
         return Some("X1 Carbon");
     }
-    MODELS.iter().find(|(code, name)| squash(code) == s || squash(name) == s).map(|m| m.1)
+    MODELS
+        .iter()
+        .find(|(code, name)| squash(code) == s || squash(name) == s)
+        .map(|m| m.1)
 }
 
 // ---------------------------------------------------------------- discovery
@@ -159,7 +160,11 @@ pub fn discover_on(ports: &[u16], seconds: f32) -> Result<Vec<Printer>, String> 
             "Tessel couldn't listen for printers on this network ({why}). Close other 3D printing apps and try again, or add the printer by the IP address on its screen."
         ));
     }
-    let seconds = if seconds.is_finite() { seconds.clamp(0.2, 120.0) } else { 5.0 };
+    let seconds = if seconds.is_finite() {
+        seconds.clamp(0.2, 120.0)
+    } else {
+        5.0
+    };
     let end = Instant::now() + Duration::from_secs_f32(seconds);
     let (mut found, mut buf) = (BTreeMap::new(), [0u8; 4096]);
     while Instant::now() < end {
@@ -185,12 +190,19 @@ pub fn parse_announcement(packet: &[u8]) -> Option<Printer> {
         .map(|(k, v)| (k.trim().to_lowercase(), v.trim()))
         .collect();
     let get = |k: &str| h.get(k).copied().unwrap_or("");
-    let kind = if get("nt").is_empty() { get("st") } else { get("nt") };
+    let kind = if get("nt").is_empty() {
+        get("st")
+    } else {
+        get("nt")
+    };
     if !kind.starts_with("urn:bambulab-com:device:3dprinter") {
         return None;
     }
     // "192.168.1.20" on real printers; tolerate a full address.
-    let ip = get("location").trim_start_matches("http://").split([':', '/']).next()?;
+    let ip = get("location")
+        .trim_start_matches("http://")
+        .split([':', '/'])
+        .next()?;
     ip.parse::<Ipv4Addr>().ok()?;
     let serial = get("usn");
     if !good_serial(serial) {
@@ -202,7 +214,13 @@ pub fn parse_announcement(packet: &[u8]) -> Option<Printer> {
         "" => format!("Bambu Lab {model}"),
         n => n.to_string(),
     };
-    Some(Printer { name, ip: ip.into(), serial: serial.into(), model, ..Default::default() })
+    Some(Printer {
+        name,
+        ip: ip.into(),
+        serial: serial.into(),
+        model,
+        ..Default::default()
+    })
 }
 
 fn good_serial(s: &str) -> bool {
@@ -335,17 +353,20 @@ impl Dialer {
         let want = want
             .map(|f| f.to_lowercase().replace([':', ' '], ""))
             .filter(|f| !f.is_empty());
-        let pin = Arc::new(Pin { want, seen: Mutex::new(None) });
+        let pin = Arc::new(Pin {
+            want,
+            seen: Mutex::new(None),
+        });
         // TLS 1.2 only: every model speaks it, and the P2S never answers a
         // greeting that offers 1.3.
         #[allow(deprecated)] // for lacking post-quantum keys, which TLS 1.2 can't use anyway
         let provider = rustls::crypto::ring::default_provider();
         let config = ClientConfig::builder_with_provider(Arc::new(provider))
-                .with_protocol_versions(&[&rustls::version::TLS12])
-                .map_err(|e| e.to_string())?
-                .dangerous()
-                .with_custom_certificate_verifier(pin.clone())
-                .with_no_client_auth();
+            .with_protocol_versions(&[&rustls::version::TLS12])
+            .map_err(|e| e.to_string())?
+            .dangerous()
+            .with_custom_certificate_verifier(pin.clone())
+            .with_no_client_auth();
         Ok(Dialer {
             ip: p.ip.trim().into(),
             serial: p.serial.trim().to_uppercase(),
@@ -426,7 +447,9 @@ fn text(s: &str) -> Vec<u8> {
 fn unpack(buf: &mut Vec<u8>) -> Result<Option<(u8, Vec<u8>)>, String> {
     let (mut n, mut at) = (0usize, 1);
     loop {
-        let Some(&b) = buf.get(at) else { return Ok(None) };
+        let Some(&b) = buf.get(at) else {
+            return Ok(None);
+        };
         n |= ((b & 127) as usize) << (7 * (at - 1));
         at += 1;
         if b < 128 {
@@ -456,7 +479,11 @@ impl Mqtt {
     fn open(d: &Dialer, port: u16, code: &str) -> Result<Mqtt, String> {
         let tls = d.dial(port)?;
         let _ = tls.sock.set_read_timeout(Some(Duration::from_millis(100)));
-        let mut m = Mqtt { tls, buf: Vec::new(), heard: Instant::now() };
+        let mut m = Mqtt {
+            tls,
+            buf: Vec::new(),
+            heard: Instant::now(),
+        };
         let mut body = text("MQTT");
         body.extend([4, 0xC2, 0, 60]); // 3.1.1, user + password + clean session, 60 s
         body.extend(text(&format!("tessel-{:x}", unique())));
@@ -464,7 +491,9 @@ impl Mqtt {
         body.extend(text(code));
         m.write(&packet(0x10, &body))?;
         // Some brokers just hang up on a bad login.
-        let answer = m.wait(0x20).map_err(|e| e.unwrap_or_else(|| WRONG_CODE.into()))?;
+        let answer = m
+            .wait(0x20)
+            .map_err(|e| e.unwrap_or_else(|| WRONG_CODE.into()))?;
         match answer.get(1) {
             Some(0) => {}
             Some(4 | 5) => return Err(WRONG_CODE.into()),
@@ -475,12 +504,19 @@ impl Mqtt {
         body.extend(text(&format!("device/{serial}/report")));
         body.push(0);
         m.write(&packet(0x82, &body))?;
-        let wrong = format!("The printer accepted the access code but not the serial number {serial}. Check the serial number on the printer's screen (Settings, then Device).");
-        let answer = m.wait(0x90).map_err(|e| e.unwrap_or_else(|| wrong.clone()))?;
+        let wrong = format!(
+            "The printer accepted the access code but not the serial number {serial}. Check the serial number on the printer's screen (Settings, then Device)."
+        );
+        let answer = m
+            .wait(0x90)
+            .map_err(|e| e.unwrap_or_else(|| wrong.clone()))?;
         if answer.get(2).is_none_or(|c| *c >= 128) {
             return Err(wrong);
         }
-        m.publish(serial, &json!({"info": {"sequence_id": "1", "command": "get_version"}}))?;
+        m.publish(
+            serial,
+            &json!({"info": {"sequence_id": "1", "command": "get_version"}}),
+        )?;
         m.publish(serial, &json!({"pushing": {"sequence_id": "2", "command": "pushall", "version": 1, "push_target": 1}}))?;
         Ok(m)
     }
@@ -511,7 +547,14 @@ impl Mqtt {
                 self.buf.extend(&b[..n]);
                 unpack(&mut self.buf)
             }
-            Err(e) if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut | ErrorKind::Interrupted) => Ok(None),
+            Err(e)
+                if matches!(
+                    e.kind(),
+                    ErrorKind::WouldBlock | ErrorKind::TimedOut | ErrorKind::Interrupted
+                ) =>
+            {
+                Ok(None)
+            }
             _ => Err("The connection to the printer was lost.".into()),
         }
     }
@@ -526,7 +569,9 @@ impl Mqtt {
                 Err(_) => return Err(None),
             }
         }
-        Err(Some("The printer stopped answering. Turn it off and on, then try again.".into()))
+        Err(Some(
+            "The printer stopped answering. Turn it off and on, then try again.".into(),
+        ))
     }
 }
 
@@ -558,7 +603,10 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 
 fn unique() -> u64 {
     static N: AtomicU64 = AtomicU64::new(0);
-    let t = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_nanos() as u64;
+    let t = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos() as u64;
     (t ^ (std::process::id() as u64) << 40).wrapping_add(N.fetch_add(1, Ordering::Relaxed))
 }
 
@@ -635,7 +683,10 @@ impl Link {
 
     /// Ends the print for good.
     pub fn stop(&self) -> Result<(), String> {
-        self.order(json!({"command": "stop", "param": ""}), &["FAILED", "IDLE", "FINISH"])
+        self.order(
+            json!({"command": "stop", "param": ""}),
+            &["FAILED", "IDLE", "FINISH"],
+        )
     }
 
     fn wait<T>(&self, time: Duration, mut done: impl FnMut(&mut State) -> Option<T>) -> Option<T> {
@@ -646,7 +697,12 @@ impl Link {
                 return Some(v);
             }
             let left = end.checked_duration_since(Instant::now())?;
-            s = self.shared.changed.wait_timeout(s, left).unwrap_or_else(|e| e.into_inner()).0;
+            s = self
+                .shared
+                .changed
+                .wait_timeout(s, left)
+                .unwrap_or_else(|e| e.into_inner())
+                .0;
         }
     }
 
@@ -659,7 +715,11 @@ impl Link {
                 s.note.clone()
             });
         }
-        if locked(&s.print) { Err(DEV_MODE.into()) } else { Ok(()) }
+        if locked(&s.print) {
+            Err(DEV_MODE.into())
+        } else {
+            Ok(())
+        }
     }
 
     /// Sends a command and waits until the printer confirms it, by answering or
@@ -672,7 +732,9 @@ impl Link {
             let s = lock(&self.shared.state);
             (word(&s.print, "gcode_state"), refusal(&s.print))
         };
-        self.queue.send(json!({"print": command})).map_err(|_| "The printer isn't connected.")?;
+        self.queue
+            .send(json!({"print": command}))
+            .map_err(|_| "The printer isn't connected.")?;
         self.wait(Duration::from_secs(15), |s| {
             if let Some(a) = s.answers.remove(&id) {
                 let result = word(&a, "result");
@@ -842,8 +904,13 @@ fn refusal(print: &Value) -> bool {
 
 fn alerts(print: &Value) -> Vec<(u32, u32)> {
     let part = |v: &Value| num(v).unwrap_or(0.0) as u32;
-    let list = print["hms"].as_array().map(Vec::as_slice).unwrap_or_default();
-    list.iter().map(|h| (part(&h["attr"]), part(&h["code"]))).collect()
+    let list = print["hms"]
+        .as_array()
+        .map(Vec::as_slice)
+        .unwrap_or_default();
+    list.iter()
+        .map(|h| (part(&h["attr"]), part(&h["code"])))
+        .collect()
 }
 
 fn read_status(s: &State) -> Status {
@@ -858,9 +925,15 @@ fn read_status(s: &State) -> Status {
         "IDLE" => "idle",
         _ => "",
     };
-    let file = Some(word(p, "subtask_name")).filter(|f| !f.is_empty()).unwrap_or_else(|| {
-        word(p, "gcode_file").rsplit('/').next().unwrap_or_default().to_string()
-    });
+    let file = Some(word(p, "subtask_name"))
+        .filter(|f| !f.is_empty())
+        .unwrap_or_else(|| {
+            word(p, "gcode_file")
+                .rsplit('/')
+                .next()
+                .unwrap_or_default()
+                .to_string()
+        });
     Status {
         online: s.online,
         state: state.into(),
@@ -873,7 +946,11 @@ fn read_status(s: &State) -> Status {
         bed: n("bed_temper"),
         bed_target: n("bed_target_temper"),
         file,
-        error: if s.note.is_empty() { read_error(p) } else { s.note.clone() },
+        error: if s.note.is_empty() {
+            read_error(p)
+        } else {
+            s.note.clone()
+        },
         ams: read_trays(p),
     }
 }
@@ -887,18 +964,39 @@ fn read_error(p: &Value) -> String {
         // The person cancelled it.
         0 | 0x0300_400C | 0x0500_400E => "",
         0x0300_8000 | 0x0300_8001 => "The print was paused at the printer.",
-        0x0300_8003 => "The printer's camera saw the print coming loose (\"spaghetti\"). Check it, then resume or stop.",
-        0x0300_8004 | 0x0700_8011 | 0x07FF_8011 => "The filament has run out. Load more, then resume.",
-        0x0500_4037 => "This file was sliced for another printer model. Slice it again for this one.",
-        0x0700_8006 | 0x0700_8010 => "The AMS can't feed the filament. Check for a tangled or stuck spool.",
-        _ => &format!("The printer reports error {:04X}-{:04X}. Its screen says what to do, or search for that code on wiki.bambulab.com.", e >> 16, e & 0xFFFF),
+        0x0300_8003 => {
+            "The printer's camera saw the print coming loose (\"spaghetti\"). Check it, then resume or stop."
+        }
+        0x0300_8004 | 0x0700_8011 | 0x07FF_8011 => {
+            "The filament has run out. Load more, then resume."
+        }
+        0x0500_4037 => {
+            "This file was sliced for another printer model. Slice it again for this one."
+        }
+        0x0700_8006 | 0x0700_8010 => {
+            "The AMS can't feed the filament. Check for a tangled or stuck spool."
+        }
+        _ => &format!(
+            "The printer reports error {:04X}-{:04X}. Its screen says what to do, or search for that code on wiki.bambulab.com.",
+            e >> 16,
+            e & 0xFFFF
+        ),
     };
     if e != 0 {
         return known.to_string();
     }
     // Severity is the code's upper half: 1 fatal, 2 serious, then only advice.
-    match alerts(p).iter().find(|(_, code)| matches!(code >> 16, 1 | 2)) {
-        Some((a, c)) => format!("The printer reports problem {:04X}-{:04X}-{:04X}-{:04X}. Its screen says what to do, or search for that code on wiki.bambulab.com.", a >> 16, a & 0xFFFF, c >> 16, c & 0xFFFF),
+    match alerts(p)
+        .iter()
+        .find(|(_, code)| matches!(code >> 16, 1 | 2))
+    {
+        Some((a, c)) => format!(
+            "The printer reports problem {:04X}-{:04X}-{:04X}-{:04X}. Its screen says what to do, or search for that code on wiki.bambulab.com.",
+            a >> 16,
+            a & 0xFFFF,
+            c >> 16,
+            c & 0xFFFF
+        ),
         None => String::new(),
     }
 }
@@ -909,12 +1007,16 @@ fn read_trays(p: &Value) -> Vec<Tray> {
     let gone = |bits: Option<u64>, i: i64| bits.is_some_and(|b| b >> i & 1 == 0);
     let mut out = Vec::new();
     for unit in p["ams"]["ams"].as_array().into_iter().flatten() {
-        let Some(id) = num(&unit["id"]).map(|n| n as i64) else { continue };
+        let Some(id) = num(&unit["id"]).map(|n| n as i64) else {
+            continue;
+        };
         if (0..4).contains(&id) && gone(units, id) {
             continue; // unplugged since
         }
         for tray in unit["tray"].as_array().into_iter().flatten() {
-            let Some(t) = num(&tray["id"]).map(|n| n as i64) else { continue };
+            let Some(t) = num(&tray["id"]).map(|n| n as i64) else {
+                continue;
+            };
             let slot = if id >= 128 { id } else { id * 4 + t };
             let mut material = word(tray, "tray_type");
             if (0..16).contains(&slot) && gone(spools, slot) {
@@ -925,7 +1027,11 @@ fn read_trays(p: &Value) -> Vec<Tray> {
                 Some(c) if !material.is_empty() => format!("#{}", c.to_lowercase()),
                 _ => String::new(),
             };
-            out.push(Tray { slot, material, color });
+            out.push(Tray {
+                slot,
+                material,
+                color,
+            });
         }
     }
     out.sort_by_key(|t| t.slot);
@@ -946,12 +1052,18 @@ pub fn send(
     ams_slot: Option<i64>,
 ) -> Result<(), String> {
     if p.serial.trim().to_uppercase() != link.serial {
-        return Err("That connection belongs to another printer. Connect to this one first.".into());
+        return Err(
+            "That connection belongs to another printer. Connect to this one first.".into(),
+        );
     }
     let data = fs::read(file).map_err(|e| format!("Couldn't read {}: {e}.", file.display()))?;
     let job = Job::read(&data)?;
     let name = remote_name(file);
-    let command = if start { Some(plan(p, link, &job, &name, ams_slot)?) } else { None };
+    let command = if start {
+        Some(plan(p, link, &job, &name, ams_slot)?)
+    } else {
+        None
+    };
     upload(p, link, &name, &data)?;
     match command {
         Some(c) => {
@@ -966,12 +1078,21 @@ pub fn send(
 fn remote_name(file: &Path) -> String {
     let name = file.file_name().unwrap_or_default().to_string_lossy();
     let low = name.to_lowercase();
-    let cut = [".gcode.3mf", ".3mf"].iter().find(|e| low.ends_with(*e)).map_or(0, |e| e.len());
+    let cut = [".gcode.3mf", ".3mf"]
+        .iter()
+        .find(|e| low.ends_with(*e))
+        .map_or(0, |e| e.len());
     let stem: String = name
         .get(..name.len() - cut)
         .unwrap_or("print")
         .chars()
-        .map(|c| if c.is_ascii_alphanumeric() || "-_.".contains(c) { c } else { '_' })
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || "-_.".contains(c) {
+                c
+            } else {
+                '_'
+            }
+        })
         .take(80)
         .collect();
     let stem = stem.trim_start_matches(['.', '-']);
@@ -997,14 +1118,19 @@ impl Job {
             .entries
             .iter()
             .filter_map(|e| {
-                e.name.strip_prefix("Metadata/plate_")?.strip_suffix(".gcode")?.parse().ok()
+                e.name
+                    .strip_prefix("Metadata/plate_")?
+                    .strip_suffix(".gcode")?
+                    .parse()
+                    .ok()
             })
             .collect();
         let [plate] = plates[..] else {
             return Err(if plates.is_empty() {
                 "This file hasn't been sliced, so the printer can't print it. Slice it for this printer first.".into()
             } else {
-                "This file holds several plates. Slice one plate at a time and send each by itself.".into()
+                "This file holds several plates. Slice one plate at a time and send each by itself."
+                    .into()
             });
         };
         let get = |n: &str| z.get(n).unwrap_or_default();
@@ -1018,17 +1144,29 @@ impl Job {
             .filter_map(|f| {
                 let f = f.split('>').next()?;
                 let at = |k: &str| f.split_once(&format!("{k}=\""))?.1.split('"').next();
-                Some((at("id")?.parse::<usize>().ok()?.checked_sub(1)?, at(" type")?.to_string()))
+                Some((
+                    at("id")?.parse::<usize>().ok()?.checked_sub(1)?,
+                    at(" type")?.to_string(),
+                ))
             })
             .collect();
         if used.is_empty() {
-            used.push((0, types.first().and_then(Value::as_str).unwrap_or_default().into()));
+            used.push((
+                0,
+                types
+                    .first()
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .into(),
+            ));
         }
         Ok(Job {
             plate,
             model: word(&set, "printer_model"),
             nozzle: num(&set["nozzle_diameter"][0]),
-            filaments: types.len().max(used.iter().map(|u| u.0 + 1).max().unwrap_or(1)),
+            filaments: types
+                .len()
+                .max(used.iter().map(|u| u.0 + 1).max().unwrap_or(1)),
             used,
         })
     }
@@ -1036,7 +1174,10 @@ impl Job {
 
 fn free(link: &Link) -> Result<(), String> {
     match link.status().state.as_str() {
-        "printing" | "paused" | "preparing" => Err("The printer is busy with another print. Wait until it is done, or stop it first.".into()),
+        "printing" | "paused" | "preparing" => Err(
+            "The printer is busy with another print. Wait until it is done, or stop it first."
+                .into(),
+        ),
         _ => Ok(()),
     }
 }
@@ -1055,19 +1196,25 @@ fn plan(
         let s = lock(&link.shared.state);
         (s.product, s.print.clone())
     };
-    let model = product
-        .or_else(|| model_name(&p.model))
-        .ok_or("Choose this printer's model in Tessel first, so the file can be checked against it.")?;
+    let model = product.or_else(|| model_name(&p.model)).ok_or(
+        "Choose this printer's model in Tessel first, so the file can be checked against it.",
+    )?;
     if model_name(&job.model) != Some(model) {
         return Err(format!(
             "This file was sliced for {}, but this printer is a {model}. Printing it could damage the printer: slice it again for the {model}.",
-            if job.model.is_empty() { "an unknown printer" } else { &job.model }
+            if job.model.is_empty() {
+                "an unknown printer"
+            } else {
+                &job.model
+            }
         ));
     }
     if let (Some(a), Some(b)) = (job.nozzle, num(&print["nozzle_diameter"]))
         && (a - b).abs() > 0.01
     {
-        return Err(format!("This file was sliced for a {a} mm nozzle, but the printer says it has a {b} mm one. Fit the {a} mm nozzle, or correct the nozzle size on the printer's screen."));
+        return Err(format!(
+            "This file was sliced for a {a} mm nozzle, but the printer says it has a {b} mm one. Fit the {a} mm nozzle, or correct the nozzle size on the printer's screen."
+        ));
     }
     let [(index, material)] = &job.used[..] else {
         return Err("This file uses several filaments. Tessel can start prints with one filament; print this one from Bambu Studio.".into());
@@ -1077,10 +1224,16 @@ fn plan(
     if let Some(slot) = ams_slot {
         let shown = slot + 1;
         let trays = read_trays(&print);
-        let tray = trays.iter().find(|t| t.slot == slot).filter(|t| !t.material.is_empty());
+        let tray = trays
+            .iter()
+            .find(|t| t.slot == slot)
+            .filter(|t| !t.material.is_empty());
         let tray = tray.ok_or_else(|| format!("AMS slot {shown} is empty, or its filament isn't set. Load it, set the material on the printer's screen, or choose another slot."))?;
         if !material.is_empty() && !tray.material.eq_ignore_ascii_case(material) {
-            return Err(format!("This file was sliced for {material}, but AMS slot {shown} holds {}. Choose another slot, or slice again for {}.", tray.material, tray.material));
+            return Err(format!(
+                "This file was sliced for {material}, but AMS slot {shown} holds {}. Choose another slot, or slice again for {}.",
+                tray.material, tray.material
+            ));
         }
         let (unit, place) = match slot {
             0..16 => (slot / 4, slot % 4),
@@ -1149,20 +1302,27 @@ impl Ftp {
         self.tls
             .write_all(format!("{line}\r\n").as_bytes())
             .and_then(|()| self.tls.flush())
-            .map_err(|_| "The connection to the printer was lost while sending the file. Try again.")?;
+            .map_err(
+                |_| "The connection to the printer was lost while sending the file. Try again.",
+            )?;
         self.answer()
     }
 }
 
 fn upload(p: &Printer, link: &Link, name: &str, data: &[u8]) -> Result<(), String> {
     let storage = |code: u16, why: &str| {
-        format!("The printer couldn't save the file (it said {code} {why}). Check that a microSD card or USB stick is in the printer, that it isn't full or write-protected, then try again.")
+        format!(
+            "The printer couldn't save the file (it said {code} {why}). Check that a microSD card or USB stick is in the printer, that it isn't full or write-protected, then try again."
+        )
     };
     // The same certificate as the MQTT side, always.
     let d = Dialer::new(p, Some(link.fingerprint.clone()))?;
     let tls = d.dial(p.ftps_port.unwrap_or(990))?;
     let _ = tls.sock.set_read_timeout(Some(Duration::from_secs(60)));
-    let mut f = Ftp { tls, buf: Vec::new() };
+    let mut f = Ftp {
+        tls,
+        buf: Vec::new(),
+    };
     let hello = f.answer()?;
     if hello.0 != 220 {
         return Err("The printer isn't accepting files right now. Close other apps that are connected to it, wait a minute and try again.".into());
@@ -1177,15 +1337,17 @@ fn upload(p: &Printer, link: &Link, name: &str, data: &[u8]) -> Result<(), Strin
     for (line, want) in [("PBSZ 0", 200), ("PROT P", 200), ("TYPE I", 200)] {
         let a = f.ask(line)?;
         if a.0 != want {
-            return Err(format!("The printer didn't accept a secure file transfer (it said {} {}). Update its firmware and try again.", a.0, a.1));
+            return Err(format!(
+                "The printer didn't accept a secure file transfer (it said {} {}). Update its firmware and try again.",
+                a.0, a.1
+            ));
         }
     }
     let a = f.ask("PASV")?;
-    let numbers: Vec<u16> = a
-        .1
-        .split(|c: char| !c.is_ascii_digit())
-        .filter_map(|n| n.parse().ok())
-        .collect();
+    let numbers: Vec<u16> =
+        a.1.split(|c: char| !c.is_ascii_digit())
+            .filter_map(|n| n.parse().ok())
+            .collect();
     let (227, Some([hi @ 0..256, lo @ 0..256])) = (a.0, numbers.last_chunk::<2>()) else {
         return Err(storage(a.0, &a.1));
     };
@@ -1277,7 +1439,10 @@ impl<'a> Zip<'a> {
             8 => {
                 let mut out = Vec::new();
                 let limit = e.size as u64 + 1;
-                DeflateDecoder::new(self.packed(e)).take(limit).read_to_end(&mut out).ok()?;
+                DeflateDecoder::new(self.packed(e))
+                    .take(limit)
+                    .read_to_end(&mut out)
+                    .ok()?;
                 (out.len() == e.size as usize).then_some(out)
             }
             _ => None,
@@ -1337,12 +1502,18 @@ fn home() -> PathBuf {
 pub fn slicer() -> Option<PathBuf> {
     let mut at: Vec<PathBuf> = Vec::new();
     if cfg!(target_os = "macos") {
-        for app in ["BambuStudio.app/Contents/MacOS/BambuStudio", "OrcaSlicer.app/Contents/MacOS/OrcaSlicer"] {
+        for app in [
+            "BambuStudio.app/Contents/MacOS/BambuStudio",
+            "OrcaSlicer.app/Contents/MacOS/OrcaSlicer",
+        ] {
             at.push(Path::new("/Applications").join(app));
             at.push(home().join("Applications").join(app));
         }
     } else if cfg!(windows) {
-        for app in ["Bambu Studio\\bambu-studio.exe", "OrcaSlicer\\orca-slicer.exe"] {
+        for app in [
+            "Bambu Studio\\bambu-studio.exe",
+            "OrcaSlicer\\orca-slicer.exe",
+        ] {
             for k in ["ProgramFiles", "ProgramW6432", "ProgramFiles(x86)"] {
                 at.extend(std::env::var_os(k).map(|d| Path::new(&d).join(app)));
             }
@@ -1354,14 +1525,23 @@ pub fn slicer() -> Option<PathBuf> {
             at.push(Path::new("/opt").join(app).join(app));
         }
         // AppImages keep the version in their name.
-        for dir in [home().join("Applications"), home().join("Downloads"), home().join(".local/bin"), "/opt".into()] {
+        for dir in [
+            home().join("Applications"),
+            home().join("Downloads"),
+            home().join(".local/bin"),
+            "/opt".into(),
+        ] {
             let mut found: Vec<PathBuf> = fs::read_dir(dir)
                 .into_iter()
                 .flatten()
                 .flatten()
                 .map(|e| e.path())
                 .filter(|p| {
-                    let n = p.file_name().unwrap_or_default().to_string_lossy().to_lowercase();
+                    let n = p
+                        .file_name()
+                        .unwrap_or_default()
+                        .to_string_lossy()
+                        .to_lowercase();
                     n.ends_with(".appimage") && (n.contains("bambu") || n.contains("orca"))
                 })
                 .collect();
@@ -1413,13 +1593,19 @@ pub fn slice_with(
     }
     let process = set.flat("process", &word(&machine, "default_print_profile"))?;
     let filament = set.filament(material, &machine_name, name)?;
-    let plate = set.raw("machine", &printer).map(|v| word(&v, "default_bed_type"));
-    let plate = plate.filter(|b| !b.is_empty()).unwrap_or("Textured PEI Plate".into());
+    let plate = set
+        .raw("machine", &printer)
+        .map(|v| word(&v, "default_bed_type"));
+    let plate = plate
+        .filter(|b| !b.is_empty())
+        .unwrap_or("Textured PEI Plate".into());
 
     let tmp = Scratch(std::env::temp_dir().join(format!("tessel-slice-{:x}", unique())));
     let write = |name: &str, v: &Value| {
         let f = tmp.0.join(name);
-        fs::write(&f, v.to_string()).map(|()| f).map_err(|e| format!("Couldn't prepare slicing: {e}."))
+        fs::write(&f, v.to_string())
+            .map(|()| f)
+            .map_err(|e| format!("Couldn't prepare slicing: {e}."))
     };
     // The slicer only reports what went wrong if this folder is there already.
     let results = tmp.0.join("out");
@@ -1431,26 +1617,39 @@ pub fn slice_with(
     let file = fs::File::create(&log).map_err(|e| e.to_string())?;
     let copy = file.try_clone().map_err(|e| e.to_string())?;
     let mut run = Command::new(app);
-    run.args(["--slice", "0", "--arrange", "1", "--ensure-on-bed", "--debug", "1"])
-        .arg("--curr-bed-type")
-        .arg(&plate)
-        .arg("--load-settings")
-        .arg(settings)
-        .arg("--load-filaments")
-        .arg(write("filament.json", &filament)?)
-        .arg("--outputdir")
-        .arg(&results)
-        .args(["--export-3mf", "job.gcode.3mf"])
-        .arg(&input)
-        .current_dir(&tmp.0)
-        .stdin(Stdio::null())
-        .stdout(file)
-        .stderr(copy);
+    run.args([
+        "--slice",
+        "0",
+        "--arrange",
+        "1",
+        "--ensure-on-bed",
+        "--debug",
+        "1",
+    ])
+    .arg("--curr-bed-type")
+    .arg(&plate)
+    .arg("--load-settings")
+    .arg(settings)
+    .arg("--load-filaments")
+    .arg(write("filament.json", &filament)?)
+    .arg("--outputdir")
+    .arg(&results)
+    .args(["--export-3mf", "job.gcode.3mf"])
+    .arg(&input)
+    .current_dir(&tmp.0)
+    .stdin(Stdio::null())
+    .stdout(file)
+    .stderr(copy);
     if cfg!(target_os = "macos") {
         // Keeps the person's own settings, and any "reopen windows?" question, out of it.
         run.env("HOME", &tmp.0).env("CFFIXED_USER_HOME", &tmp.0);
     }
-    let mut child = run.spawn().map_err(|e| format!("Couldn't run {}: {e}. Open it once by hand, then try again.", app.display()))?;
+    let mut child = run.spawn().map_err(|e| {
+        format!(
+            "Couldn't run {}: {e}. Open it once by hand, then try again.",
+            app.display()
+        )
+    })?;
     let end = Instant::now() + Duration::from_secs(20 * 60);
     let status = loop {
         match child.try_wait().map_err(|e| e.to_string())? {
@@ -1458,7 +1657,10 @@ pub fn slice_with(
             None if Instant::now() > end => {
                 let _ = child.kill();
                 let _ = child.wait();
-                return Err("Slicing took more than 20 minutes, so Tessel stopped it. Try a simpler model.".into());
+                return Err(
+                    "Slicing took more than 20 minutes, so Tessel stopped it. Try a simpler model."
+                        .into(),
+                );
             }
             None => thread::sleep(Duration::from_millis(50)),
         }
@@ -1469,27 +1671,52 @@ pub fn slice_with(
         .unwrap_or_default();
     let code = num(&report["return_code"]).map_or(status.code().unwrap_or(-1), |c| c as i32);
     // Exit codes are negative numbers; some systems show them as 256 minus that.
-    let code = if (129..256).contains(&code) { code - 256 } else { code };
+    let code = if (129..256).contains(&code) {
+        code - 256
+    } else {
+        code
+    };
     let made = fs::read(results.join("job.gcode.3mf")).ok();
     let Some(made) = made.filter(|_| code == 0) else {
         return Err(match code {
-            -50 | -52 => format!("The model doesn't fit on the {name}'s plate. Make it smaller, or turn or split it."),
+            -50 | -52 => format!(
+                "The model doesn't fit on the {name}'s plate. Make it smaller, or turn or split it."
+            ),
             _ => {
                 let why = match word(&report, "error_string") {
                     w if !w.is_empty() => w,
                     _ => {
                         let log = fs::read_to_string(&log).unwrap_or_default();
-                        let last = log.lines().rfind(|l| l.contains("[error]")).unwrap_or_default();
-                        last.rsplit("] ").next().unwrap_or_default().trim().to_string()
+                        let last = log
+                            .lines()
+                            .rfind(|l| l.contains("[error]"))
+                            .unwrap_or_default();
+                        last.rsplit("] ")
+                            .next()
+                            .unwrap_or_default()
+                            .trim()
+                            .to_string()
                     }
                 };
-                format!("The slicer couldn't slice this model{} (code {code}). Open the model in Bambu Studio to see the problem.",
-                    if why.is_empty() { String::new() } else { format!(": {}", why.trim_end_matches('.')) })
+                format!(
+                    "The slicer couldn't slice this model{} (code {code}). Open the model in Bambu Studio to see the problem.",
+                    if why.is_empty() {
+                        String::new()
+                    } else {
+                        format!(": {}", why.trim_end_matches('.'))
+                    }
+                )
             }
         });
     };
     Job::read(&made)?;
-    let made = name_printer(&made, &word(&set.raw("machine", &printer).unwrap_or_default(), "model_id"));
+    let made = name_printer(
+        &made,
+        &word(
+            &set.raw("machine", &printer).unwrap_or_default(),
+            "model_id",
+        ),
+    );
     if let Some(dir) = out.parent() {
         let _ = fs::create_dir_all(dir);
     }
@@ -1536,7 +1763,9 @@ impl Profiles {
         let data = if cfg!(target_os = "macos") {
             home().join("Library/Application Support")
         } else if cfg!(windows) {
-            std::env::var_os("APPDATA").map(PathBuf::from).unwrap_or_default()
+            std::env::var_os("APPDATA")
+                .map(PathBuf::from)
+                .unwrap_or_default()
         } else {
             home().join(".config")
         };
@@ -1563,7 +1792,9 @@ impl Profiles {
     }
 
     fn broken(&self, name: &str) -> String {
-        format!("The slicer's settings for \"{name}\" are missing or incomplete. Update Bambu Studio to the latest version and try again.")
+        format!(
+            "The slicer's settings for \"{name}\" are missing or incomplete. Update Bambu Studio to the latest version and try again."
+        )
     }
 
     fn raw(&self, kind: &'static str, name: &str) -> Option<Value> {
@@ -1582,7 +1813,9 @@ impl Profiles {
 
     /// The parent's values, then the included ones, then the file's own.
     fn layer(&self, kind: &'static str, name: &str, depth: usize) -> Option<Map<String, Value>> {
-        let Value::Object(own) = self.raw(kind, name)? else { return None };
+        let Value::Object(own) = self.raw(kind, name)? else {
+            return None;
+        };
         if depth > 12 {
             return None;
         }
@@ -1597,7 +1830,17 @@ impl Profiles {
         };
         for part in include {
             let mut part = self.layer(kind, part, depth + 1)?;
-            part.retain(|k, _| !["name", "type", "from", "instantiation", "setting_id", "description"].contains(&k.as_str()));
+            part.retain(|k, _| {
+                ![
+                    "name",
+                    "type",
+                    "from",
+                    "instantiation",
+                    "setting_id",
+                    "description",
+                ]
+                .contains(&k.as_str())
+            });
             out.extend(part);
         }
         out.extend(own);
@@ -1608,18 +1851,34 @@ impl Profiles {
     /// "Generic" ones, which suit any brand.
     fn filament(&self, material: &str, machine: &str, model: &str) -> Result<Value, String> {
         let m = material.trim().to_lowercase();
-        let names = self.index.keys().filter(|k| k.0 == "filament").map(|k| &k.1);
-        for want in [m.clone(), format!("generic {m}"), format!("bambu {m} basic"), format!("bambu {m}")] {
+        let names = self
+            .index
+            .keys()
+            .filter(|k| k.0 == "filament")
+            .map(|k| &k.1);
+        for want in [
+            m.clone(),
+            format!("generic {m}"),
+            format!("bambu {m} basic"),
+            format!("bambu {m}"),
+        ] {
             for n in names.clone() {
-                if n.split(" @").next().is_some_and(|b| b.to_lowercase() == want)
+                if n.split(" @")
+                    .next()
+                    .is_some_and(|b| b.to_lowercase() == want)
                     && let Ok(f) = self.flat("filament", n)
                     && f["instantiation"] == "true"
-                    && f["compatible_printers"].as_array().is_some_and(|a| a.iter().any(|p| p == machine))
+                    && f["compatible_printers"]
+                        .as_array()
+                        .is_some_and(|a| a.iter().any(|p| p == machine))
                 {
                     return Ok(f);
                 }
             }
         }
-        Err(format!("Bambu's settings have no \"{}\" for the {model}. Choose another material, such as PLA, PETG or TPU.", material.trim()))
+        Err(format!(
+            "Bambu's settings have no \"{}\" for the {model}. Choose another material, such as PLA, PETG or TPU.",
+            material.trim()
+        ))
     }
 }

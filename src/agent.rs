@@ -85,7 +85,13 @@ fn find(tool: &str) -> Option<PathBuf> {
     ];
     std::env::split_paths(&path)
         .chain(extra)
-        .flat_map(|d| [d.join(tool), d.join(format!("{tool}.exe")), d.join(format!("{tool}.cmd"))])
+        .flat_map(|d| {
+            [
+                d.join(tool),
+                d.join(format!("{tool}.exe")),
+                d.join(format!("{tool}.cmd")),
+            ]
+        })
         .find(|p| p.is_file())
 }
 
@@ -99,8 +105,14 @@ fn command(tool: &str, dir: &str) -> Option<Command> {
             c.env_remove(k);
         }
     }
-    let mut paths = vec![bin.parent()?.to_path_buf(), "/opt/homebrew/bin".into(), "/usr/local/bin".into()];
-    paths.extend(std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default()));
+    let mut paths = vec![
+        bin.parent()?.to_path_buf(),
+        "/opt/homebrew/bin".into(),
+        "/usr/local/bin".into(),
+    ];
+    paths.extend(std::env::split_paths(
+        &std::env::var_os("PATH").unwrap_or_default(),
+    ));
     c.env("PATH", std::env::join_paths(paths).ok()?);
     if tool == "claude" && !dir.is_empty() {
         c.env("CLAUDE_CONFIG_DIR", dir);
@@ -117,13 +129,20 @@ pub fn accounts() -> Vec<Account> {
             .flatten()
             .flatten()
             .filter(|e| e.path().is_dir())
-            .map(|e| (format!("Claude · {}", e.file_name().to_string_lossy()), e.path().to_string_lossy().into_owned()))
+            .map(|e| {
+                (
+                    format!("Claude · {}", e.file_name().to_string_lossy()),
+                    e.path().to_string_lossy().into_owned(),
+                )
+            })
             .collect();
         more.sort();
         dirs.extend(more);
     }
-    let mut jobs: Vec<(String, String, String)> =
-        dirs.into_iter().map(|(l, d)| ("claude".into(), l, d)).collect();
+    let mut jobs: Vec<(String, String, String)> = dirs
+        .into_iter()
+        .map(|(l, d)| ("claude".into(), l, d))
+        .collect();
     jobs.push(("codex".into(), "Codex".into(), String::new()));
     std::thread::scope(|s| {
         let all: Vec<_> = jobs
@@ -131,7 +150,14 @@ pub fn accounts() -> Vec<Account> {
             .map(|(tool, label, dir)| {
                 s.spawn(move || {
                     let (ready, detail) = signed_in(&tool, &dir);
-                    Account { id: format!("{tool}:{dir}"), tool, label, dir, ready, detail }
+                    Account {
+                        id: format!("{tool}:{dir}"),
+                        tool,
+                        label,
+                        dir,
+                        ready,
+                        detail,
+                    }
                 })
             })
             .collect();
@@ -141,14 +167,32 @@ pub fn accounts() -> Vec<Account> {
 
 fn signed_in(tool: &str, dir: &str) -> (bool, String) {
     let Some(mut c) = command(tool, dir) else {
-        return (false, format!("{} is not installed", if tool == "claude" { "Claude Code" } else { "Codex" }));
+        return (
+            false,
+            format!(
+                "{} is not installed",
+                if tool == "claude" {
+                    "Claude Code"
+                } else {
+                    "Codex"
+                }
+            ),
+        );
     };
-    let args: &[&str] = if tool == "claude" { &["auth", "status"] } else { &["login", "status"] };
+    let args: &[&str] = if tool == "claude" {
+        &["auth", "status"]
+    } else {
+        &["login", "status"]
+    };
     let Ok(o) = c.args(args).stdin(Stdio::null()).output() else {
         return (false, "could not be started".into());
     };
     if tool == "codex" {
-        return if o.status.success() { (true, "Signed in".into()) } else { (false, "Not signed in".into()) };
+        return if o.status.success() {
+            (true, "Signed in".into())
+        } else {
+            (false, "Not signed in".into())
+        };
     }
     let v: Value = serde_json::from_slice(&o.stdout).unwrap_or_default();
     if v["loggedIn"] != true {
@@ -156,7 +200,14 @@ fn signed_in(tool: &str, dir: &str) -> (bool, String) {
     }
     let plan = v["subscriptionType"].as_str().unwrap_or("");
     let email = v["email"].as_str().unwrap_or("Signed in");
-    (true, if plan.is_empty() { email.into() } else { format!("{email} · {plan} plan") })
+    (
+        true,
+        if plan.is_empty() {
+            email.into()
+        } else {
+            format!("{email} · {plan} plan")
+        },
+    )
 }
 
 /// Open the tool's own sign-in in a terminal: Tessel never sees the password.
@@ -166,35 +217,67 @@ pub fn sign_in(tool: &str, dir: &str) -> Result<(), String> {
         _ => "Install Codex first: https://developers.openai.com/codex".to_string(),
     })?;
     let quote = |s: &str| format!("'{}'", s.replace('\'', "'\\''"));
-    let env = if tool == "claude" && !dir.is_empty() { format!("CLAUDE_CONFIG_DIR={} ", quote(dir)) } else { String::new() };
-    let login = if tool == "claude" { "auth login" } else { "login" };
+    let env = if tool == "claude" && !dir.is_empty() {
+        format!("CLAUDE_CONFIG_DIR={} ", quote(dir))
+    } else {
+        String::new()
+    };
+    let login = if tool == "claude" {
+        "auth login"
+    } else {
+        "login"
+    };
     let line = format!("{env}{} {login}", quote(&bin.to_string_lossy()));
     if !cfg!(target_os = "macos") {
-        return Err(format!("Run this in a terminal, then press Check again: {line}"));
+        return Err(format!(
+            "Run this in a terminal, then press Check again: {line}"
+        ));
     }
     let file = std::env::temp_dir().join("tessel-sign-in.command");
-    std::fs::write(&file, format!("#!/bin/sh\n{line}\necho\necho 'You can close this window and go back to Tessel.'\n"))
-        .map_err(|e| e.to_string())?;
+    std::fs::write(
+        &file,
+        format!(
+            "#!/bin/sh\n{line}\necho\necho 'You can close this window and go back to Tessel.'\n"
+        ),
+    )
+    .map_err(|e| e.to_string())?;
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
         let _ = std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o700));
     }
-    Command::new("open").arg(&file).status().map_err(|e| e.to_string())?;
+    Command::new("open")
+        .arg(&file)
+        .status()
+        .map_err(|e| e.to_string())?;
     Ok(())
 }
 
 /// One question to the model, and its answer.
-fn ask(job: &Job, system: &str, prompt: &str, dir: &Path, picture: Option<&Path>) -> Result<String, String> {
+fn ask(
+    job: &Job,
+    system: &str,
+    prompt: &str,
+    dir: &Path,
+    picture: Option<&Path>,
+) -> Result<String, String> {
     let tool = job.account.tool.as_str();
     let name = if tool == "claude" { "Claude" } else { "Codex" };
-    let mut c = command(tool, &job.account.dir).ok_or(format!("{name} is not installed on this computer."))?;
+    let mut c = command(tool, &job.account.dir)
+        .ok_or(format!("{name} is not installed on this computer."))?;
     let answer = dir.join("answer.txt");
     let _ = std::fs::remove_file(&answer);
     let mut text = String::new();
     if tool == "claude" {
         // Read alone, and only inside the scratch folder, to look at pictures.
-        c.args(["-p", "--restricted", "--strict-mcp-config", "--tools", "Read", "--no-session-persistence"]);
+        c.args([
+            "-p",
+            "--restricted",
+            "--strict-mcp-config",
+            "--tools",
+            "Read",
+            "--no-session-persistence",
+        ]);
         c.args(["--output-format", "json", "--system-prompt", system]);
         if !job.model.is_empty() {
             c.args(["--model", job.model]);
@@ -202,7 +285,15 @@ fn ask(job: &Job, system: &str, prompt: &str, dir: &Path, picture: Option<&Path>
     } else {
         text.push_str(system);
         text.push_str("\n\n---\n\n");
-        c.args(["exec", "--sandbox", "read-only", "--skip-git-repo-check", "--ephemeral", "-o"]).arg(&answer);
+        c.args([
+            "exec",
+            "--sandbox",
+            "read-only",
+            "--skip-git-repo-check",
+            "--ephemeral",
+            "-o",
+        ])
+        .arg(&answer);
         if !job.model.is_empty() {
             c.args(["-m", job.model]);
         }
@@ -243,15 +334,25 @@ fn ask(job: &Job, system: &str, prompt: &str, dir: &Path, picture: Option<&Path>
         if stop || start.elapsed() > REPLY_LIMIT {
             let _ = child.kill();
             let _ = child.wait();
-            return Err(if stop { "Stopped.".into() } else { format!("{name} took more than ten minutes to answer.") });
+            return Err(if stop {
+                "Stopped.".into()
+            } else {
+                format!("{name} took more than ten minutes to answer.")
+            });
         }
         std::thread::sleep(Duration::from_millis(60));
     };
     let _ = write.join();
-    let (out, errs) = (read.join().unwrap_or_default(), read_err.join().unwrap_or_default());
+    let (out, errs) = (
+        read.join().unwrap_or_default(),
+        read_err.join().unwrap_or_default(),
+    );
     let fail = |why: &str| {
         let why = why.trim();
-        let why: String = why.chars().skip(why.chars().count().saturating_sub(400)).collect();
+        let why: String = why
+            .chars()
+            .skip(why.chars().count().saturating_sub(400))
+            .collect();
         Err(format!("{name} could not answer. {why}"))
     };
     if tool == "claude" {
@@ -274,7 +375,9 @@ fn fenced(reply: &str, kind: &str) -> Option<(String, String)> {
     let at = reply.rfind(&open)?;
     let body = &reply[at + open.len()..];
     let body = &body[body.find('\n')? + 1..];
-    let end = body.find("\n```").unwrap_or(body.trim_end_matches('`').len());
+    let end = body
+        .find("\n```")
+        .unwrap_or(body.trim_end_matches('`').len());
     Some((body[..end].to_string(), reply[..at].trim().to_string()))
 }
 
@@ -340,7 +443,10 @@ Working rules:
 
 fn look(tool: &str, picture: &Path) -> String {
     if tool == "claude" {
-        format!("The picture is in the file {}. Open it with the Read tool before you answer.", picture.display())
+        format!(
+            "The picture is in the file {}. Open it with the Read tool before you answer.",
+            picture.display()
+        )
     } else {
         "The picture is attached.".into()
     }
@@ -348,7 +454,11 @@ fn look(tool: &str, picture: &Path) -> String {
 
 /// Run a request to its end. Returns the closing message.
 pub fn run(job: &Job, shop: &dyn Workshop, tell: &dyn Fn(Event)) -> Result<String, String> {
-    let dir = std::env::temp_dir().join(format!("tessel-agent-{}-{:x}", std::process::id(), rand_id()));
+    let dir = std::env::temp_dir().join(format!(
+        "tessel-agent-{}-{:x}",
+        std::process::id(),
+        rand_id()
+    ));
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     let r = work(job, shop, tell, &dir);
     let _ = std::fs::remove_dir_all(&dir);
@@ -356,11 +466,22 @@ pub fn run(job: &Job, shop: &dyn Workshop, tell: &dyn Fn(Event)) -> Result<Strin
 }
 
 fn rand_id() -> u128 {
-    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos())
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_nanos())
 }
 
-fn work(job: &Job, shop: &dyn Workshop, tell: &dyn Fn(Event), dir: &Path) -> Result<String, String> {
-    let system = if job.drawing.is_some() { DRAFTER.to_string() } else { designer() };
+fn work(
+    job: &Job,
+    shop: &dyn Workshop,
+    tell: &dyn Fn(Event),
+    dir: &Path,
+) -> Result<String, String> {
+    let system = if job.drawing.is_some() {
+        DRAFTER.to_string()
+    } else {
+        designer()
+    };
     let mut talk = String::new();
     if !job.history.is_empty() {
         talk.push_str("EARLIER IN THIS CHAT\n");
@@ -373,7 +494,10 @@ fn work(job: &Job, shop: &dyn Workshop, tell: &dyn Fn(Event), dir: &Path) -> Res
     if let Some(d) = job.drawing {
         talk.push_str(&format!("THE DRAWING NOW\n{d}\n\n"));
     } else if !job.script.trim().is_empty() {
-        talk.push_str(&format!("THE SCRIPT IN THE EDITOR NOW\n```rhai\n{}\n```\n\n", job.script));
+        talk.push_str(&format!(
+            "THE SCRIPT IN THE EDITOR NOW\n```rhai\n{}\n```\n\n",
+            job.script
+        ));
     }
     talk.push_str(&format!("REQUEST\n{}\n", job.request));
     let mut good: Option<(String, String, PathBuf)> = None; // script, report, picture
@@ -381,7 +505,14 @@ fn work(job: &Job, shop: &dyn Workshop, tell: &dyn Fn(Event), dir: &Path) -> Res
     let mut reviews = 0;
     let mut step = 0;
     for turn in 0..MAX_TURNS {
-        tell(Event::Status(if turn == 0 { "Thinking it through" } else { "Looking at the result" }.into()));
+        tell(Event::Status(
+            if turn == 0 {
+                "Thinking it through"
+            } else {
+                "Looking at the result"
+            }
+            .into(),
+        ));
         let prompt = if turn + 2 >= MAX_TURNS {
             format!("{talk}\n(You are almost out of turns: finish now with plain text.)")
         } else {
@@ -394,13 +525,32 @@ fn work(job: &Job, shop: &dyn Workshop, tell: &dyn Fn(Event), dir: &Path) -> Res
             if !said.is_empty() {
                 tell(Event::Say(Who::Designer, said));
             }
-            tell(Event::Step(step, "Draw", format!("{} commands", script.lines().filter(|l| !l.trim().is_empty()).count()), script.clone()));
+            tell(Event::Step(
+                step,
+                "Draw",
+                format!(
+                    "{} commands",
+                    script.lines().filter(|l| !l.trim().is_empty()).count()
+                ),
+                script.clone(),
+            ));
             let file = dir.join(format!("view-{turn}.png"));
             match shop.draw(&script, &file) {
                 Ok(report) => {
-                    let first = report.lines().find(|l| l.contains(" objects, from ")).unwrap_or("Drawn");
-                    tell(Event::StepDone(step, true, first.split(',').next().unwrap_or("Drawn").to_string(), report.clone()));
-                    talk.push_str(&format!("\nTESSEL\nDrawn.\n{report}\n{}\n", look(&job.account.tool, &file)));
+                    let first = report
+                        .lines()
+                        .find(|l| l.contains(" objects, from "))
+                        .unwrap_or("Drawn");
+                    tell(Event::StepDone(
+                        step,
+                        true,
+                        first.split(',').next().unwrap_or("Drawn").to_string(),
+                        report.clone(),
+                    ));
+                    talk.push_str(&format!(
+                        "\nTESSEL\nDrawn.\n{report}\n{}\n",
+                        look(&job.account.tool, &file)
+                    ));
                     picture = Some(file);
                 }
                 Err(e) => {
@@ -417,20 +567,35 @@ fn work(job: &Job, shop: &dyn Workshop, tell: &dyn Fn(Event), dir: &Path) -> Res
             if !said.is_empty() {
                 tell(Event::Say(Who::Designer, said));
             }
-            tell(Event::Step(step, "Build", format!("{} lines", script.lines().count()), script.clone()));
+            tell(Event::Step(
+                step,
+                "Build",
+                format!("{} lines", script.lines().count()),
+                script.clone(),
+            ));
             let file = dir.join(format!("view-{turn}.png"));
             match shop.build(&script, &file) {
                 Ok(report) => {
                     let first = report.lines().next().unwrap_or("Built").to_string();
                     tell(Event::StepDone(step, true, first, report.clone()));
                     tell(Event::Script(script.clone()));
-                    talk.push_str(&format!("\nTESSEL\nIt built.\n{report}\n{}\n", look(&job.account.tool, &file)));
+                    talk.push_str(&format!(
+                        "\nTESSEL\nIt built.\n{report}\n{}\n",
+                        look(&job.account.tool, &file)
+                    ));
                     picture = Some(file.clone());
                     good = Some((script, report, file));
                 }
                 Err(e) => {
-                    tell(Event::StepDone(step, false, "It did not build".into(), e.clone()));
-                    talk.push_str(&format!("\nTESSEL\nIt did not build: {e}\nSend the whole corrected script.\n"));
+                    tell(Event::StepDone(
+                        step,
+                        false,
+                        "It did not build".into(),
+                        e.clone(),
+                    ));
+                    talk.push_str(&format!(
+                        "\nTESSEL\nIt did not build: {e}\nSend the whole corrected script.\n"
+                    ));
                 }
             }
             continue;
@@ -439,7 +604,12 @@ fn work(job: &Job, shop: &dyn Workshop, tell: &dyn Fn(Event), dir: &Path) -> Res
             if !said.is_empty() {
                 tell(Event::Say(Who::Designer, said));
             }
-            tell(Event::Step(step, "Airflow", "In the wind tunnel".into(), settings.clone()));
+            tell(Event::Step(
+                step,
+                "Airflow",
+                "In the wind tunnel".into(),
+                settings.clone(),
+            ));
             tell(Event::Status("Running the wind tunnel".into()));
             let r = shop.flow(&settings);
             let (ok, text) = match r {
@@ -471,7 +641,10 @@ fn work(job: &Job, shop: &dyn Workshop, tell: &dyn Fn(Event), dir: &Path) -> Res
                 good = None; // review again only if it changes
                 continue;
             }
-            tell(Event::Say(Who::Reviewer, "Approved. It matches the request and should print.".into()));
+            tell(Event::Say(
+                Who::Reviewer,
+                "Approved. It matches the request and should print.".into(),
+            ));
         }
         return Ok(reply.trim().to_string());
     }
@@ -485,7 +658,10 @@ mod tests {
     #[test]
     fn finds_the_script_in_a_reply() {
         let (s, said) = fenced("I add a hole.\n```rhai\nbox(1, 2, 3)\n```\n", "rhai").unwrap();
-        assert_eq!((s.as_str(), said.as_str()), ("box(1, 2, 3)", "I add a hole."));
+        assert_eq!(
+            (s.as_str(), said.as_str()),
+            ("box(1, 2, 3)", "I add a hole.")
+        );
         assert!(fenced("All done.", "rhai").is_none());
     }
 }

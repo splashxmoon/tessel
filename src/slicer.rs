@@ -22,7 +22,15 @@ pub struct Settings {
 }
 impl Default for Settings {
     fn default() -> Self {
-        Settings { layer: 0.2, walls: 3, infill: 15.0, shells: 4, supports: false, brim: false, speed: 100.0 }
+        Settings {
+            layer: 0.2,
+            walls: 3,
+            infill: 15.0,
+            shells: 4,
+            supports: false,
+            brim: false,
+            speed: 100.0,
+        }
     }
 }
 
@@ -67,7 +75,11 @@ const WIDTH: f64 = 0.45;
 const FILAMENT_AREA: f64 = std::f64::consts::PI * 1.75 * 1.75 / 4.0;
 
 fn grow(c: &CrossSection, d: f64) -> CrossSection {
-    if c.is_empty() { c.clone() } else { c.offset_with_params(d, 1, 2.0, 24) }
+    if c.is_empty() {
+        c.clone()
+    } else {
+        c.offset_with_params(d, 1, 2.0, 24)
+    }
 }
 /// Drop slivers narrower than `w`.
 fn open(c: &CrossSection, w: f64) -> CrossSection {
@@ -110,7 +122,10 @@ fn fill(c: &CrossSection, spacing: f64, angle: f64, kind: Kind, out: &mut Vec<Pa
             lines.reverse();
         }
         for l in lines {
-            out.push(Path { kind, pts: vec![back(l[0], y), back(l[1], y)] });
+            out.push(Path {
+                kind,
+                pts: vec![back(l[0], y), back(l[1], y)],
+            });
         }
         flip = !flip;
         row += 1;
@@ -186,7 +201,10 @@ pub fn slice(
     let b = solid.bounding_box();
     let size = Vec3::new(b.max.x - b.min.x, b.max.y - b.min.y, b.max.z - b.min.z);
     if size.x > m.bed[0] || size.y > m.bed[1] || size.z > m.bed[2] {
-        return Err(format!("The model does not fit the {} ({:.0} x {:.0} x {:.0} mm).", m.name, m.bed[0], m.bed[1], m.bed[2]));
+        return Err(format!(
+            "The model does not fit the {} ({:.0} x {:.0} x {:.0} mm).",
+            m.name, m.bed[0], m.bed[1], m.bed[2]
+        ));
     }
     // Middle of the bed, standing on it.
     let placed = solid.translate(Vec3::new(
@@ -201,7 +219,13 @@ pub fn slice(
     let stopped = || cancel.load(Ordering::Relaxed);
     let outline: Vec<CrossSection> = (0..n)
         .into_par_iter()
-        .map(|i| if stopped() { CrossSection::circle(1.0, 3) } else { placed.slice((i as f64 + 0.5) * h) })
+        .map(|i| {
+            if stopped() {
+                CrossSection::circle(1.0, 3)
+            } else {
+                placed.slice((i as f64 + 0.5) * h)
+            }
+        })
         .collect();
 
     // Supports: what sticks out past the layer below, carried down to the bed.
@@ -232,8 +256,10 @@ pub fn slice(
 
     let step = WIDTH - h * (1.0 - std::f64::consts::FRAC_PI_4);
     let walls = s.walls.clamp(1, 10);
-    let inside: Vec<CrossSection> =
-        outline.par_iter().map(|o| grow(o, -(step * walls as f64))).collect();
+    let inside: Vec<CrossSection> = outline
+        .par_iter()
+        .map(|o| grow(o, -(step * walls as f64)))
+        .collect();
     let mut layers: Vec<Layer> = (0..n)
         .into_par_iter()
         .map(|i| {
@@ -246,7 +272,11 @@ pub fn slice(
             }
             for w in (0..walls).rev() {
                 let c = grow(&outline[i], -(WIDTH / 2.0 + step * w as f64));
-                loops(&c, if w == 0 { Kind::Outer } else { Kind::Inner }, &mut paths);
+                loops(
+                    &c,
+                    if w == 0 { Kind::Outer } else { Kind::Inner },
+                    &mut paths,
+                );
             }
             let area = &inside[i];
             if !area.is_empty() {
@@ -257,17 +287,32 @@ pub fn slice(
                         deep = CrossSection::from_polygons_fill(vec![]);
                         break;
                     }
-                    deep = deep.intersection(&outline[i - k]).intersection(&outline[i + k]);
+                    deep = deep
+                        .intersection(&outline[i - k])
+                        .intersection(&outline[i + k]);
                 }
-                let sparse = if s.infill >= 99.0 { CrossSection::from_polygons_fill(vec![]) } else { open(&deep, 1.6) };
+                let sparse = if s.infill >= 99.0 {
+                    CrossSection::from_polygons_fill(vec![])
+                } else {
+                    open(&deep, 1.6)
+                };
                 let skin = open(&area.difference(&sparse), 0.3);
                 let turn = if i % 2 == 0 { 45.0 } else { -45.0 };
                 fill(&grow(&skin, -0.05), step, turn, Kind::Solid, &mut paths);
                 if s.infill > 0.5 {
-                    fill(&sparse, WIDTH / (s.infill / 100.0), turn, Kind::Infill, &mut paths);
+                    fill(
+                        &sparse,
+                        WIDTH / (s.infill / 100.0),
+                        turn,
+                        Kind::Infill,
+                        &mut paths,
+                    );
                 }
             }
-            Layer { z: (i + 1) as f64 * h, paths }
+            Layer {
+                z: (i + 1) as f64 * h,
+                paths,
+            }
         })
         .collect();
     if stopped() {
@@ -275,16 +320,28 @@ pub fn slice(
     }
     // A brim holds the part down; a skirt primes the nozzle.
     let mut around = Vec::new();
-    let foot = support[0].as_ref().map_or(outline[0].clone(), |c| c.union(&outline[0]));
+    let foot = support[0]
+        .as_ref()
+        .map_or(outline[0].clone(), |c| c.union(&outline[0]));
     let rings: Vec<f64> = if s.brim {
-        (0..10).rev().map(|k| 0.1 + WIDTH / 2.0 + k as f64 * step).collect()
+        (0..10)
+            .rev()
+            .map(|k| 0.1 + WIDTH / 2.0 + k as f64 * step)
+            .collect()
     } else {
         vec![4.0 + step, 4.0]
     };
     for d in rings {
-        let filled: Vec<Vec<Vec2>> =
-            grow(&foot, d).to_polygons().into_iter().filter(|p| ring_area(p) > 0.0).collect();
-        loops(&CrossSection::from_polygons_fill(filled), Kind::Skirt, &mut around);
+        let filled: Vec<Vec<Vec2>> = grow(&foot, d)
+            .to_polygons()
+            .into_iter()
+            .filter(|p| ring_area(p) > 0.0)
+            .collect();
+        loops(
+            &CrossSection::from_polygons_fill(filled),
+            Kind::Skirt,
+            &mut around,
+        );
     }
     around.append(&mut layers[0].paths);
     layers[0].paths = around;
@@ -292,17 +349,27 @@ pub fn slice(
     for l in &mut layers {
         l.paths = order(std::mem::take(&mut l.paths), &mut at);
     }
-    if layers.iter().flat_map(|l| &l.paths).flat_map(|p| &p.pts).any(|p| {
-        p[0] < 0.0 || p[1] < 0.0 || p[0] > m.bed[0] || p[1] > m.bed[1]
-    }) {
+    if layers
+        .iter()
+        .flat_map(|l| &l.paths)
+        .flat_map(|p| &p.pts)
+        .any(|p| p[0] < 0.0 || p[1] < 0.0 || p[0] > m.bed[0] || p[1] > m.bed[1])
+    {
         return Err("The part fits, but its skirt or brim runs off the bed. Turn the brim off or make the part smaller.".into());
     }
     let (gcode, summary) = write(&layers, h, s, m, mat);
-    Ok(Print { layers, gcode, summary, width: WIDTH })
+    Ok(Print {
+        layers,
+        gcode,
+        summary,
+        width: WIDTH,
+    })
 }
 
 fn ring_area(p: &[Vec2]) -> f64 {
-    (0..p.len()).map(|i| p[i].x * p[(i + 1) % p.len()].y - p[(i + 1) % p.len()].x * p[i].y).sum()
+    (0..p.len())
+        .map(|i| p[i].x * p[(i + 1) % p.len()].y - p[(i + 1) % p.len()].x * p[i].y)
+        .sum()
 }
 
 fn write(layers: &[Layer], h: f64, s: &Settings, m: &Machine, mat: &Material) -> (String, Summary) {
@@ -310,16 +377,30 @@ fn write(layers: &[Layer], h: f64, s: &Settings, m: &Machine, mat: &Material) ->
     let per_mm = bead(h) / FILAMENT_AREA;
     // A Bambu gets its real file from Bambu's own slicer; these are only for a
     // fair time estimate.
-    let (speed, accel) = if m.bambu { (270.0, 8000.0) } else { (s.speed.clamp(20.0, 300.0), 2000.0) };
+    let (speed, accel) = if m.bambu {
+        (270.0, 8000.0)
+    } else {
+        (s.speed.clamp(20.0, 300.0), 2000.0)
+    };
     let (mut filament, mut seconds) = (0.0, 0.0);
     let _ = write!(
         g,
         "; Tessel, {} / {}\n; layer {h} mm, nozzle {NOZZLE} mm, {} layers\nG21\nG90\nM83\nM140 S{b}\nM104 S{t}\nG28\nM190 S{b}\nM109 S{t}\nG92 E0\nM107\n",
-        m.name, mat.name, layers.len(), b = mat.bed, t = mat.nozzle
+        m.name,
+        mat.name,
+        layers.len(),
+        b = mat.bed,
+        t = mat.nozzle
     );
     let mut at = [0.0, 0.0];
     let mut pulled = false;
-    let hop = |d: f64, v: f64| if d > v * v / accel { d / v + v / accel } else { 2.0 * (d / accel).sqrt() };
+    let hop = |d: f64, v: f64| {
+        if d > v * v / accel {
+            d / v + v / accel
+        } else {
+            2.0 * (d / accel).sqrt()
+        }
+    };
     for (i, l) in layers.iter().enumerate() {
         let _ = write!(g, ";LAYER:{i}\nG1 Z{:.3} F600\n", l.z);
         if i == 2 && mat.name != "ABS" {
@@ -346,8 +427,15 @@ fn write(layers: &[Layer], h: f64, s: &Settings, m: &Machine, mat: &Material) ->
                 pulled = false;
                 seconds += 0.05;
             }
-            let v = if i == 0 { speed.min(25.0) } else {
-                speed * match p.kind { Kind::Outer => 0.5, Kind::Inner | Kind::Solid => 0.8, _ => 1.0 }
+            let v = if i == 0 {
+                speed.min(25.0)
+            } else {
+                speed
+                    * match p.kind {
+                        Kind::Outer => 0.5,
+                        Kind::Inner | Kind::Solid => 0.8,
+                        _ => 1.0,
+                    }
             };
             let _ = writeln!(g, "G1 F{:.0}", v * 60.0);
             let mut run = 0.0;
@@ -363,8 +451,17 @@ fn write(layers: &[Layer], h: f64, s: &Settings, m: &Machine, mat: &Material) ->
         }
     }
     let top = (layers.last().map_or(0.0, |l| l.z) + 10.0).min(m.bed[2]);
-    let _ = write!(g, "G1 E-2 F2100\nM107\nM104 S0\nM140 S0\nG1 Z{top:.2} F600\nG0 X5 Y{:.0} F6000\nM84\n", m.bed[1] - 5.0);
+    let _ = write!(
+        g,
+        "G1 E-2 F2100\nM107\nM104 S0\nM140 S0\nG1 Z{top:.2} F600\nG0 X5 Y{:.0} F6000\nM84\n",
+        m.bed[1] - 5.0
+    );
     let grams = filament * FILAMENT_AREA / 1000.0 * mat.density;
-    let summary = Summary { layers: layers.len(), minutes: seconds / 60.0 + 4.0, grams, metres: filament / 1000.0 };
+    let summary = Summary {
+        layers: layers.len(),
+        minutes: seconds / 60.0 + 4.0,
+        grams,
+        metres: filament / 1000.0,
+    };
     (g, summary)
 }

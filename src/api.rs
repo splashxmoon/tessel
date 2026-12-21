@@ -15,9 +15,15 @@ use std::sync::{Arc, Mutex, MutexGuard};
 
 pub const EXAMPLES: &[(&str, &str)] = &[
     ("Phone stand", include_str!("../examples/phone_stand.rhai")),
-    ("Electronics box", include_str!("../examples/enclosure.rhai")),
+    (
+        "Electronics box",
+        include_str!("../examples/enclosure.rhai"),
+    ),
     ("Gear pair", include_str!("../examples/gears.rhai")),
-    ("Gyroid heat exchanger", include_str!("../examples/heat_exchanger.rhai")),
+    (
+        "Gyroid heat exchanger",
+        include_str!("../examples/heat_exchanger.rhai"),
+    ),
     ("Wing section", include_str!("../examples/wing.rhai")),
     ("Car body", include_str!("../examples/car.rhai")),
 ];
@@ -118,9 +124,20 @@ pub fn describe_check(c: &Check) -> String {
 pub fn describe_flow(r: &cfd::Report) -> String {
     let mut s = format!(
         "Drag {:.4} N (Cd {:.2}), lift {:.4} N (Cl {:.2}), side force {:.4} N.\nFrontal area {:.1} cm², Reynolds number {:.0} (simulated at {:.0}), drag varies by {:.0}%, {}.",
-        r.drag_n, r.cd, r.lift_n, r.cl, r.side_n,
-        r.frontal_area_mm2 / 100.0, r.reynolds, r.reynolds_simulated, r.unsteadiness * 100.0,
-        if r.settled { "settled" } else { "not fully settled" }
+        r.drag_n,
+        r.cd,
+        r.lift_n,
+        r.cl,
+        r.side_n,
+        r.frontal_area_mm2 / 100.0,
+        r.reynolds,
+        r.reynolds_simulated,
+        r.unsteadiness * 100.0,
+        if r.settled {
+            "settled"
+        } else {
+            "not fully settled"
+        }
     );
     for n in &r.notes {
         s.push_str(&format!("\n- {n}"));
@@ -131,8 +148,9 @@ pub fn describe_flow(r: &cfd::Report) -> String {
 impl App {
     pub fn new(dir: PathBuf, secrets: Secrets) -> Arc<App> {
         let _ = std::fs::create_dir_all(&dir);
-        let mut printer: Option<bambu::Printer> =
-            std::fs::read(dir.join("printer.json")).ok().and_then(|b| serde_json::from_slice(&b).ok());
+        let mut printer: Option<bambu::Printer> = std::fs::read(dir.join("printer.json"))
+            .ok()
+            .and_then(|b| serde_json::from_slice(&b).ok());
         if let Some(p) = &mut printer {
             p.access_code = (secrets.get)(&p.serial).unwrap_or_default();
         }
@@ -148,12 +166,17 @@ impl App {
             flow_stop: Default::default(),
             chat: Default::default(),
             chat_stop: Default::default(),
-            printer: Mutex::new(Machine { printer, ..Default::default() }),
+            printer: Mutex::new(Machine {
+                printer,
+                ..Default::default()
+            }),
         })
     }
 
     fn model(&self) -> Result<Arc<Model>, String> {
-        lock(&self.model).clone().ok_or("There is no model yet.".into())
+        lock(&self.model)
+            .clone()
+            .ok_or("There is no model yet.".into())
     }
 
     fn show(&self, m: Model) -> u64 {
@@ -163,7 +186,12 @@ impl App {
 
     /// Stop everything: called when the app closes.
     pub fn stop_all(&self) {
-        for s in [&self.build_stop, &self.slice_stop, &self.flow_stop, &self.chat_stop] {
+        for s in [
+            &self.build_stop,
+            &self.slice_stop,
+            &self.flow_stop,
+            &self.chat_stop,
+        ] {
             lock(s).store(true, Ordering::Relaxed);
         }
     }
@@ -189,14 +217,26 @@ impl App {
                     "printer": self.printer_json(),
                 }))
             }
-            "prefs" => write(&self.dir.join("prefs.json"), a["prefs"].to_string().as_bytes()).map(|_| Value::Null),
-            "keep_drawing" => write(&self.dir.join("drawing.json"), a["doc"].to_string().as_bytes()).map(|_| Value::Null),
+            "prefs" => write(
+                &self.dir.join("prefs.json"),
+                a["prefs"].to_string().as_bytes(),
+            )
+            .map(|_| Value::Null),
+            "keep_drawing" => write(
+                &self.dir.join("drawing.json"),
+                a["doc"].to_string().as_bytes(),
+            )
+            .map(|_| Value::Null),
             "drawn" => {
                 let mut c = lock(&self.chat);
                 if c.draw.as_ref().is_some_and(|d| a["id"] == d.0) {
                     let text: String = arg(a, "text")?;
                     c.draw = None;
-                    c.drawn = Some(if a["ok"] == true { Ok((text, arg(a, "picture")?)) } else { Err(text) });
+                    c.drawn = Some(if a["ok"] == true {
+                        Ok((text, arg(a, "picture")?))
+                    } else {
+                        Err(text)
+                    });
                 }
                 Ok(Value::Null)
             }
@@ -226,7 +266,11 @@ impl App {
             }
             "check" => {
                 let m = self.model()?;
-                Ok(json!(print::check(&m, machine(&arg::<String>(a, "machine")?), material(&arg::<String>(a, "material")?))))
+                Ok(json!(print::check(
+                    &m,
+                    machine(&arg::<String>(a, "machine")?),
+                    material(&arg::<String>(a, "material")?)
+                )))
             }
             "open" => {
                 let p: PathBuf = arg(a, "path")?;
@@ -234,7 +278,9 @@ impl App {
                     return Err("That file is too large to open here.".into());
                 }
                 // Older drawings are not always UTF-8.
-                std::fs::read(&p).map(|b| json!(String::from_utf8_lossy(&b))).map_err(|e| format!("Could not open {}: {e}", p.display()))
+                std::fs::read(&p)
+                    .map(|b| json!(String::from_utf8_lossy(&b)))
+                    .map_err(|e| format!("Could not open {}: {e}", p.display()))
             }
             "save" => {
                 let (p, kind): (PathBuf, String) = (arg(a, "path")?, arg(a, "kind")?);
@@ -259,7 +305,8 @@ impl App {
             "flow" => self.start_flow(arg(a, "settings")?),
             "flow_stop" => Ok(json!(lock(&self.flow_stop).store(true, Ordering::Relaxed))),
             "accounts" => Ok(json!(agent::accounts())),
-            "sign_in" => agent::sign_in(&arg::<String>(a, "tool")?, &arg::<String>(a, "dir")?).map(|_| Value::Null),
+            "sign_in" => agent::sign_in(&arg::<String>(a, "tool")?, &arg::<String>(a, "dir")?)
+                .map(|_| Value::Null),
             "ask" => self.start_chat(a),
             "ask_stop" => Ok(json!(lock(&self.chat_stop).store(true, Ordering::Relaxed))),
             "chat_clear" => {
@@ -279,7 +326,10 @@ impl App {
                 Ok(Value::Null)
             }
             "printer_do" => {
-                let link = lock(&self.printer).link.clone().ok_or("The printer is not connected.")?;
+                let link = lock(&self.printer)
+                    .link
+                    .clone()
+                    .ok_or("The printer is not connected.")?;
                 match a["what"].as_str() {
                     Some("pause") => link.pause(),
                     Some("resume") => link.resume(),
@@ -295,12 +345,19 @@ impl App {
                 let file = self.dir.join("prints").join("tessel.3mf");
                 std::fs::create_dir_all(self.dir.join("prints")).map_err(|e| e.to_string())?;
                 write(&file, &export::threemf(&self.model()?.parts))?;
-                let bundle = tool.ancestors().find(|p| p.extension().is_some_and(|e| e == "app"));
+                let bundle = tool
+                    .ancestors()
+                    .find(|p| p.extension().is_some_and(|e| e == "app"));
                 let r = match bundle {
-                    Some(app) => std::process::Command::new("open").arg("-a").arg(app).arg(&file).spawn(),
+                    Some(app) => std::process::Command::new("open")
+                        .arg("-a")
+                        .arg(app)
+                        .arg(&file)
+                        .spawn(),
                     None => std::process::Command::new(&tool).arg(&file).spawn(),
                 };
-                r.map(|_| Value::Null).map_err(|e| format!("Bambu Studio did not open: {e}"))
+                r.map(|_| Value::Null)
+                    .map_err(|e| format!("Bambu Studio did not open: {e}"))
             }
             _ => Err(format!("unknown call {name}")),
         }
@@ -333,7 +390,15 @@ impl App {
                 for l in &p.layers {
                     for path in &l.paths {
                         for w in path.pts.windows(2) {
-                            segs.extend([w[0][0] - bed[0] / 2.0, w[0][1] - bed[1] / 2.0, w[1][0] - bed[0] / 2.0, w[1][1] - bed[1] / 2.0].map(|v| v as f32));
+                            segs.extend(
+                                [
+                                    w[0][0] - bed[0] / 2.0,
+                                    w[0][1] - bed[1] / 2.0,
+                                    w[1][0] - bed[0] / 2.0,
+                                    w[1][1] - bed[1] / 2.0,
+                                ]
+                                .map(|v| v as f32),
+                            );
                             segs.push(path.kind as u8 as f32);
                         }
                     }
@@ -349,7 +414,9 @@ impl App {
             // dims, origin, cell, then vx vy vz cp per cell
             "field" => {
                 let f = lock(&self.flow).field.clone().ok_or("No airflow yet.")?;
-                f.dims.iter().for_each(|d| out.extend((*d as u32).to_le_bytes()));
+                f.dims
+                    .iter()
+                    .for_each(|d| out.extend((*d as u32).to_le_bytes()));
                 floats(&mut out, f.origin);
                 floats(&mut out, [f.cell]);
                 floats(&mut out, f.data.iter().flatten().copied());
@@ -358,7 +425,10 @@ impl App {
             "streamlines" => {
                 let (f, dir) = {
                     let s = lock(&self.flow);
-                    (s.field.clone().ok_or("No airflow yet.")?, s.direction.clone())
+                    (
+                        s.field.clone().ok_or("No airflow yet.")?,
+                        s.direction.clone(),
+                    )
                 };
                 let lines = cfd::streamlines(&f, &dir, 150);
                 out.extend((lines.len() as u32).to_le_bytes());
@@ -377,7 +447,11 @@ impl App {
         let s: slicer::Settings = arg(a, "settings")?;
         let (mach, mat): (String, String) = (arg(a, "machine")?, arg(a, "material")?);
         let stop = renew(&self.slice_stop);
-        *lock(&self.slice) = Slice { running: true, machine: mach.clone(), ..Default::default() };
+        *lock(&self.slice) = Slice {
+            running: true,
+            machine: mach.clone(),
+            ..Default::default()
+        };
         let app = self.clone();
         std::thread::spawn(move || {
             let r = guard(|| slicer::slice(&m.solid, &s, machine(&mach), material(&mat), &stop));
@@ -394,11 +468,21 @@ impl App {
         Ok(Value::Null)
     }
 
-    fn run_flow(&self, mesh: &Mesh, s: &cfd::Settings, stop: &Arc<AtomicBool>) -> Result<cfd::Report, String> {
+    fn run_flow(
+        &self,
+        mesh: &Mesh,
+        s: &cfd::Settings,
+        stop: &Arc<AtomicBool>,
+    ) -> Result<cfd::Report, String> {
         {
             let mut f = lock(&self.flow);
             let rev = f.field_rev;
-            *f = Flow { running: true, field_rev: rev, direction: s.direction.clone(), ..Default::default() };
+            *f = Flow {
+                running: true,
+                field_rev: rev,
+                direction: s.direction.clone(),
+                ..Default::default()
+            };
         }
         let mine = || Arc::ptr_eq(stop, &lock(&self.flow_stop));
         let r = guard(|| {
@@ -463,14 +547,21 @@ impl App {
             let old = c.talk.clone();
             c.running = true;
             c.status = "Starting".into();
-            c.items.push(json!({"kind": "say", "who": "You", "text": request}));
+            c.items
+                .push(json!({"kind": "say", "who": "You", "text": request}));
             c.talk.push((Who::You, request.clone()));
             old
         };
         let stop = renew(&self.chat_stop);
         let app = self.clone();
         std::thread::spawn(move || {
-            let shop = Shop { app: &app, machine: mach, material: mat, cancel: &stop, built: Mutex::new(None) };
+            let shop = Shop {
+                app: &app,
+                machine: mach,
+                material: mat,
+                cancel: &stop,
+                built: Mutex::new(None),
+            };
             let job = agent::Job {
                 account: &account,
                 model: &model,
@@ -494,7 +585,8 @@ impl App {
             match r {
                 Ok(text) => {
                     c.talk.push((Who::Designer, text.clone()));
-                    c.items.push(json!({"kind": "say", "who": Who::Designer, "text": text}));
+                    c.items
+                        .push(json!({"kind": "say", "who": Who::Designer, "text": text}));
                 }
                 Err(e) => c.items.push(json!({"kind": "error", "text": e})),
             }
@@ -508,14 +600,20 @@ impl App {
             Event::Status(s) => c.status = s,
             Event::Say(who, text) => {
                 c.talk.push((who, text.clone()));
-                c.items.push(json!({"kind": "say", "who": who, "text": text}));
+                c.items
+                    .push(json!({"kind": "say", "who": who, "text": text}));
             }
             Event::Step(id, name, summary, input) => c.items.push(json!({
                 "kind": "step", "id": id, "name": name, "summary": summary, "input": input,
                 "state": "running", "at": now_ms(),
             })),
             Event::StepDone(id, ok, summary, output) => {
-                if let Some(i) = c.items.iter_mut().rev().find(|i| i["kind"] == "step" && i["id"] == id) {
+                if let Some(i) = c
+                    .items
+                    .iter_mut()
+                    .rev()
+                    .find(|i| i["kind"] == "step" && i["id"] == id)
+                {
                     i["state"] = json!(if ok { "success" } else { "error" });
                     i["summary"] = json!(summary);
                     i[if ok { "output" } else { "error" }] = json!(output);
@@ -542,7 +640,11 @@ impl App {
         let chat = {
             let c = lock(&self.chat);
             // Steps change after they appear, so resend from the oldest live one.
-            let live = c.items.iter().position(|i| i["state"] == "running").unwrap_or(c.items.len());
+            let live = c
+                .items
+                .iter()
+                .position(|i| i["state"] == "running")
+                .unwrap_or(c.items.len());
             let from = seen.min(live).min(c.items.len());
             json!({"running": c.running, "status": c.status, "from": from, "items": c.items[from..],
                    "rev": c.script_rev, "script": if c.script_rev > 0 { Some(&c.script) } else { None },
@@ -574,7 +676,10 @@ impl App {
                 ip: arg::<String>(v, "ip")?.trim().into(),
                 serial: arg::<String>(v, "serial")?.trim().to_uppercase(),
                 model: arg(v, "model")?,
-                access_code: arg::<String>(v, "access_code").unwrap_or_default().trim().into(),
+                access_code: arg::<String>(v, "access_code")
+                    .unwrap_or_default()
+                    .trim()
+                    .into(),
                 mqtt_port: arg(v, "mqtt_port").unwrap_or(None),
                 ftps_port: arg(v, "ftps_port").unwrap_or(None),
                 fingerprint: None,
@@ -600,9 +705,19 @@ impl App {
         let link = bambu::Link::connect(&p)?;
         p.fingerprint = Some(link.fingerprint());
         (self.secrets.set)(&p.serial, &p.access_code)?;
-        let public = bambu::Printer { access_code: String::new(), ..p.clone() };
-        write(&self.dir.join("printer.json"), json!(public).to_string().as_bytes())?;
-        *lock(&self.printer) = Machine { printer: Some(p), link: Some(Arc::new(link)), ..Default::default() };
+        let public = bambu::Printer {
+            access_code: String::new(),
+            ..p.clone()
+        };
+        write(
+            &self.dir.join("printer.json"),
+            json!(public).to_string().as_bytes(),
+        )?;
+        *lock(&self.printer) = Machine {
+            printer: Some(p),
+            link: Some(Arc::new(link)),
+            ..Default::default()
+        };
         Ok(self.printer_json())
     }
 
@@ -612,14 +727,25 @@ impl App {
         let start: bool = arg(a, "start")?;
         let slot: Option<i64> = arg(a, "slot").unwrap_or(None);
         let name: String = arg::<String>(a, "name").unwrap_or_default();
-        let name: String = name.chars().filter(|c| c.is_ascii_alphanumeric() || "-_".contains(*c)).take(40).collect();
-        let name = if name.is_empty() { "tessel".into() } else { name };
+        let name: String = name
+            .chars()
+            .filter(|c| c.is_ascii_alphanumeric() || "-_".contains(*c))
+            .take(40)
+            .collect();
+        let name = if name.is_empty() {
+            "tessel".into()
+        } else {
+            name
+        };
         let (p, link) = {
             let mut g = lock(&self.printer);
             if !g.busy.is_empty() {
                 return Err("The printer is already being sent a file.".into());
             }
-            let pair = (g.printer.clone().ok_or("Add a printer first.")?, g.link.clone().ok_or("The printer is not connected.")?);
+            let pair = (
+                g.printer.clone().ok_or("Add a printer first.")?,
+                g.link.clone().ok_or("The printer is not connected.")?,
+            );
             g.busy = "Slicing with Bambu's own profile".into();
             g.error = None;
             pair
@@ -629,10 +755,18 @@ impl App {
             let r = guard(|| {
                 let dir = app.dir.join("prints");
                 std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-                let (src, out) = (dir.join(format!("{name}.3mf")), dir.join(format!("{name}.gcode.3mf")));
+                let (src, out) = (
+                    dir.join(format!("{name}.3mf")),
+                    dir.join(format!("{name}.gcode.3mf")),
+                );
                 write(&src, &export::threemf(&m.parts))?;
                 bambu::slice(&src, &p.model, &mat, &out)?;
-                lock(&app.printer).busy = if start { "Sending and starting" } else { "Sending" }.into();
+                lock(&app.printer).busy = if start {
+                    "Sending and starting"
+                } else {
+                    "Sending"
+                }
+                .into();
                 bambu::send(&p, &link, &out, start, slot)
             });
             let mut g = lock(&app.printer);
@@ -647,7 +781,9 @@ fn floats(out: &mut Vec<u8>, v: impl IntoIterator<Item = f32>) {
     v.into_iter().for_each(|x| out.extend(x.to_le_bytes()));
 }
 fn now_ms() -> u64 {
-    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64)
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis() as u64)
 }
 /// A bug in one job must end that job, not leave it "running" for ever.
 fn guard<T>(f: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
@@ -676,7 +812,11 @@ impl Workshop for Shop<'_> {
     fn build(&self, src: &str, picture: &Path) -> Result<String, String> {
         let m = Arc::new(script::build(src, &HashMap::new(), self.cancel.clone())?);
         std::fs::write(picture, raster::sheet(&m, 520).png()).map_err(|e| e.to_string())?;
-        let mut s = describe_check(&print::check(&m, machine(&self.machine), material(&self.material)));
+        let mut s = describe_check(&print::check(
+            &m,
+            machine(&self.machine),
+            material(&self.material),
+        ));
         for l in &m.log {
             s.push_str(&format!("\nprinted: {l}"));
         }
@@ -686,7 +826,9 @@ impl Workshop for Shop<'_> {
 
     fn flow(&self, settings: &str) -> Result<String, String> {
         let s = air_test(settings)?;
-        let m = lock(&self.built).clone().map_or_else(|| self.app.model(), Ok)?;
+        let m = lock(&self.built)
+            .clone()
+            .map_or_else(|| self.app.model(), Ok)?;
         // Stopping the agent stops its wind tunnel: they share the switch. It
         // may still be in place from this agent's last test, so press only
         // someone else's.
@@ -697,7 +839,9 @@ impl Workshop for Shop<'_> {
                 *g = self.cancel.clone();
             }
         }
-        self.app.run_flow(&m.mesh, &s, self.cancel).map(|r| describe_flow(&r))
+        self.app
+            .run_flow(&m.mesh, &s, self.cancel)
+            .map(|r| describe_flow(&r))
     }
 
     /// The drawing lives in the window, so leave the commands there and wait.
@@ -711,7 +855,8 @@ impl Workshop for Shop<'_> {
             std::thread::sleep(std::time::Duration::from_millis(50));
             if let Some(r) = lock(&self.app.chat).drawn.take() {
                 let (text, png) = r?;
-                std::fs::write(picture, from_base64(png.rsplit(',').next().unwrap_or(""))).map_err(|e| e.to_string())?;
+                std::fs::write(picture, from_base64(png.rsplit(',').next().unwrap_or("")))
+                    .map_err(|e| e.to_string())?;
                 return Ok(text);
             }
             if self.cancel.load(Ordering::Relaxed) {
@@ -760,7 +905,8 @@ impl Workshop for Bench {
         let ask = air_test(settings)?;
         let g = lock(&self.0);
         let m = g.as_ref().ok_or("Build a model first.")?;
-        cfd::run(&m.mesh, &ask, &AtomicBool::new(false), &|_, _, _| {}).map(|(r, _)| describe_flow(&r))
+        cfd::run(&m.mesh, &ask, &AtomicBool::new(false), &|_, _, _| {})
+            .map(|(r, _)| describe_flow(&r))
     }
 }
 
@@ -775,11 +921,16 @@ fn air_test(settings: &str) -> Result<cfd::Settings, String> {
         #[serde(default)]
         ground: bool,
     }
-    let a: Ask = serde_json::from_str(settings).map_err(|e| format!("those settings are not right: {e}"))?;
+    let a: Ask =
+        serde_json::from_str(settings).map_err(|e| format!("those settings are not right: {e}"))?;
     Ok(cfd::Settings {
         direction: a.direction,
         speed: a.speed,
-        fluid: if a.fluid == "water" { a.fluid } else { "air".into() },
+        fluid: if a.fluid == "water" {
+            a.fluid
+        } else {
+            "air".into()
+        },
         cells: if cfg!(test) { 12 } else { 32 },
         ground: a.ground,
         passes: 2.0,
@@ -791,8 +942,15 @@ mod tests {
     use super::*;
 
     fn app() -> Arc<App> {
-        let dir = std::env::temp_dir().join(format!("tessel-test-{}-{}", std::process::id(), now_ms()));
-        App::new(dir, Secrets { get: Box::new(|_| None), set: Box::new(|_, _| Ok(())) })
+        let dir =
+            std::env::temp_dir().join(format!("tessel-test-{}-{}", std::process::id(), now_ms()));
+        App::new(
+            dir,
+            Secrets {
+                get: Box::new(|_| None),
+                set: Box::new(|_, _| Ok(())),
+            },
+        )
     }
     fn wait(a: &Arc<App>, what: &str) -> Value {
         for _ in 0..600 {
@@ -810,9 +968,17 @@ mod tests {
         let a = app();
         a.call("build", &json!({"script": "sphere(10)"})).unwrap();
         let cancel = Arc::new(AtomicBool::new(false));
-        let shop = Shop { app: &a, machine: String::new(), material: String::new(), cancel: &cancel, built: Mutex::new(None) };
+        let shop = Shop {
+            app: &a,
+            machine: String::new(),
+            material: String::new(),
+            cancel: &cancel,
+            built: Mutex::new(None),
+        };
         for _ in 0..2 {
-            let r = shop.flow(r#"{"direction": "+x", "speed": 0.1, "fluid": "air"}"#).unwrap();
+            let r = shop
+                .flow(r#"{"direction": "+x", "speed": 0.1, "fluid": "air"}"#)
+                .unwrap();
             assert!(r.starts_with("Drag"), "{r}");
         }
         // Its switch must still stop it afterwards.
@@ -826,7 +992,13 @@ mod tests {
         assert_eq!(from_base64("aGk="), b"hi");
         let a = app();
         let cancel = Arc::new(AtomicBool::new(false));
-        let shop = Shop { app: &a, machine: String::new(), material: String::new(), cancel: &cancel, built: Mutex::new(None) };
+        let shop = Shop {
+            app: &a,
+            machine: String::new(),
+            material: String::new(),
+            cancel: &cancel,
+            built: Mutex::new(None),
+        };
         let file = std::env::temp_dir().join("tessel-test-draw.png");
         std::thread::scope(|s| {
             let t = s.spawn(|| shop.draw("C 0,0 5", &file));
@@ -837,7 +1009,11 @@ mod tests {
                 }
             };
             assert_eq!(ask["script"], "C 0,0 5");
-            a.call("drawn", &json!({"id": 1, "ok": true, "text": "stale", "picture": ""})).unwrap();
+            a.call(
+                "drawn",
+                &json!({"id": 1, "ok": true, "text": "stale", "picture": ""}),
+            )
+            .unwrap();
             a.call("drawn", &json!({"id": ask["id"], "ok": true, "text": "1 objects", "picture": "data:image/png;base64,aGk="})).unwrap();
             assert_eq!(t.join().unwrap().unwrap(), "1 objects");
         });
@@ -848,21 +1024,28 @@ mod tests {
     fn slicing_from_the_interface_gives_toolpaths_and_a_file() {
         let a = app();
         assert!(a.bin("mesh").is_err());
-        a.call("build", &json!({"script": "box(20, 20, 4)"})).unwrap();
-        a.call("slice", &json!({"settings": {}, "machine": "Prusa MK4", "material": "PLA"})).unwrap();
+        a.call("build", &json!({"script": "box(20, 20, 4)"}))
+            .unwrap();
+        a.call(
+            "slice",
+            &json!({"settings": {}, "machine": "Prusa MK4", "material": "PLA"}),
+        )
+        .unwrap();
         assert_eq!(wait(&a, "slice")["summary"]["layers"], 20);
         let b = a.bin("toolpaths").unwrap();
         let n = |i: usize| u32::from_le_bytes(b[i..i + 4].try_into().unwrap()) as usize;
         assert_eq!(b.len(), 12 + n(0) * 8 + n(4) * 20);
         let out = std::env::temp_dir().join("tessel-test.gcode");
-        a.call("save", &json!({"path": out, "kind": "gcode"})).unwrap();
+        a.call("save", &json!({"path": out, "kind": "gcode"}))
+            .unwrap();
         assert!(std::fs::read_to_string(&out).unwrap().contains(";LAYER:19"));
     }
 
     #[test]
     fn a_failed_build_keeps_the_last_good_model() {
         let a = app();
-        a.call("build", &json!({"script": "box(20, 20, 4)"})).unwrap();
+        a.call("build", &json!({"script": "box(20, 20, 4)"}))
+            .unwrap();
         let before = a.bin("mesh").unwrap();
         assert!(a.call("build", &json!({"script": "box(20,"})).is_err());
         assert_eq!(a.bin("mesh").unwrap(), before);

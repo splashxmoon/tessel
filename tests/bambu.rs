@@ -171,7 +171,10 @@ fn accept(tcp: TcpStream, c: &Arc<ServerConfig>) -> Option<Tls> {
 
 impl Fake {
     fn start(mqtt_cert: &str, ftps_cert: &str) -> Arc<Fake> {
-        let (m, f) = (TcpListener::bind("127.0.0.1:0").unwrap(), TcpListener::bind("127.0.0.1:0").unwrap());
+        let (m, f) = (
+            TcpListener::bind("127.0.0.1:0").unwrap(),
+            TcpListener::bind("127.0.0.1:0").unwrap(),
+        );
         let fake = Arc::new(Fake {
             mqtt: m.local_addr().unwrap().port(),
             ftps: f.local_addr().unwrap().port(),
@@ -248,7 +251,9 @@ impl Fake {
             *at += 2 + n;
             String::from_utf8_lossy(&b[*at - n..*at]).into()
         }
-        t.sock.set_read_timeout(Some(Duration::from_millis(10))).ok()?;
+        t.sock
+            .set_read_timeout(Some(Duration::from_millis(10)))
+            .ok()?;
         let (mut buf, mut chunk) = (Vec::<u8>::new(), [0u8; 4096]);
         let mut subscribed = false;
         loop {
@@ -268,7 +273,14 @@ impl Fake {
             match t.read(&mut chunk) {
                 Ok(0) => return None,
                 Ok(n) => buf.extend(&chunk[..n]),
-                Err(e) if matches!(e.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut) => continue,
+                Err(e)
+                    if matches!(
+                        e.kind(),
+                        std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+                    ) =>
+                {
+                    continue;
+                }
                 Err(_) => return None,
             }
             while buf.len() >= 2 {
@@ -321,7 +333,10 @@ impl Fake {
     fn answer(&self, v: Value) {
         if v["info"]["command"] == "get_version" {
             let name = self.product.lock().unwrap().clone();
-            self.push.lock().unwrap().push(json!({"info": {"command": "get_version", "module": [
+            self.push
+                .lock()
+                .unwrap()
+                .push(json!({"info": {"command": "get_version", "module": [
                 {"name": "esp32", "product_name": ""}, {"name": "ota", "product_name": name}]}}));
         } else if v["pushing"]["command"] == "pushall" {
             let full = self.full.lock().unwrap().clone();
@@ -358,7 +373,14 @@ impl Fake {
                 "PASS" => {
                     self.logins.fetch_add(1, SeqCst);
                     allowed = arg == CODE;
-                    say(&mut t, if allowed { "230 in" } else { "530 Login incorrect." })?;
+                    say(
+                        &mut t,
+                        if allowed {
+                            "230 in"
+                        } else {
+                            "530 Login incorrect."
+                        },
+                    )?;
                 }
                 _ if !allowed => say(&mut t, "530 log in first")?,
                 "PBSZ" | "PROT" | "TYPE" => say(&mut t, "200 ok")?,
@@ -367,7 +389,14 @@ impl Fake {
                     let p = l.local_addr().unwrap().port();
                     data = Some(l);
                     // Some printers give a useless address here.
-                    say(&mut t, &format!("227 Entering Passive Mode (0,0,0,0,{},{}).", p >> 8, p & 255))?;
+                    say(
+                        &mut t,
+                        &format!(
+                            "227 Entering Passive Mode (0,0,0,0,{},{}).",
+                            p >> 8,
+                            p & 255
+                        ),
+                    )?;
                 }
                 "STOR" if self.no_card.load(SeqCst) => say(&mut t, "553 Could not create file.")?,
                 "STOR" => {
@@ -441,7 +470,12 @@ fn zip(files: &[(&str, &[u8])]) -> Vec<u8> {
         let mut c = Crc::new();
         c.update(data);
         let mut h = vec![20, 0, 0, 0, 8, 0, 0, 0, 0, 0];
-        for n in [c.sum(), body.len() as u32, data.len() as u32, name.len() as u32] {
+        for n in [
+            c.sum(),
+            body.len() as u32,
+            data.len() as u32,
+            name.len() as u32,
+        ] {
             h.extend(n.to_le_bytes());
         }
         let at = out.len() as u32;
@@ -473,7 +507,9 @@ fn sliced(printer: &str, listed: usize, filaments: &[(usize, &str)]) -> Vec<u8> 
         .iter()
         .map(|(i, t)| format!("<filament id=\"{i}\" tray_info_idx=\"GFA00\" type=\"{t}\" color=\"#00AE42\" used_m=\"1\"/>\n"))
         .collect();
-    let info = format!("<config><plate><metadata key=\"index\" value=\"1\"/><metadata key=\"printer_model_id\" value=\"\"/>{used}</plate></config>");
+    let info = format!(
+        "<config><plate><metadata key=\"index\" value=\"1\"/><metadata key=\"printer_model_id\" value=\"\"/>{used}</plate></config>"
+    );
     let set = json!({"printer_model": printer, "nozzle_diameter": ["0.4"], "filament_type": vec!["PLA"; listed]});
     // Incompressible, so the file is large and any lost byte shows.
     let mut x = 7u32;
@@ -486,7 +522,10 @@ fn sliced(printer: &str, listed: usize, filaments: &[(usize, &str)]) -> Vec<u8> 
     zip(&[
         ("Metadata/plate_1.gcode", &gcode),
         ("Metadata/slice_info.config", info.as_bytes()),
-        ("Metadata/project_settings.config", set.to_string().as_bytes()),
+        (
+            "Metadata/project_settings.config",
+            set.to_string().as_bytes(),
+        ),
     ])
 }
 
@@ -498,25 +537,52 @@ fn is_shareable<T: Send + Sync>() {}
 fn announcements_become_printers() {
     is_shareable::<Link>();
     let say = |code: &str| {
-        format!("NOTIFY * HTTP/1.1\r\nHOST: 239.255.255.250:1900\r\nServer: UPnP/1.0\r\nLocation: 192.168.1.20\r\nNT: urn:bambulab-com:device:3dprinter:1\r\nUSN: {SERIAL}\r\nCache-Control: max-age=1800\r\nDevModel.bambu.com: {code}\r\nDevName.bambu.com: Garage\r\nDevConnect.bambu.com: lan\r\n\r\n")
+        format!(
+            "NOTIFY * HTTP/1.1\r\nHOST: 239.255.255.250:1900\r\nServer: UPnP/1.0\r\nLocation: 192.168.1.20\r\nNT: urn:bambulab-com:device:3dprinter:1\r\nUSN: {SERIAL}\r\nCache-Control: max-age=1800\r\nDevModel.bambu.com: {code}\r\nDevName.bambu.com: Garage\r\nDevConnect.bambu.com: lan\r\n\r\n"
+        )
     };
     let p = parse_announcement(say("C12").as_bytes()).unwrap();
-    assert_eq!((&*p.name, &*p.ip, &*p.serial, &*p.model), ("Garage", "192.168.1.20", SERIAL, "P1S"));
+    assert_eq!(
+        (&*p.name, &*p.ip, &*p.serial, &*p.model),
+        ("Garage", "192.168.1.20", SERIAL, "P1S")
+    );
     assert!(p.access_code.is_empty() && p.fingerprint.is_none());
-    for (code, name) in [("N1", "A1 mini"), ("N2S", "A1"), ("3DPrinter-X1-Carbon", "X1 Carbon"), ("BL-P001", "X1 Carbon"), ("O1D", "H2D"), ("Z99", "Z99")] {
-        assert_eq!(parse_announcement(say(code).as_bytes()).unwrap().model, name);
+    for (code, name) in [
+        ("N1", "A1 mini"),
+        ("N2S", "A1"),
+        ("3DPrinter-X1-Carbon", "X1 Carbon"),
+        ("BL-P001", "X1 Carbon"),
+        ("O1D", "H2D"),
+        ("Z99", "Z99"),
+    ] {
+        assert_eq!(
+            parse_announcement(say(code).as_bytes()).unwrap().model,
+            name
+        );
     }
     assert!(parse_announcement(say("C12").replace("bambulab", "other").as_bytes()).is_none());
-    assert!(parse_announcement(say("C12").replace("192.168.1.20", "evil.example").as_bytes()).is_none());
+    assert!(
+        parse_announcement(
+            say("C12")
+                .replace("192.168.1.20", "evil.example")
+                .as_bytes()
+        )
+        .is_none()
+    );
     assert!(parse_announcement(say("C12").replace(SERIAL, "a/#").as_bytes()).is_none());
     assert!(parse_announcement(b"\xff\xfe").is_none());
 
     // And over a real socket, on a free port.
-    let port = UdpSocket::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+    let port = UdpSocket::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
     let talk = thread::spawn(move || {
         let s = UdpSocket::bind("127.0.0.1:0").unwrap();
         for _ in 0..8 {
-            s.send_to(say("C11").as_bytes(), ("127.0.0.1", port)).unwrap();
+            s.send_to(say("C11").as_bytes(), ("127.0.0.1", port))
+                .unwrap();
             thread::sleep(Duration::from_millis(50));
         }
     });
@@ -532,9 +598,24 @@ fn status_merges_partial_updates() {
     let link = Link::connect(&fake.printer()).unwrap();
     let s = link.status();
     assert!(s.online);
-    assert_eq!((&*s.state, s.nozzle, s.bed, &*s.error), ("idle", 25.5, 24.0, ""));
-    let trays: Vec<_> = s.ams.iter().map(|t| (t.slot, &*t.material, &*t.color)).collect();
-    assert_eq!(trays, [(0, "PLA", "#f95959"), (1, "PETG", "#000000"), (2, "PLA", "#dfe2e3"), (3, "", "")]);
+    assert_eq!(
+        (&*s.state, s.nozzle, s.bed, &*s.error),
+        ("idle", 25.5, 24.0, "")
+    );
+    let trays: Vec<_> = s
+        .ams
+        .iter()
+        .map(|t| (t.slot, &*t.material, &*t.color))
+        .collect();
+    assert_eq!(
+        trays,
+        [
+            (0, "PLA", "#f95959"),
+            (1, "PETG", "#000000"),
+            (2, "PLA", "#dfe2e3"),
+            (3, "", "")
+        ]
+    );
 
     fake.say(json!({"command": "push_status", "msg": 1, "gcode_state": "RUNNING", "subtask_name": "vase", "mc_percent": 12, "mc_remaining_time": 95, "layer_num": 7, "total_layer_num": 200, "nozzle_target_temper": 220}));
     fake.say(json!({"command": "push_status", "msg": 1, "nozzle_temper": 219.5}));
@@ -544,16 +625,35 @@ fn status_merges_partial_updates() {
         {"id": "1", "tray": [{"id": "0", "tray_type": "TPU", "tray_color": "112233FF"}]}]}}));
     until("the updates", || link.status().ams.len() == 5);
     let s = link.status();
-    assert_eq!((&*s.state, s.percent, s.minutes_left, s.layer, s.layers, &*s.file), ("printing", 12, 95, 7, 200, "vase"));
-    assert_eq!((s.nozzle, s.nozzle_target, s.bed), (219.5, 220.0, 24.0), "what wasn't sent stays");
+    assert_eq!(
+        (
+            &*s.state,
+            s.percent,
+            s.minutes_left,
+            s.layer,
+            s.layers,
+            &*s.file
+        ),
+        ("printing", 12, 95, 7, 200, "vase")
+    );
+    assert_eq!(
+        (s.nozzle, s.nozzle_target, s.bed),
+        (219.5, 220.0, 24.0),
+        "what wasn't sent stays"
+    );
     let trays: Vec<_> = s.ams.iter().map(|t| (t.slot, &*t.material)).collect();
-    assert_eq!(trays, [(0, "PLA"), (1, ""), (2, "PLA"), (3, "ABS"), (4, "TPU")]);
+    assert_eq!(
+        trays,
+        [(0, "PLA"), (1, ""), (2, "PLA"), (3, "ABS"), (4, "TPU")]
+    );
 
     fake.say(json!({"command": "push_status", "gcode_state": "PAUSE", "print_error": 0x0300_8004}));
     until("the error", || link.status().state == "paused");
     assert!(link.status().error.contains("filament has run out"));
     fake.say(json!({"command": "push_status", "print_error": 0, "hms": [{"attr": 0x0300_0100, "code": 0x0001_0008}]}));
-    until("the alert", || link.status().error.contains("0300-0100-0001-0008"));
+    until("the alert", || {
+        link.status().error.contains("0300-0100-0001-0008")
+    });
     fake.say(json!({"command": "push_status", "hms": []}));
     until("the all-clear", || link.status().error.is_empty());
 }
@@ -566,7 +666,10 @@ fn pause_resume_stop() {
     link.resume().unwrap();
     link.stop().unwrap();
     let asked = fake.asked.lock().unwrap().clone();
-    let names: Vec<_> = asked.iter().map(|v| v["print"]["command"].as_str().unwrap()).collect();
+    let names: Vec<_> = asked
+        .iter()
+        .map(|v| v["print"]["command"].as_str().unwrap())
+        .collect();
     assert_eq!(names, ["pause", "resume", "stop"]);
     // Developer Mode off, found out by trying…
     fake.refuse_commands.store(true, SeqCst);
@@ -584,7 +687,10 @@ fn wrong_access_code_and_serial() {
     let mut p = fake.printer();
     p.access_code = "00000000".into();
     let e = err(Link::connect(&p));
-    assert!(e.contains("refused the access code") && !e.contains("00000000"), "{e}");
+    assert!(
+        e.contains("refused the access code") && !e.contains("00000000"),
+        "{e}"
+    );
     p.access_code = " ".into();
     assert!(err(Link::connect(&p)).contains("Enter the printer's access code"));
     let mut p = fake.printer();
@@ -598,12 +704,22 @@ fn wrong_access_code_and_serial() {
     let link = Link::connect(&p).unwrap();
     let d = Dir::new("login");
     let f = d.put("a.gcode.3mf", &sliced("Bambu Lab P1S", 1, &[(1, "PLA")]));
-    let wrong = Printer { access_code: "11111111".into(), ..p };
+    let wrong = Printer {
+        access_code: "11111111".into(),
+        ..p
+    };
     assert!(err(send(&wrong, &link, &f, false, None)).contains("refused the access code"));
 
     // Nobody there.
-    let gone = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
-    let p = Printer { mqtt_port: Some(gone), ..fake.printer() };
+    let gone = TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
+    let p = Printer {
+        mqtt_port: Some(gone),
+        ..fake.printer()
+    };
     assert!(err(Link::connect(&p)).contains("LAN Only Mode"));
 }
 
@@ -617,15 +733,29 @@ fn a_changed_certificate_is_refused() {
     p.fingerprint = Some(print.clone());
     assert_eq!(Link::connect(&p).unwrap().fingerprint(), print);
     // Written the way other tools show it.
-    let pairs: Vec<_> = print.as_bytes().chunks(2).map(|c| String::from_utf8_lossy(c).to_uppercase()).collect();
+    let pairs: Vec<_> = print
+        .as_bytes()
+        .chunks(2)
+        .map(|c| String::from_utf8_lossy(c).to_uppercase())
+        .collect();
     p.fingerprint = Some(pairs.join(":"));
     Link::connect(&p).unwrap();
 
     let other = Fake::start(NEW, NEW);
-    let p2 = Printer { fingerprint: Some(print), ..other.printer() };
+    let p2 = Printer {
+        fingerprint: Some(print),
+        ..other.printer()
+    };
     let e = err(Link::connect(&p2));
-    assert!(e.contains("certificate is not the one") && e.contains("add it again"), "{e}");
-    assert_eq!(other.logins.load(SeqCst), 0, "the access code must never be sent");
+    assert!(
+        e.contains("certificate is not the one") && e.contains("add it again"),
+        "{e}"
+    );
+    assert_eq!(
+        other.logins.load(SeqCst),
+        0,
+        "the access code must never be sent"
+    );
 
     // The same for the file side alone, even when the printer was never saved.
     let mixed = Fake::start(OLD, NEW);
@@ -650,7 +780,10 @@ fn upload_is_byte_for_byte_and_starts_nothing() {
     send(&p, &link, &f, false, None).unwrap();
     let files = fake.files.lock().unwrap().clone();
     assert_eq!(files.keys().collect::<Vec<_>>(), ["My_v_se__2_.gcode.3mf"]);
-    assert!(files.values().next().unwrap() == &data, "bytes changed on the way");
+    assert!(
+        files.values().next().unwrap() == &data,
+        "bytes changed on the way"
+    );
     assert!(fake.asked.lock().unwrap().is_empty(), "nothing may start");
 
     fake.no_card.store(true, SeqCst);
@@ -667,49 +800,74 @@ fn the_exact_print_command() {
     let p = fake.printer();
     let link = Link::connect(&p).unwrap();
     let d = Dir::new("print");
-    let f = d.put("bracket.gcode.3mf", &sliced("Bambu Lab P1S", 1, &[(1, "PLA")]));
+    let f = d.put(
+        "bracket.gcode.3mf",
+        &sliced("Bambu Lab P1S", 1, &[(1, "PLA")]),
+    );
     send(&p, &link, &f, true, Some(2)).unwrap();
     assert!(fake.files.lock().unwrap().contains_key("bracket.gcode.3mf"));
     let mut asked = fake.asked.lock().unwrap().clone();
     assert_eq!(asked.len(), 1);
-    let id = asked[0]["print"].as_object_mut().unwrap().remove("sequence_id").unwrap();
+    let id = asked[0]["print"]
+        .as_object_mut()
+        .unwrap()
+        .remove("sequence_id")
+        .unwrap();
     assert!(id.as_str().unwrap().parse::<u64>().is_ok());
-    assert_eq!(asked[0], json!({"print": {
-        "command": "project_file",
-        "param": "Metadata/plate_1.gcode",
-        "url": "file:///sdcard/bracket.gcode.3mf",
-        "file": "bracket.gcode.3mf",
-        "subtask_name": "bracket",
-        "project_id": "0", "profile_id": "0", "task_id": "0", "subtask_id": "0",
-        "bed_type": "auto",
-        "bed_leveling": true, "auto_bed_leveling": 1,
-        "flow_cali": true, "extrude_cali_flag": 1,
-        "vibration_cali": true, "layer_inspect": true, "timelapse": false,
-        "use_ams": true,
-        "ams_mapping": [2],
-        "ams_mapping2": [{"ams_id": 0, "slot_id": 2}],
-    }}));
+    assert_eq!(
+        asked[0],
+        json!({"print": {
+            "command": "project_file",
+            "param": "Metadata/plate_1.gcode",
+            "url": "file:///sdcard/bracket.gcode.3mf",
+            "file": "bracket.gcode.3mf",
+            "subtask_name": "bracket",
+            "project_id": "0", "profile_id": "0", "task_id": "0", "subtask_id": "0",
+            "bed_type": "auto",
+            "bed_leveling": true, "auto_bed_leveling": 1,
+            "flow_cali": true, "extrude_cali_flag": 1,
+            "vibration_cali": true, "layer_inspect": true, "timelapse": false,
+            "use_ams": true,
+            "ams_mapping": [2],
+            "ams_mapping2": [{"ams_id": 0, "slot_id": 2}],
+        }})
+    );
 
     // The spool holder.
     send(&p, &link, &f, true, None).unwrap();
     let c = fake.asked.lock().unwrap()[1]["print"].clone();
-    assert_eq!((&c["use_ams"], &c["ams_mapping"]), (&json!(false), &json!([-1])));
+    assert_eq!(
+        (&c["use_ams"], &c["ams_mapping"]),
+        (&json!(false), &json!([-1]))
+    );
     // The third filament of a project of three: the mapping follows the project's list.
-    let f3 = d.put("third.gcode.3mf", &sliced("Bambu Lab P1S", 3, &[(3, "PLA")]));
+    let f3 = d.put(
+        "third.gcode.3mf",
+        &sliced("Bambu Lab P1S", 3, &[(3, "PLA")]),
+    );
     send(&p, &link, &f3, true, Some(0)).unwrap();
-    assert_eq!(fake.asked.lock().unwrap()[2]["print"]["ams_mapping"], json!([-1, -1, 0]));
+    assert_eq!(
+        fake.asked.lock().unwrap()[2]["print"]["ams_mapping"],
+        json!([-1, -1, 0])
+    );
 }
 
 #[test]
 fn newer_printers_take_an_ftp_address() {
     let fake = Fake::start(NEW, NEW);
     *fake.product.lock().unwrap() = "Bambu Lab P2S".into();
-    let p = Printer { model: "P2S".into(), ..fake.printer() };
+    let p = Printer {
+        model: "P2S".into(),
+        ..fake.printer()
+    };
     let link = Link::connect(&p).unwrap();
     let d = Dir::new("p2s");
     let f = d.put("a.gcode.3mf", &sliced("Bambu Lab P2S", 1, &[(1, "PLA")]));
     send(&p, &link, &f, true, Some(0)).unwrap();
-    assert_eq!(fake.asked.lock().unwrap()[0]["print"]["url"], "ftp:///a.gcode.3mf");
+    assert_eq!(
+        fake.asked.lock().unwrap()[0]["print"]["url"],
+        "ftp:///a.gcode.3mf"
+    );
 }
 
 #[test]
@@ -724,8 +882,15 @@ fn prints_that_must_not_start() {
         assert!(e.contains(want), "{e}");
     };
     let other = d.put("a1.gcode.3mf", &sliced("Bambu Lab A1", 1, &[(1, "PLA")]));
-    no(&other, None, "sliced for Bambu Lab A1, but this printer is a P1S");
-    let two = d.put("two.gcode.3mf", &sliced("Bambu Lab P1S", 2, &[(1, "PLA"), (2, "PETG")]));
+    no(
+        &other,
+        None,
+        "sliced for Bambu Lab A1, but this printer is a P1S",
+    );
+    let two = d.put(
+        "two.gcode.3mf",
+        &sliced("Bambu Lab P1S", 2, &[(1, "PLA"), (2, "PETG")]),
+    );
     no(&two, Some(0), "several filaments");
     no(&ok, Some(1), "slot 2 holds PETG");
     no(&ok, Some(3), "slot 4 is empty");
@@ -751,7 +916,11 @@ fn comes_back_after_a_dropped_connection() {
     assert!(err(link.pause()).contains("isn't connected"));
     until("the return", || link.status().online);
     link.pause().unwrap();
-    assert_eq!(fake.asked.lock().unwrap().len(), 1, "the order given while offline must not arrive late");
+    assert_eq!(
+        fake.asked.lock().unwrap().len(),
+        1,
+        "the order given while offline must not arrive late"
+    );
 }
 
 /// A stand-in slicer: it checks nothing, notes how it was called and what
@@ -761,21 +930,56 @@ fn comes_back_after_a_dropped_connection() {
 fn slicing_uses_bambus_merged_profiles() {
     use std::os::unix::fs::PermissionsExt;
     let d = Dir::new("slice");
-    let bbl = |n: &str, v: Value| d.put(&format!("Contents/Resources/profiles/BBL/{n}.json"), v.to_string().as_bytes());
+    let bbl = |n: &str, v: Value| {
+        d.put(
+            &format!("Contents/Resources/profiles/BBL/{n}.json"),
+            v.to_string().as_bytes(),
+        )
+    };
     let start = "G28 ; home\n".repeat(20);
-    bbl("machine/Bambu Lab P1S", json!({"name": "Bambu Lab P1S", "model_id": "C12", "default_bed_type": "Textured PEI Plate"}));
-    bbl("machine/base", json!({"name": "base", "a": "parent", "b": "parent", "c": "parent", "machine_start_gcode": "short"}));
-    bbl("machine/gcode", json!({"name": "gcode", "b": "included", "c": "included", "machine_start_gcode": start}));
-    bbl("machine/Bambu Lab P1S 0.4 nozzle", json!({"type": "machine", "name": "Bambu Lab P1S 0.4 nozzle", "inherits": "base", "include": ["gcode"], "c": "own", "default_print_profile": "0.20mm Standard @BBL X1C"}));
-    bbl("process/0.20mm Standard @BBL X1C", json!({"type": "process", "layer_height": "0.2"}));
+    bbl(
+        "machine/Bambu Lab P1S",
+        json!({"name": "Bambu Lab P1S", "model_id": "C12", "default_bed_type": "Textured PEI Plate"}),
+    );
+    bbl(
+        "machine/base",
+        json!({"name": "base", "a": "parent", "b": "parent", "c": "parent", "machine_start_gcode": "short"}),
+    );
+    bbl(
+        "machine/gcode",
+        json!({"name": "gcode", "b": "included", "c": "included", "machine_start_gcode": start}),
+    );
+    bbl(
+        "machine/Bambu Lab P1S 0.4 nozzle",
+        json!({"type": "machine", "name": "Bambu Lab P1S 0.4 nozzle", "inherits": "base", "include": ["gcode"], "c": "own", "default_print_profile": "0.20mm Standard @BBL X1C"}),
+    );
+    bbl(
+        "process/0.20mm Standard @BBL X1C",
+        json!({"type": "process", "layer_height": "0.2"}),
+    );
     let on = json!(["Bambu Lab P1S 0.4 nozzle"]);
-    bbl("filament/Generic PLA", json!({"name": "Generic PLA", "instantiation": "true", "compatible_printers": on}));
-    bbl("filament/Generic PLA @BBL A1", json!({"name": "Generic PLA @BBL A1", "instantiation": "true", "compatible_printers": ["Bambu Lab A1 0.4 nozzle"]}));
-    bbl("filament/Bambu PLA Basic @BBL P1S", json!({"name": "Bambu PLA Basic @BBL P1S", "instantiation": "true", "compatible_printers": on}));
+    bbl(
+        "filament/Generic PLA",
+        json!({"name": "Generic PLA", "instantiation": "true", "compatible_printers": on}),
+    );
+    bbl(
+        "filament/Generic PLA @BBL A1",
+        json!({"name": "Generic PLA @BBL A1", "instantiation": "true", "compatible_printers": ["Bambu Lab A1 0.4 nozzle"]}),
+    );
+    bbl(
+        "filament/Bambu PLA Basic @BBL P1S",
+        json!({"name": "Bambu PLA Basic @BBL P1S", "instantiation": "true", "compatible_printers": on}),
+    );
     // One kept in a subfolder, as Bambu does for the P1P: only the index knows.
-    bbl("filament/P1P/Generic PETG @BBL P1P", json!({"name": "Generic PETG @BBL P1P", "instantiation": "true", "compatible_printers": on}));
+    bbl(
+        "filament/P1P/Generic PETG @BBL P1P",
+        json!({"name": "Generic PETG @BBL P1P", "instantiation": "true", "compatible_printers": on}),
+    );
     let list = |kind: &str, names: &[&str]| -> Value {
-        names.iter().map(|n| json!({"name": n.rsplit('/').next(), "sub_path": format!("{kind}/{n}.json")})).collect()
+        names
+            .iter()
+            .map(|n| json!({"name": n.rsplit('/').next(), "sub_path": format!("{kind}/{n}.json")}))
+            .collect()
     };
     let index = json!({
         "machine_model_list": list("machine", &["Bambu Lab P1S"]),
@@ -783,7 +987,10 @@ fn slicing_uses_bambus_merged_profiles() {
         "process_list": list("process", &["0.20mm Standard @BBL X1C"]),
         "filament_list": list("filament", &["Generic PLA", "Generic PLA @BBL A1", "Bambu PLA Basic @BBL P1S", "P1P/Generic PETG @BBL P1P"]),
     });
-    d.put("Contents/Resources/profiles/BBL.json", index.to_string().as_bytes());
+    d.put(
+        "Contents/Resources/profiles/BBL.json",
+        index.to_string().as_bytes(),
+    );
     let ready = d.put("ready.3mf", &sliced("Bambu Lab P1S", 1, &[(1, "PLA")]));
     let script = format!(
         "#!/bin/sh\nd='{0}'\nprintf '%s\\n' \"$@\" > \"$d/args\"\ncp machine.json filament.json \"$d/\"\n[ -f \"$d/fail\" ] && exit 206\ncp '{1}' out/job.gcode.3mf\necho '{{\"return_code\": 0}}' > out/result.json\n",
@@ -796,14 +1003,22 @@ fn slicing_uses_bambus_merged_profiles() {
     let out = d.0.join("new folder/job.gcode.3mf");
 
     slice_with(&app, &model, "P1S", "PLA", &out).unwrap();
-    let read = |n: &str| -> Value { serde_json::from_slice(&std::fs::read(d.0.join(n)).unwrap()).unwrap() };
+    let read = |n: &str| -> Value {
+        serde_json::from_slice(&std::fs::read(d.0.join(n)).unwrap()).unwrap()
+    };
     let m = read("machine.json");
-    assert_eq!((&m["a"], &m["b"], &m["c"]), (&json!("parent"), &json!("included"), &json!("own")));
+    assert_eq!(
+        (&m["a"], &m["b"], &m["c"]),
+        (&json!("parent"), &json!("included"), &json!("own"))
+    );
     assert_eq!(m["name"], "Bambu Lab P1S 0.4 nozzle");
     assert_eq!(m["machine_start_gcode"], start);
     assert_eq!(read("filament.json")["name"], "Generic PLA");
     let args = std::fs::read_to_string(d.0.join("args")).unwrap();
-    assert!(args.starts_with("--slice\n0\n") && args.contains("--curr-bed-type\nTextured PEI Plate\n"), "{args}");
+    assert!(
+        args.starts_with("--slice\n0\n") && args.contains("--curr-bed-type\nTextured PEI Plate\n"),
+        "{args}"
+    );
     // The sliced file comes back whole, with the printer's code filled in.
     let made = std::fs::read(&out).unwrap();
     assert!(String::from_utf8_lossy(&made).contains("key=\"printer_model_id\" value=\"C12\""));
@@ -817,7 +1032,9 @@ fn slicing_uses_bambus_merged_profiles() {
     slice_with(&app, &model, "P1S", "petg", &out).unwrap();
     assert_eq!(read("filament.json")["name"], "Generic PETG @BBL P1P");
     assert!(err(slice_with(&app, &model, "P1S", "Wood", &out)).contains("no \"Wood\""));
-    assert!(err(slice_with(&app, &model, "Ender 3", "PLA", &out)).contains("isn't a Bambu Lab printer"));
+    assert!(
+        err(slice_with(&app, &model, "Ender 3", "PLA", &out)).contains("isn't a Bambu Lab printer")
+    );
     d.put("fail", b"");
     assert!(err(slice_with(&app, &model, "P1S", "PLA", &out)).contains("doesn't fit on the P1S"));
     // A profile without its start sequence must never be used.
@@ -835,7 +1052,9 @@ fn plate(file: &[u8]) -> String {
         let (size, body) = (n(18) | n(20) << 16, at + 30 + n(26) + n(28));
         if &file[at + 30..at + 30 + n(26)] == name {
             let mut out = String::new();
-            flate2::read::DeflateDecoder::new(&file[body..body + size]).read_to_string(&mut out).unwrap();
+            flate2::read::DeflateDecoder::new(&file[body..body + size])
+                .read_to_string(&mut out)
+                .unwrap();
             return out;
         }
         at = body + size;
@@ -848,9 +1067,27 @@ fn plate(file: &[u8]) -> String {
 fn slicing_with_the_real_bambu_studio() {
     let app = PathBuf::from(std::env::var("TESSEL_TEST_SLICER").expect("set TESSEL_TEST_SLICER"));
     let d = Dir::new("real");
-    let part = |src: &str| tessel::export::threemf(&tessel::script::build_simple(src).unwrap().parts);
+    let part =
+        |src: &str| tessel::export::threemf(&tessel::script::build_simple(src).unwrap().parts);
     let model = d.put("part.3mf", &part("box(20, 20, 10) - box(5, 5, 30)"));
-    for name in ["A1 mini", "A1", "A2L", "P1P", "P1S", "P2S", "P3C", "X1", "X1 Carbon", "X1E", "H2S", "H2D", "H2D Pro", "H2C", "H3C", "X2D"] {
+    for name in [
+        "A1 mini",
+        "A1",
+        "A2L",
+        "P1P",
+        "P1S",
+        "P2S",
+        "P3C",
+        "X1",
+        "X1 Carbon",
+        "X1E",
+        "H2S",
+        "H2D",
+        "H2D Pro",
+        "H2C",
+        "H3C",
+        "X2D",
+    ] {
         for material in ["PLA", "PETG"] {
             let out = d.0.join("out.gcode.3mf");
             match slice_with(&app, &model, name, material, &out) {
@@ -858,7 +1095,10 @@ fn slicing_with_the_real_bambu_studio() {
                     // The printer's own start sequence is in there: it heats and homes.
                     let gcode = plate(&std::fs::read(&out).unwrap());
                     let has = |c: &str| gcode.lines().any(|l| l.trim_start().starts_with(c));
-                    assert!(has("G28") && has("M109 S") && has("M190 S"), "{name} {material}: no start sequence");
+                    assert!(
+                        has("G28") && has("M109 S") && has("M190 S"),
+                        "{name} {material}: no start sequence"
+                    );
                     println!("{name} {material}: {} bytes of G-code", gcode.len());
                 }
                 Err(e) => panic!("{name} {material}: {e}"),
@@ -866,5 +1106,14 @@ fn slicing_with_the_real_bambu_studio() {
         }
     }
     let big = d.put("big.3mf", &part("box(900, 900, 10)"));
-    println!("{}", err(slice_with(&app, &big, "P1S", "PLA", &d.0.join("big.gcode.3mf"))));
+    println!(
+        "{}",
+        err(slice_with(
+            &app,
+            &big,
+            "P1S",
+            "PLA",
+            &d.0.join("big.gcode.3mf")
+        ))
+    );
 }

@@ -20,7 +20,10 @@ pub fn stl(mesh: &Mesh) -> Vec<u8> {
 }
 
 fn xml(s: &str) -> String {
-    s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;")
+    s.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
 }
 
 /// 3MF keeps real units, part names and colours; Bambu Studio, OrcaSlicer,
@@ -31,7 +34,11 @@ pub fn threemf(parts: &[Part]) -> Vec<u8> {
     );
     for p in parts {
         let [r, g, b] = p.color;
-        let _ = write!(m, "<base name=\"{}\" displaycolor=\"#{r:02X}{g:02X}{b:02X}\"/>", xml(&p.name));
+        let _ = write!(
+            m,
+            "<base name=\"{}\" displaycolor=\"#{r:02X}{g:02X}{b:02X}\"/>",
+            xml(&p.name)
+        );
     }
     m.push_str("</basematerials>");
     for (i, p) in parts.iter().enumerate() {
@@ -46,12 +53,20 @@ pub fn threemf(parts: &[Part]) -> Vec<u8> {
         }
         m.push_str("</vertices><triangles>");
         for t in &p.mesh.tris {
-            let _ = write!(m, "<triangle v1=\"{}\" v2=\"{}\" v3=\"{}\"/>", t[0], t[1], t[2]);
+            let _ = write!(
+                m,
+                "<triangle v1=\"{}\" v2=\"{}\" v3=\"{}\"/>",
+                t[0], t[1], t[2]
+            );
         }
         m.push_str("</triangles></mesh></object>");
     }
     // One assembly, so slicers keep the parts lined up with each other.
-    let _ = write!(m, "<object id=\"{}\" type=\"model\"><components>", parts.len() + 2);
+    let _ = write!(
+        m,
+        "<object id=\"{}\" type=\"model\"><components>",
+        parts.len() + 2
+    );
     for i in 0..parts.len() {
         let _ = write!(m, "<component objectid=\"{}\"/>", i + 2);
     }
@@ -70,9 +85,17 @@ pub fn threemf(parts: &[Part]) -> Vec<u8> {
 fn crc32(data: &[u8]) -> u32 {
     let mut table = [0u32; 256];
     for (i, t) in table.iter_mut().enumerate() {
-        *t = (0..8).fold(i as u32, |c, _| if c & 1 == 1 { 0xEDB8_8320 ^ (c >> 1) } else { c >> 1 });
+        *t = (0..8).fold(i as u32, |c, _| {
+            if c & 1 == 1 {
+                0xEDB8_8320 ^ (c >> 1)
+            } else {
+                c >> 1
+            }
+        });
     }
-    !data.iter().fold(!0u32, |c, b| table[((c ^ *b as u32) & 255) as usize] ^ (c >> 8))
+    !data.iter().fold(!0u32, |c, b| {
+        table[((c ^ *b as u32) & 255) as usize] ^ (c >> 8)
+    })
 }
 
 /// An uncompressed zip archive, which is all 3MF asks for.

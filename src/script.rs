@@ -61,11 +61,19 @@ fn num(d: &Dynamic) -> Res<f64> {
         (_, Ok(i)) => i as f64,
         _ => return err(format!("expected a number, got {}", d.type_name())),
     };
-    if v.is_finite() { Ok(v) } else { err("a size came out as infinite or not a number") }
+    if v.is_finite() {
+        Ok(v)
+    } else {
+        err("a size came out as infinite or not a number")
+    }
 }
 fn pos(d: &Dynamic, what: &str) -> Res<f64> {
     let v = num(d)?;
-    if v > 0.0 { Ok(v) } else { err(format!("{what} must be above zero (got {v})")) }
+    if v > 0.0 {
+        Ok(v)
+    } else {
+        err(format!("{what} must be above zero (got {v})"))
+    }
 }
 
 /// Enough facets that a circle stays within 0.02 mm of round.
@@ -76,7 +84,10 @@ fn facets(r: f64) -> i32 {
 
 fn solid(m: Manifold) -> Res<Solid> {
     if m.status() != Error::NoError {
-        return err(format!("that shape is not a valid solid ({:?})", m.status()));
+        return err(format!(
+            "that shape is not a valid solid ({:?})",
+            m.status()
+        ));
     }
     Ok(Solid(Arc::new(m)))
 }
@@ -101,8 +112,18 @@ fn extrude(s: &Sketch, h: f64, twist: f64, top: f64) -> Res<Solid> {
     if s.0.is_empty() {
         return err("cannot extrude an empty sketch");
     }
-    let steps = if twist == 0.0 { 0 } else { (twist.abs() / 6.0).ceil().min(2000.0) as i32 };
-    solid(Manifold::extrude(&s.0.to_polygons(), h, steps, twist, Vec2::new(top, top)))
+    let steps = if twist == 0.0 {
+        0
+    } else {
+        (twist.abs() / 6.0).ceil().min(2000.0) as i32
+    };
+    solid(Manifold::extrude(
+        &s.0.to_polygons(),
+        h,
+        steps,
+        twist,
+        Vec2::new(top, top),
+    ))
 }
 fn solids(list: Array) -> Res<Vec<Manifold>> {
     list.into_iter()
@@ -120,12 +141,20 @@ fn skin(rings: &[Vec<Vec3>], end: &[Vec2]) -> Res<Solid> {
     if caps.is_empty() {
         return err("the end of that shape could not be closed");
     }
-    let mut mesh = MeshGL { num_prop: 3, ..Default::default() };
-    mesh.vert_properties = rings.iter().flatten().flat_map(|p| [p.x as f32, p.y as f32, p.z as f32]).collect();
+    let mut mesh = MeshGL {
+        num_prop: 3,
+        ..Default::default()
+    };
+    mesh.vert_properties = rings
+        .iter()
+        .flatten()
+        .flat_map(|p| [p.x as f32, p.y as f32, p.z as f32])
+        .collect();
     let last = ((rings.len() - 1) * n) as u32;
     for t in &caps {
         mesh.tri_verts.extend([t.z as u32, t.y as u32, t.x as u32]);
-        mesh.tri_verts.extend([last + t.x as u32, last + t.y as u32, last + t.z as u32]);
+        mesh.tri_verts
+            .extend([last + t.x as u32, last + t.y as u32, last + t.z as u32]);
     }
     for r in 0..rings.len() - 1 {
         for i in 0..n {
@@ -139,7 +168,9 @@ fn skin(rings: &[Vec<Vec3>], end: &[Vec2]) -> Res<Solid> {
 fn outline(s: &Sketch, what: &str) -> Res<Vec<Vec2>> {
     let mut p = s.0.to_polygons();
     if p.len() != 1 {
-        return err(format!("{what} needs sketches with one outline and no holes; cut the hole afterwards"));
+        return err(format!(
+            "{what} needs sketches with one outline and no holes; cut the hole afterwards"
+        ));
     }
     Ok(p.remove(0))
 }
@@ -148,7 +179,11 @@ fn dot(a: Vec3, b: Vec3) -> f64 {
     a.x * b.x + a.y * b.y + a.z * b.z
 }
 fn cross(a: Vec3, b: Vec3) -> Vec3 {
-    Vec3::new(a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x)
+    Vec3::new(
+        a.y * b.z - a.z * b.y,
+        a.z * b.x - a.x * b.z,
+        a.x * b.y - a.y * b.x,
+    )
 }
 fn size(a: Vec3) -> f64 {
     dot(a, a).sqrt()
@@ -159,12 +194,21 @@ fn unit(a: Vec3) -> Vec3 {
 
 /// Carry a sketch along a smooth curve through the points.
 fn sweep(s: &Sketch, path: &[Vec3]) -> Res<Solid> {
-    let path: Vec<Vec3> = path.iter().enumerate().filter(|(i, p)| *i == 0 || size(**p - path[i - 1]) > 1e-6).map(|(_, p)| *p).collect();
+    let path: Vec<Vec3> = path
+        .iter()
+        .enumerate()
+        .filter(|(i, p)| *i == 0 || size(**p - path[i - 1]) > 1e-6)
+        .map(|(_, p)| *p)
+        .collect();
     if path.len() < 2 {
         return err("sweep() needs a path of at least two different points");
     }
     let shape = s.0.to_polygons();
-    let reach = shape.iter().flatten().map(|p| p.x.hypot(p.y)).fold(0.0, f64::max);
+    let reach = shape
+        .iter()
+        .flatten()
+        .map(|p| p.x.hypot(p.y))
+        .fold(0.0, f64::max);
     // Catmull-Rom through the points, straight when there are only two.
     let mut line = vec![path[0]];
     for i in 0..path.len() - 1 {
@@ -176,12 +220,19 @@ fn sweep(s: &Sketch, path: &[Vec3]) -> Res<Solid> {
             let t = f64::from(k) / f64::from(steps);
             let (t2, t3) = (t * t, t * t * t);
             line.push(
-                a * (-0.5 * t3 + t2 - 0.5 * t) + b * (1.5 * t3 - 2.5 * t2 + 1.0) + c * (-1.5 * t3 + 2.0 * t2 + 0.5 * t) + d * (0.5 * t3 - 0.5 * t2),
+                a * (-0.5 * t3 + t2 - 0.5 * t)
+                    + b * (1.5 * t3 - 2.5 * t2 + 1.0)
+                    + c * (-1.5 * t3 + 2.0 * t2 + 0.5 * t)
+                    + d * (0.5 * t3 - 0.5 * t2),
             );
         }
     }
     let along = |i: usize| unit(line[(i + 1).min(line.len() - 1)] - line[i.saturating_sub(1)]);
-    let mut up = if along(0).z.abs() > 0.99 { Vec3::new(0.0, 1.0, 0.0) } else { Vec3::new(0.0, 0.0, 1.0) };
+    let mut up = if along(0).z.abs() > 0.99 {
+        Vec3::new(0.0, 1.0, 0.0)
+    } else {
+        Vec3::new(0.0, 0.0, 1.0)
+    };
     let mut frames = Vec::new();
     for i in 0..line.len() {
         let t = along(i);
@@ -189,16 +240,26 @@ fn sweep(s: &Sketch, path: &[Vec3]) -> Res<Solid> {
         up = cross(t, right);
         frames.push((line[i], right, up));
         if i > 0 {
-            let (turn, step) = (dot(along(i - 1), t).clamp(-1.0, 1.0).acos(), size(line[i] - line[i - 1]));
+            let (turn, step) = (
+                dot(along(i - 1), t).clamp(-1.0, 1.0).acos(),
+                size(line[i] - line[i - 1]),
+            );
             if turn * reach > step * 1.02 {
-                return err("that path bends too sharply for the size of the sketch: use a smaller sketch or a gentler path");
+                return err(
+                    "that path bends too sharply for the size of the sketch: use a smaller sketch or a gentler path",
+                );
             }
         }
     }
     let mut parts = Vec::new();
     for hole in [false, true] {
         for ring in &shape {
-            let area: f64 = (0..ring.len()).map(|i| ring[i].x * ring[(i + 1) % ring.len()].y - ring[(i + 1) % ring.len()].x * ring[i].y).sum();
+            let area: f64 = (0..ring.len())
+                .map(|i| {
+                    ring[i].x * ring[(i + 1) % ring.len()].y
+                        - ring[(i + 1) % ring.len()].x * ring[i].y
+                })
+                .sum();
             if (area < 0.0) != hole {
                 continue;
             }
@@ -206,7 +267,10 @@ fn sweep(s: &Sketch, path: &[Vec3]) -> Res<Solid> {
             if hole {
                 end.reverse();
             }
-            let rings: Vec<Vec<Vec3>> = frames.iter().map(|(p, r, u)| end.iter().map(|q| *p + *r * q.x + *u * q.y).collect()).collect();
+            let rings: Vec<Vec<Vec3>> = frames
+                .iter()
+                .map(|(p, r, u)| end.iter().map(|q| *p + *r * q.x + *u * q.y).collect())
+                .collect();
             parts.push((hole, skin(&rings, &end)?));
         }
     }
@@ -261,7 +325,8 @@ fn loft(list: Vec<(f64, Sketch)>) -> Res<Solid> {
         // Keep sharp corners sharp: the nearest sample moves onto each.
         for i in 1..walk.len() - 1 {
             let (a, b, c) = (walk[i - 1], walk[i], walk[i + 1]);
-            let turn = ((b.x - a.x) * (c.y - b.y) - (b.y - a.y) * (c.x - b.x)).atan2((b.x - a.x) * (c.x - b.x) + (b.y - a.y) * (c.y - b.y));
+            let turn = ((b.x - a.x) * (c.y - b.y) - (b.y - a.y) * (c.x - b.x))
+                .atan2((b.x - a.x) * (c.x - b.x) + (b.y - a.y) * (c.y - b.y));
             if turn.abs() > 0.3 {
                 ring[(at[i] / all * N as f64).round() as usize % N] = b;
             }
@@ -269,22 +334,39 @@ fn loft(list: Vec<(f64, Sketch)>) -> Res<Solid> {
         rings.push((*z, ring));
     }
     // Both ends are closed with the first outline's order, so each is cut to its own outline.
-    let up: Vec<Vec<Vec3>> = rings.iter().map(|(z, r)| r.iter().map(|p| Vec3::new(p.x, p.y, *z)).collect()).collect();
+    let up: Vec<Vec<Vec3>> = rings
+        .iter()
+        .map(|(z, r)| r.iter().map(|p| Vec3::new(p.x, p.y, *z)).collect())
+        .collect();
     let mut out = Manifold::empty();
     for k in 0..up.len() - 1 {
-        out = out.boolean(&slab(&up[k], &rings[k].1, &up[k + 1], &rings[k + 1].1)?.0, OpType::Add);
+        out = out.boolean(
+            &slab(&up[k], &rings[k].1, &up[k + 1], &rings[k + 1].1)?.0,
+            OpType::Add,
+        );
     }
     solid(out)
 }
 /// One storey of a loft.
 fn slab(low: &[Vec3], a: &[Vec2], high: &[Vec3], b: &[Vec2]) -> Res<Solid> {
-    let (n, mut mesh) = (low.len() as u32, MeshGL { num_prop: 3, ..Default::default() });
-    mesh.vert_properties = low.iter().chain(high).flat_map(|p| [p.x as f32, p.y as f32, p.z as f32]).collect();
+    let (n, mut mesh) = (
+        low.len() as u32,
+        MeshGL {
+            num_prop: 3,
+            ..Default::default()
+        },
+    );
+    mesh.vert_properties = low
+        .iter()
+        .chain(high)
+        .flat_map(|p| [p.x as f32, p.y as f32, p.z as f32])
+        .collect();
     for t in triangulate(&vec![a.to_vec()], -1.0, true) {
         mesh.tri_verts.extend([t.z as u32, t.y as u32, t.x as u32]);
     }
     for t in triangulate(&vec![b.to_vec()], -1.0, true) {
-        mesh.tri_verts.extend([n + t.x as u32, n + t.y as u32, n + t.z as u32]);
+        mesh.tri_verts
+            .extend([n + t.x as u32, n + t.y as u32, n + t.z as u32]);
     }
     for i in 0..n {
         let j = (i + 1) % n;
@@ -296,7 +378,9 @@ fn slab(low: &[Vec3], a: &[Vec2], high: &[Vec3], b: &[Vec2]) -> Res<Solid> {
 /// Hollow a solid out, leaving walls of the given thickness.
 fn shell(s: &Solid, wall: f64) -> Res<Solid> {
     if s.0.num_tri() > 3000 {
-        return err("that solid has too much detail for shell(): hollow it before adding fine features, or cut a smaller copy out");
+        return err(
+            "that solid has too much detail for shell(): hollow it before adding fine features, or cut a smaller copy out",
+        );
     }
     let ball = Manifold::sphere(wall, 12);
     let inside = s.0.minkowski_difference(&ball);
@@ -308,7 +392,11 @@ fn shell(s: &Solid, wall: f64) -> Res<Solid> {
 
 /// NACA 4-digit aerofoil, leading edge at x = 0, chord along +x.
 fn naca(code: &str, chord: f64) -> Res<Sketch> {
-    let d: Vec<f64> = code.chars().filter_map(|c| c.to_digit(10)).map(f64::from).collect();
+    let d: Vec<f64> = code
+        .chars()
+        .filter_map(|c| c.to_digit(10))
+        .map(f64::from)
+        .collect();
     if d.len() != 4 || code.len() != 4 || d[2] + d[3] == 0.0 {
         return err("naca() needs a 4-digit code such as \"2412\"");
     }
@@ -324,14 +412,26 @@ fn naca(code: &str, chord: f64) -> Res<Sketch> {
         let (yc, slope) = if m == 0.0 || p == 0.0 {
             (0.0, 0.0)
         } else if x < p {
-            (m / (p * p) * (2.0 * p * x - x * x), 2.0 * m / (p * p) * (p - x))
+            (
+                m / (p * p) * (2.0 * p * x - x * x),
+                2.0 * m / (p * p) * (p - x),
+            )
         } else {
             let q = (1.0 - p) * (1.0 - p);
-            (m / q * (1.0 - 2.0 * p + 2.0 * p * x - x * x), 2.0 * m / q * (p - x))
+            (
+                m / q * (1.0 - 2.0 * p + 2.0 * p * x - x * x),
+                2.0 * m / q * (p - x),
+            )
         };
         let a = slope.atan();
-        up.push(Vec2::new((x - yt * a.sin()) * chord, (yc + yt * a.cos()) * chord));
-        low.push(Vec2::new((x + yt * a.sin()) * chord, (yc - yt * a.cos()) * chord));
+        up.push(Vec2::new(
+            (x - yt * a.sin()) * chord,
+            (yc + yt * a.cos()) * chord,
+        ));
+        low.push(Vec2::new(
+            (x + yt * a.sin()) * chord,
+            (yc - yt * a.cos()) * chord,
+        ));
     }
     up.reverse();
     up.extend(low.into_iter().skip(1));
@@ -361,8 +461,17 @@ fn gear(module: f64, teeth: i64) -> Res<Sketch> {
             let r = rb.max(rf) + (ra - rb.max(rf)) * k as f64 / 10.0;
             flank.push((r, half(r).max(0.0)));
         }
-        pts.extend(flank.iter().map(|(r, a)| Vec2::new(r * (c - a).cos(), r * (c - a).sin())));
-        pts.extend(flank.iter().rev().map(|(r, a)| Vec2::new(r * (c + a).cos(), r * (c + a).sin())));
+        pts.extend(
+            flank
+                .iter()
+                .map(|(r, a)| Vec2::new(r * (c - a).cos(), r * (c - a).sin())),
+        );
+        pts.extend(
+            flank
+                .iter()
+                .rev()
+                .map(|(r, a)| Vec2::new(r * (c + a).cos(), r * (c + a).sin())),
+        );
     }
     Ok(sketch(CrossSection::from_polygons_fill(vec![pts])))
 }
@@ -396,7 +505,8 @@ fn engine(state: Arc<Mutex<State>>, set: HashMap<String, f64>, cancel: Arc<Atomi
         (cancel.load(Ordering::Relaxed) || start.elapsed() > TIME_LIMIT)
             .then(|| "stopped: the script ran too long or was cancelled".into())
     });
-    e.register_type_with_name::<Solid>("Solid").register_type_with_name::<Sketch>("Sketch");
+    e.register_type_with_name::<Solid>("Solid")
+        .register_type_with_name::<Sketch>("Sketch");
 
     // Parameters, parts and messages.
     let set = Arc::new(set);
@@ -407,7 +517,9 @@ fn engine(state: Arc<Mutex<State>>, set: HashMap<String, f64>, cancel: Arc<Atomi
             move |name: &str, d: Dynamic, lo: Dynamic, hi: Dynamic| -> Res<Dynamic> {
                 let (d, lo, hi) = (num(&d)?, num(&lo)?, num(&hi)?);
                 if lo > hi {
-                    return err(format!("parameter \"{name}\": the minimum is above the maximum"));
+                    return err(format!(
+                        "parameter \"{name}\": the minimum is above the maximum"
+                    ));
                 }
                 let mut v = set.get(name).copied().unwrap_or(d).clamp(lo, hi);
                 if whole {
@@ -415,22 +527,38 @@ fn engine(state: Arc<Mutex<State>>, set: HashMap<String, f64>, cancel: Arc<Atomi
                 }
                 let mut st = st.lock().unwrap();
                 if !st.params.iter().any(|p| p.name == name) {
-                    st.params.push(Param { name: name.into(), value: v, min: lo, max: hi, whole });
+                    st.params.push(Param {
+                        name: name.into(),
+                        value: v,
+                        min: lo,
+                        max: hi,
+                        whole,
+                    });
                 }
-                Ok(if whole { Dynamic::from(v as i64) } else { Dynamic::from(v) })
+                Ok(if whole {
+                    Dynamic::from(v as i64)
+                } else {
+                    Dynamic::from(v)
+                })
             },
         );
     }
     let st = state.clone();
     e.register_fn("part", move |name: &str, s: Solid| {
-        st.lock().unwrap().parts.push((name.into(), DEFAULT_COLOR, s));
+        st.lock()
+            .unwrap()
+            .parts
+            .push((name.into(), DEFAULT_COLOR, s));
     });
     let st = state.clone();
-    e.register_fn("part", move |name: &str, s: Solid, color: &str| -> Res<()> {
-        let c = parse_color(color)?;
-        st.lock().unwrap().parts.push((name.into(), c, s));
-        Ok(())
-    });
+    e.register_fn(
+        "part",
+        move |name: &str, s: Solid, color: &str| -> Res<()> {
+            let c = parse_color(color)?;
+            st.lock().unwrap().parts.push((name.into(), c, s));
+            Ok(())
+        },
+    );
     e.on_print(move |s| {
         let mut st = state.lock().unwrap();
         if st.log.len() < 200 {
@@ -439,35 +567,66 @@ fn engine(state: Arc<Mutex<State>>, set: HashMap<String, f64>, cancel: Arc<Atomi
     });
 
     // Maths in degrees, next to Rhai's own radians.
-    e.register_fn("sind", |a: Dynamic| -> Res<f64> { Ok(num(&a)?.to_radians().sin()) });
-    e.register_fn("cosd", |a: Dynamic| -> Res<f64> { Ok(num(&a)?.to_radians().cos()) });
-    e.register_fn("tand", |a: Dynamic| -> Res<f64> { Ok(num(&a)?.to_radians().tan()) });
+    e.register_fn("sind", |a: Dynamic| -> Res<f64> {
+        Ok(num(&a)?.to_radians().sin())
+    });
+    e.register_fn("cosd", |a: Dynamic| -> Res<f64> {
+        Ok(num(&a)?.to_radians().cos())
+    });
+    e.register_fn("tand", |a: Dynamic| -> Res<f64> {
+        Ok(num(&a)?.to_radians().tan())
+    });
 
     // Solids. Everything sits on z = 0 and is centred in x and y.
     e.register_fn("box", |x: Dynamic, y: Dynamic, z: Dynamic| -> Res<Solid> {
-        solid(boxed(pos(&x, "box width")?, pos(&y, "box depth")?, pos(&z, "box height")?))
+        solid(boxed(
+            pos(&x, "box width")?,
+            pos(&y, "box depth")?,
+            pos(&z, "box height")?,
+        ))
     });
-    e.register_fn("rounded_box", |x: Dynamic, y: Dynamic, z: Dynamic, r: Dynamic| -> Res<Solid> {
-        let s = rounded(pos(&x, "width")?, pos(&y, "depth")?, num(&r)?);
-        extrude(&sketch(s), pos(&z, "height")?, 0.0, 1.0)
-    });
-    e.register_fn("soft_box", |x: Dynamic, y: Dynamic, z: Dynamic, r: Dynamic| -> Res<Solid> {
-        let (x, y, z) = (pos(&x, "width")?, pos(&y, "depth")?, pos(&z, "height")?);
-        let r = pos(&r, "radius")?.min(x.min(y).min(z) / 2.0 - 1e-3);
-        let ball = Manifold::sphere(r, facets(r).min(64));
-        let mut at = Vec::new();
-        for i in 0..8 {
-            let s = |bit: i32, d: f64| if i & bit == 0 { d / 2.0 - r } else { r - d / 2.0 };
-            at.push(ball.translate(Vec3::new(s(1, x), s(2, y), s(4, z) + z / 2.0)));
-        }
-        solid(Manifold::hull_manifolds(&at))
-    });
+    e.register_fn(
+        "rounded_box",
+        |x: Dynamic, y: Dynamic, z: Dynamic, r: Dynamic| -> Res<Solid> {
+            let s = rounded(pos(&x, "width")?, pos(&y, "depth")?, num(&r)?);
+            extrude(&sketch(s), pos(&z, "height")?, 0.0, 1.0)
+        },
+    );
+    e.register_fn(
+        "soft_box",
+        |x: Dynamic, y: Dynamic, z: Dynamic, r: Dynamic| -> Res<Solid> {
+            let (x, y, z) = (pos(&x, "width")?, pos(&y, "depth")?, pos(&z, "height")?);
+            let r = pos(&r, "radius")?.min(x.min(y).min(z) / 2.0 - 1e-3);
+            let ball = Manifold::sphere(r, facets(r).min(64));
+            let mut at = Vec::new();
+            for i in 0..8 {
+                let s = |bit: i32, d: f64| {
+                    if i & bit == 0 {
+                        d / 2.0 - r
+                    } else {
+                        r - d / 2.0
+                    }
+                };
+                at.push(ball.translate(Vec3::new(s(1, x), s(2, y), s(4, z) + z / 2.0)));
+            }
+            solid(Manifold::hull_manifolds(&at))
+        },
+    );
     e.register_fn("cylinder", |r: Dynamic, h: Dynamic| -> Res<Solid> {
         let r = pos(&r, "cylinder radius")?;
-        solid(Manifold::cylinder(pos(&h, "cylinder height")?, r, r, facets(r)))
+        solid(Manifold::cylinder(
+            pos(&h, "cylinder height")?,
+            r,
+            r,
+            facets(r),
+        ))
     });
     e.register_fn("cone", |a: Dynamic, b: Dynamic, h: Dynamic| -> Res<Solid> {
-        let (a, b, h) = (num(&a)?.max(0.0), num(&b)?.max(0.0), pos(&h, "cone height")?);
+        let (a, b, h) = (
+            num(&a)?.max(0.0),
+            num(&b)?.max(0.0),
+            pos(&h, "cone height")?,
+        );
         if a == 0.0 && b == 0.0 {
             return err("a cone needs at least one radius above zero");
         }
@@ -480,7 +639,11 @@ fn engine(state: Arc<Mutex<State>>, set: HashMap<String, f64>, cancel: Arc<Atomi
         solid(Manifold::cylinder(h, a, b, n))
     });
     e.register_fn("tube", |o: Dynamic, i: Dynamic, h: Dynamic| -> Res<Solid> {
-        let (o, i, h) = (pos(&o, "outer radius")?, pos(&i, "inner radius")?, pos(&h, "height")?);
+        let (o, i, h) = (
+            pos(&o, "outer radius")?,
+            pos(&i, "inner radius")?,
+            pos(&h, "height")?,
+        );
         if i >= o {
             return err("a tube's inner radius must be smaller than its outer radius");
         }
@@ -499,15 +662,23 @@ fn engine(state: Arc<Mutex<State>>, set: HashMap<String, f64>, cancel: Arc<Atomi
         let c = CrossSection::circle(small, facets(small)).translate(Vec2::new(big, 0.0));
         solid(Manifold::revolve(&c.to_polygons(), facets(big), 360.0))
     });
-    e.register_fn("screw_thread", |d: Dynamic, pitch: Dynamic, l: Dynamic| -> Res<Solid> {
-        let (d, p, l) = (pos(&d, "diameter")?, pos(&pitch, "pitch")?, pos(&l, "length")?);
-        let depth = 0.6 * p;
-        if depth * 2.0 >= d || l / p > 200.0 {
-            return err("that thread's pitch does not suit its diameter or length");
-        }
-        let c = CrossSection::circle(d / 2.0 - depth / 2.0, 48).translate(Vec2::new(depth / 2.0, 0.0));
-        extrude(&sketch(c), l, 360.0 * l / p, 1.0)
-    });
+    e.register_fn(
+        "screw_thread",
+        |d: Dynamic, pitch: Dynamic, l: Dynamic| -> Res<Solid> {
+            let (d, p, l) = (
+                pos(&d, "diameter")?,
+                pos(&pitch, "pitch")?,
+                pos(&l, "length")?,
+            );
+            let depth = 0.6 * p;
+            if depth * 2.0 >= d || l / p > 200.0 {
+                return err("that thread's pitch does not suit its diameter or length");
+            }
+            let c = CrossSection::circle(d / 2.0 - depth / 2.0, 48)
+                .translate(Vec2::new(depth / 2.0, 0.0));
+            extrude(&sketch(c), l, 360.0 * l / p, 1.0)
+        },
+    );
     e.register_fn(
         "gyroid",
         |x: Dynamic, y: Dynamic, z: Dynamic, cell: Dynamic, wall: Dynamic| -> Res<Solid> {
@@ -531,15 +702,20 @@ fn engine(state: Arc<Mutex<State>>, set: HashMap<String, f64>, cancel: Arc<Atomi
             solid(Manifold::level_set(f, b, edge).boolean(&boxed(x, y, z), OpType::Intersect))
         },
     );
-    e.register_fn("shell", |s: Solid, wall: Dynamic| shell(&s, pos(&wall, "wall")?));
+    e.register_fn("shell", |s: Solid, wall: Dynamic| {
+        shell(&s, pos(&wall, "wall")?)
+    });
     e.register_fn("loft", |sketches: Array, heights: Array| -> Res<Solid> {
         if sketches.len() != heights.len() {
             return err("loft() needs one height for each sketch");
         }
-        let list = sketches.into_iter().zip(&heights).map(|(s, z)| match s.try_cast::<Sketch>() {
-            Some(s) => Ok((num(z)?, s)),
-            None => err("loft() takes a list of sketches and a list of heights"),
-        });
+        let list = sketches
+            .into_iter()
+            .zip(&heights)
+            .map(|(s, z)| match s.try_cast::<Sketch>() {
+                Some(s) => Ok((num(z)?, s)),
+                None => err("loft() takes a list of sketches and a list of heights"),
+            });
         loft(list.collect::<Res<_>>()?)
     });
     e.register_fn("sweep", |s: Sketch, path: Array| -> Res<Solid> {
@@ -549,7 +725,9 @@ fn engine(state: Arc<Mutex<State>>, set: HashMap<String, f64>, cancel: Arc<Atomi
         });
         sweep(&s, &path.collect::<Res<Vec<_>>>()?)
     });
-    e.register_fn("hull", |l: Array| -> Res<Solid> { solid(Manifold::hull_manifolds(&solids(l)?)) });
+    e.register_fn("hull", |l: Array| -> Res<Solid> {
+        solid(Manifold::hull_manifolds(&solids(l)?))
+    });
     e.register_fn("union", |l: Array| -> Res<Solid> {
         solid(Manifold::batch_boolean(&solids(l)?, OpType::Add))
     });
@@ -564,22 +742,41 @@ fn engine(state: Arc<Mutex<State>>, set: HashMap<String, f64>, cancel: Arc<Atomi
             e.register_fn(n, move |a: Solid, b: Solid| solid(a.0.boolean(&b.0, op)));
         }
     }
-    e.register_fn("move", |s: Solid, x: Dynamic, y: Dynamic, z: Dynamic| -> Res<Solid> {
-        solid(s.0.translate(Vec3::new(num(&x)?, num(&y)?, num(&z)?)))
-    });
-    e.register_fn("rotate", |s: Solid, x: Dynamic, y: Dynamic, z: Dynamic| -> Res<Solid> {
-        solid(s.0.rotate(num(&x)?, num(&y)?, num(&z)?))
-    });
+    e.register_fn(
+        "move",
+        |s: Solid, x: Dynamic, y: Dynamic, z: Dynamic| -> Res<Solid> {
+            solid(s.0.translate(Vec3::new(num(&x)?, num(&y)?, num(&z)?)))
+        },
+    );
+    e.register_fn(
+        "rotate",
+        |s: Solid, x: Dynamic, y: Dynamic, z: Dynamic| -> Res<Solid> {
+            solid(s.0.rotate(num(&x)?, num(&y)?, num(&z)?))
+        },
+    );
     e.register_fn("scale", |s: Solid, k: Dynamic| -> Res<Solid> {
         let k = pos(&k, "scale")?;
         solid(s.0.scale(Vec3::new(k, k, k)))
     });
-    e.register_fn("scale", |s: Solid, x: Dynamic, y: Dynamic, z: Dynamic| -> Res<Solid> {
-        solid(s.0.scale(Vec3::new(pos(&x, "scale")?, pos(&y, "scale")?, pos(&z, "scale")?)))
+    e.register_fn(
+        "scale",
+        |s: Solid, x: Dynamic, y: Dynamic, z: Dynamic| -> Res<Solid> {
+            solid(s.0.scale(Vec3::new(
+                pos(&x, "scale")?,
+                pos(&y, "scale")?,
+                pos(&z, "scale")?,
+            )))
+        },
+    );
+    e.register_fn("mirror_x", |s: Solid| {
+        solid(s.0.mirror(Vec3::new(1.0, 0.0, 0.0)))
     });
-    e.register_fn("mirror_x", |s: Solid| solid(s.0.mirror(Vec3::new(1.0, 0.0, 0.0))));
-    e.register_fn("mirror_y", |s: Solid| solid(s.0.mirror(Vec3::new(0.0, 1.0, 0.0))));
-    e.register_fn("mirror_z", |s: Solid| solid(s.0.mirror(Vec3::new(0.0, 0.0, 1.0))));
+    e.register_fn("mirror_y", |s: Solid| {
+        solid(s.0.mirror(Vec3::new(0.0, 1.0, 0.0)))
+    });
+    e.register_fn("mirror_z", |s: Solid| {
+        solid(s.0.mirror(Vec3::new(0.0, 0.0, 1.0)))
+    });
     e.register_fn("on_bed", |s: Solid| {
         let b = s.0.bounding_box();
         solid(s.0.translate(Vec3::new(
@@ -608,14 +805,18 @@ fn engine(state: Arc<Mutex<State>>, set: HashMap<String, f64>, cancel: Arc<Atomi
         if !(1..=2000).contains(&n) {
             return err("around() takes 1 to 2000 copies");
         }
-        let all: Vec<_> =
-            (0..n).map(|i| s.0.rotate(0.0, 0.0, 360.0 * i as f64 / n as f64)).collect();
+        let all: Vec<_> = (0..n)
+            .map(|i| s.0.rotate(0.0, 0.0, 360.0 * i as f64 / n as f64))
+            .collect();
         solid(Manifold::batch_boolean(&all, OpType::Add))
     });
-    for (k, (size, lo, hi)) in
-        [("width", "min_x", "max_x"), ("depth", "min_y", "max_y"), ("height", "min_z", "max_z")]
-            .into_iter()
-            .enumerate()
+    for (k, (size, lo, hi)) in [
+        ("width", "min_x", "max_x"),
+        ("depth", "min_y", "max_y"),
+        ("height", "min_z", "max_z"),
+    ]
+    .into_iter()
+    .enumerate()
     {
         let ends = move |s: &Solid| {
             let b = s.0.bounding_box();
@@ -636,9 +837,16 @@ fn engine(state: Arc<Mutex<State>>, set: HashMap<String, f64>, cancel: Arc<Atomi
         let v = Vec2::new(pos(&w, "width")?, pos(&h, "height")?);
         Ok(sketch(CrossSection::square_vec2(v, true)))
     });
-    e.register_fn("rounded_rect", |w: Dynamic, h: Dynamic, r: Dynamic| -> Res<Sketch> {
-        Ok(sketch(rounded(pos(&w, "width")?, pos(&h, "height")?, num(&r)?)))
-    });
+    e.register_fn(
+        "rounded_rect",
+        |w: Dynamic, h: Dynamic, r: Dynamic| -> Res<Sketch> {
+            Ok(sketch(rounded(
+                pos(&w, "width")?,
+                pos(&h, "height")?,
+                num(&r)?,
+            )))
+        },
+    );
     e.register_fn("polygon", |pts: Array| -> Res<Sketch> {
         let mut out = Vec::new();
         for p in pts {
@@ -661,8 +869,12 @@ fn engine(state: Arc<Mutex<State>>, set: HashMap<String, f64>, cancel: Arc<Atomi
         }
         Ok(sketch(CrossSection::from_polygons_fill(vec![out])))
     });
-    e.register_fn("naca", |code: &str, c: Dynamic| naca(code, pos(&c, "chord")?));
-    e.register_fn("gear", |m: Dynamic, teeth: i64| gear(pos(&m, "gear module")?, teeth));
+    e.register_fn("naca", |code: &str, c: Dynamic| {
+        naca(code, pos(&c, "chord")?)
+    });
+    e.register_fn("gear", |m: Dynamic, teeth: i64| {
+        gear(pos(&m, "gear module")?, teeth)
+    });
     e.register_fn("+", |a: Sketch, b: Sketch| sketch(a.0.union(&b.0)));
     e.register_fn("-", |a: Sketch, b: Sketch| sketch(a.0.difference(&b.0)));
     e.register_fn("&", |a: Sketch, b: Sketch| sketch(a.0.intersection(&b.0)));
@@ -680,12 +892,24 @@ fn engine(state: Arc<Mutex<State>>, set: HashMap<String, f64>, cancel: Arc<Atomi
         let o = |c: &CrossSection, d| c.offset_with_params(d, 1, 2.0, 64);
         Ok(sketch(o(&o(&o(&s.0, -r), 2.0 * r), -r)))
     });
-    e.register_fn("extrude", |s: Sketch, h: Dynamic| extrude(&s, pos(&h, "extrude height")?, 0.0, 1.0));
-    e.register_fn("extrude", |s: Sketch, h: Dynamic, twist: Dynamic, top: Dynamic| {
-        extrude(&s, pos(&h, "extrude height")?, num(&twist)?, num(&top)?.max(0.0))
+    e.register_fn("extrude", |s: Sketch, h: Dynamic| {
+        extrude(&s, pos(&h, "extrude height")?, 0.0, 1.0)
     });
+    e.register_fn(
+        "extrude",
+        |s: Sketch, h: Dynamic, twist: Dynamic, top: Dynamic| {
+            extrude(
+                &s,
+                pos(&h, "extrude height")?,
+                num(&twist)?,
+                num(&top)?.max(0.0),
+            )
+        },
+    );
     e.register_fn("revolve", |s: Sketch| spin(&s, 360.0));
-    e.register_fn("revolve", |s: Sketch, a: Dynamic| spin(&s, num(&a)?.clamp(1.0, 360.0)));
+    e.register_fn("revolve", |s: Sketch, a: Dynamic| {
+        spin(&s, num(&a)?.clamp(1.0, 360.0))
+    });
     e
 }
 
@@ -698,7 +922,11 @@ fn spin(s: &Sketch, angle: f64) -> Res<Solid> {
 }
 
 /// Run a script and build its model. `set` overrides parameter values.
-pub fn build(src: &str, set: &HashMap<String, f64>, cancel: Arc<AtomicBool>) -> Result<Model, String> {
+pub fn build(
+    src: &str,
+    set: &HashMap<String, f64>,
+    cancel: Arc<AtomicBool>,
+) -> Result<Model, String> {
     let state = Arc::new(Mutex::new(State::default()));
     let e = engine(state.clone(), set.clone(), cancel);
     let mut scope = Scope::new();
@@ -707,16 +935,29 @@ pub fn build(src: &str, set: &HashMap<String, f64>, cancel: Arc<AtomicBool>) -> 
     let last = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         e.eval_with_scope::<Dynamic>(&mut scope, src)
     }))
-    .map_err(|_| "the geometry kernel failed on this shape; try slightly different sizes".to_string())?
+    .map_err(|_| {
+        "the geometry kernel failed on this shape; try slightly different sizes".to_string()
+    })?
     .map_err(|e| e.to_string())?;
     drop(e);
     let mut st = std::mem::take(&mut *state.lock().unwrap());
     if let Some(s) = last.try_cast::<Solid>() {
-        st.parts.push((if st.parts.is_empty() { "Model" } else { "Result" }.into(), DEFAULT_COLOR, s));
+        st.parts.push((
+            if st.parts.is_empty() {
+                "Model"
+            } else {
+                "Result"
+            }
+            .into(),
+            DEFAULT_COLOR,
+            s,
+        ));
     }
     st.parts.retain(|p| !p.2.0.is_empty());
     if st.parts.is_empty() {
-        return Err("The script made no solid. End it with a shape, or call part(\"name\", shape).".into());
+        return Err(
+            "The script made no solid. End it with a shape, or call part(\"name\", shape).".into(),
+        );
     }
     let whole = if st.parts.len() == 1 {
         st.parts[0].2.0.clone()
@@ -727,9 +968,19 @@ pub fn build(src: &str, set: &HashMap<String, f64>, cancel: Arc<AtomicBool>) -> 
     let parts = st
         .parts
         .into_iter()
-        .map(|(name, color, s)| Part { name, color, mesh: Mesh::from_solid(&s.0) })
+        .map(|(name, color, s)| Part {
+            name,
+            color,
+            mesh: Mesh::from_solid(&s.0),
+        })
         .collect();
-    Ok(Model { parts, mesh: Mesh::from_solid(&whole), solid: whole, params: st.params, log: st.log })
+    Ok(Model {
+        parts,
+        mesh: Mesh::from_solid(&whole),
+        solid: whole,
+        params: st.params,
+        log: st.log,
+    })
 }
 
 pub fn build_simple(src: &str) -> Result<Model, String> {
@@ -746,7 +997,10 @@ pub fn bake_param(src: &str, p: &Param) -> Option<String> {
         let at = from + i;
         from = at + quoted.len();
         let line = &src[src[..at].rfind('\n').map_or(0, |n| n + 1)..at];
-        let called = src[..at].trim_end().strip_suffix('(').is_some_and(|s| s.trim_end().ends_with(func));
+        let called = src[..at]
+            .trim_end()
+            .strip_suffix('(')
+            .is_some_and(|s| s.trim_end().ends_with(func));
         if line.contains("//") || !called {
             continue;
         }
@@ -759,7 +1013,11 @@ pub fn bake_param(src: &str, p: &Param) -> Option<String> {
         } else {
             let s = format!("{:.3}", p.value);
             let s = s.trim_end_matches('0');
-            if s.ends_with('.') { format!("{s}0") } else { s.to_string() }
+            if s.ends_with('.') {
+                format!("{s}0")
+            } else {
+                s.to_string()
+            }
         };
         return Some(format!("{} {}{}", &src[..comma + 1], new, &src[end..]));
     }

@@ -12,8 +12,12 @@ use tessel::api::{App, Secrets};
 type Core<'a> = State<'a, Arc<App>>;
 
 /// Off the window's thread, so the interface never freezes.
-async fn away<T: Send + 'static>(f: impl FnOnce() -> Result<T, String> + Send + 'static) -> Result<T, String> {
-    tauri::async_runtime::spawn_blocking(f).await.map_err(|e| e.to_string())?
+async fn away<T: Send + 'static>(
+    f: impl FnOnce() -> Result<T, String> + Send + 'static,
+) -> Result<T, String> {
+    tauri::async_runtime::spawn_blocking(f)
+        .await
+        .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
@@ -32,7 +36,12 @@ async fn bin(core: Core<'_>, name: String) -> Result<Response, String> {
 async fn pick_save(app: AppHandle, name: String) -> Result<Option<PathBuf>, String> {
     away(move || {
         let ext = name.rsplit('.').next().unwrap_or("").to_string();
-        let p = app.dialog().file().set_file_name(&name).add_filter(ext.to_uppercase(), &[&ext]).blocking_save_file();
+        let p = app
+            .dialog()
+            .file()
+            .set_file_name(&name)
+            .add_filter(ext.to_uppercase(), &[&ext])
+            .blocking_save_file();
         Ok(p.and_then(|p| p.into_path().ok()))
     })
     .await
@@ -41,7 +50,18 @@ async fn pick_save(app: AppHandle, name: String) -> Result<Option<PathBuf>, Stri
 #[tauri::command]
 async fn pick_open(app: AppHandle, kind: String) -> Result<Option<PathBuf>, String> {
     away(move || {
-        let p = app.dialog().file().add_filter(if kind == "dxf" { "Drawing" } else { "Tessel model" }, &[&kind]).blocking_pick_file();
+        let p = app
+            .dialog()
+            .file()
+            .add_filter(
+                if kind == "dxf" {
+                    "Drawing"
+                } else {
+                    "Tessel model"
+                },
+                &[&kind],
+            )
+            .blocking_pick_file();
         Ok(p.and_then(|p| p.into_path().ok()))
     })
     .await
@@ -87,15 +107,28 @@ fn main() {
         .plugin(tauri_plugin_dialog::init())
         .setup(|app| {
             let dir = app.path().app_data_dir()?;
-            app.manage(App::new(dir, Secrets {
-                get: Box::new(|k| keyring::Entry::new(KEYCHAIN, k).and_then(|e| e.get_password()).ok()),
-                set: Box::new(|k, v| {
-                    keyring::Entry::new(KEYCHAIN, k).and_then(|e| e.set_password(v)).map_err(|e| format!("Could not keep the access code in the keychain: {e}"))
-                }),
-            }));
+            app.manage(App::new(
+                dir,
+                Secrets {
+                    get: Box::new(|k| {
+                        keyring::Entry::new(KEYCHAIN, k)
+                            .and_then(|e| e.get_password())
+                            .ok()
+                    }),
+                    set: Box::new(|k, v| {
+                        keyring::Entry::new(KEYCHAIN, k)
+                            .and_then(|e| e.set_password(v))
+                            .map_err(|e| {
+                                format!("Could not keep the access code in the keychain: {e}")
+                            })
+                    }),
+                },
+            ));
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![call, bin, pick_save, pick_open, open_url, reveal])
+        .invoke_handler(tauri::generate_handler![
+            call, bin, pick_save, pick_open, open_url, reveal
+        ])
         .on_window_event(|w, e| {
             if let tauri::WindowEvent::Destroyed = e {
                 w.state::<Arc<App>>().stop_all();

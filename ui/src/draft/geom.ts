@@ -577,7 +577,7 @@ export function draw(e: Ent, blocks: Blocks, tol?: number): (Drawn & { ent: Ent 
   }
 }
 /** Centred for dimensions, from the left for plain text; width is an estimate. */
-export const textWidth = (s: string, h: number) => Math.max(...s.split("\n").map((l) => l.length)) * h * 0.62;
+export const textWidth = (s: string, h: number) => Math.max(...s.split("\n").map((l) => l.length)) * h * 0.78;
 export function bounds(e: Ent, blocks: Blocks): Box {
   if (e.t === "xline") return boxOf([e.a, e.b]);
   const p = draw(e, blocks, 0.5).flatMap((d) => [...d.lines.flat(), ...d.fills.flat(), ...(d.text ? [d.text.at, add(d.text.at, go(spin([0, 0], d.text.rot), [d.ent.t === "dim" ? 0 : textWidth(d.text.text, d.text.h), d.text.h]))] : [])]);
