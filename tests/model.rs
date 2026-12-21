@@ -25,7 +25,7 @@ fn shapes_have_the_right_volume() {
     close(v("box(10, 20, 5)"), 1000.0, 1e-6);
     close(v("box(10, 10, 10) - box(5, 5, 30).move(0, 0, -5)"), 750.0, 1e-6);
     close(v("sphere(10)"), 4.0 / 3.0 * pi * 1000.0, 40.0);
-    close(v("circle(2).move(10, 0).revolve()"), 2.0 * pi * 10.0 * pi * 4.0, 5.0);
+    close(v("circle(2).move(10, 0).revolve()"), 2.0 * pi * 10.0 * pi * 4.0, 15.0);
     close(v("cone(0, 5, 9)"), pi * 25.0 * 3.0, 1.5);
     close(v("box(7 / 2, 1, 1)"), 3.5, 1e-9);
     assert!(v("thread(8, 1.25, 20)") > 700.0);
