@@ -61,7 +61,7 @@ export function DraftView({ engine, dark, inset, onSave, onOpen, onNew, onPdf, o
   const look = (v: View) => { c.view = { ...v, k: Math.min(5e4, Math.max(1e-4, v.k)) }; paint(); };
   const fit = (box?: G.Box) => {
     const l = engine.shown.filter((e) => e.t !== "xline"), b = box ?? (l.length ? G.boxOf(l.flatMap((e) => { const x = engine.box(e); return [[x[0], x[1]], [x[2], x[3]]] as P[]; })) : [-60, -40, 60, 40]);
-    const top = 150, bottom = 150, w = Math.max(100, c.W - c.inset.left - c.inset.right - 60), h = Math.max(100, c.H - top - bottom), k = Math.min(w / Math.max(1e-3, b[2] - b[0]), h / Math.max(1e-3, b[3] - b[1])) * 0.94;
+    const top = 164, bottom = 150, w = Math.max(100, c.W - c.inset.left - c.inset.right - 60), h = Math.max(100, c.H - top - bottom), k = Math.min(w / Math.max(1e-3, b[2] - b[0]), h / Math.max(1e-3, b[3] - b[1])) * 0.94;
     c.back = [...c.back.slice(-20), c.view];
     look({ k, x: (b[0] + b[2]) / 2 - (c.inset.left - c.inset.right) / 2 / k, y: (b[1] + b[3]) / 2 + (top - bottom) / 2 / k });
   };

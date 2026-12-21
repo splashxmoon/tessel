@@ -350,7 +350,7 @@ export function App() {
           })} />
       )}
       <div className="drag" data-tauri-drag-region />
-      <nav className="top">
+      <nav className="top" data-tauri-drag-region="deep">
         <DropdownMenu aria-label="File" width={230}
           trigger={({ toggle, triggerProps }) => <Button variant="secondary" size="sm" icon={Icons.file} {...triggerProps} onClick={toggle}>{(flat ? plan : path)?.split("/").pop()?.replace(/\.(rhai|dxf)$/, "") ?? "Untitled"}</Button>}
           items={flat ? [

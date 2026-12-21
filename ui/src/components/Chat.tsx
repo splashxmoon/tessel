@@ -66,7 +66,7 @@ export function Chat({ items, chat, accounts, prefs, setPrefs, flat, draft, setD
   const claude = account?.tool !== "codex";
   return (
     <section className="panel chat" aria-label="Design with an agent">
-      <header className="panel-head">
+      <header className="panel-head" data-tauri-drag-region="deep">
         <DropdownMenu
           aria-label="Agent account"
           title="Work with"

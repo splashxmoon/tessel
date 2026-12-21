@@ -21,7 +21,7 @@ export function DesignPanel({ model, script, error, locked, language, onScript, 
   const size = model && model.max.map((v, i) => v - model.min[i]);
   return (
     <section className="panel side" data-wide={tab !== "sizes" || undefined} aria-label="Design">
-      <header className="panel-head">
+      <header className="panel-head" data-tauri-drag-region="deep">
         <SegmentedControl aria-label="Design view" size="sm" fullWidth value={tab} onChange={setTab}
           options={[{ value: "sizes", label: "Sizes" }, { value: "script", label: "Script" }, { value: "help", label: "Reference" }]} />
       </header>
