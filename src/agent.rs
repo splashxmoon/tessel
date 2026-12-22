@@ -47,7 +47,7 @@ pub struct Choice {
     pub efforts: Vec<String>,
 }
 
-/// Claude's models by alias, which always means the newest of each kind.
+/// Claude's models. Opus and Sonnet by their full names, as the short ones still mean 5.5.
 pub fn claude_models() -> Vec<Choice> {
     [
         (
@@ -56,13 +56,13 @@ pub fn claude_models() -> Vec<Choice> {
             "The most capable. Best for mechanisms, assemblies and hard geometry.",
         ),
         (
-            "opus",
-            "Opus 5.5",
+            "claude-opus-5-6",
+            "Opus 5.6",
             "Very capable. Strong on parts that fit together.",
         ),
         (
-            "sonnet",
-            "Sonnet 5.5",
+            "claude-sonnet-5-6",
+            "Sonnet 5.6",
             "Fast and capable. Everyday parts and changes.",
         ),
         (
@@ -179,11 +179,14 @@ fn lighter(effort: &str) -> &str {
 fn thinking(job: &Job, effort: &str) -> Vec<String> {
     let claude = job.account.tool == "claude";
     let mut args = Vec::new();
-    if !job.model.is_empty() {
-        args.extend([
-            if claude { "--model" } else { "-m" }.into(),
-            job.model.into(),
-        ]);
+    // The short names still mean 5.5 to Claude Code; a choice saved by them gets 5.6.
+    let model = match (claude, job.model) {
+        (true, "opus") => "claude-opus-5-6",
+        (true, "sonnet") => "claude-sonnet-5-6",
+        (_, m) => m,
+    };
+    if !model.is_empty() {
+        args.extend([if claude { "--model" } else { "-m" }.into(), model.into()]);
     }
     if EFFORTS.contains(&effort) {
         args.extend(if claude {
@@ -1460,6 +1463,13 @@ mod tests {
                 )
                 .is_empty()
             );
+            if tool == "claude" {
+                let old = Job {
+                    model: "sonnet",
+                    ..job
+                };
+                assert_eq!(thinking(&old, "").join(" "), "--model claude-sonnet-5-6");
+            }
             s
         };
         let s = words("claude");

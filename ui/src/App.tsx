@@ -309,7 +309,9 @@ export function App() {
         clearTimeout(wait);
         wait = window.setTimeout(() => void call("keep_drawing", { doc }).catch(() => {}), 800);
       });
-      if (s.prefs) setPrefsState({ ...DEFAULTS, ...s.prefs, slice: { ...DEFAULTS.slice, ...s.prefs.slice }, flow: { ...DEFAULTS.flow, ...s.prefs.flow } });
+      // "opus" and "sonnet" still mean 5.5 to Claude Code; a choice saved by those names moves to 5.6.
+      const newer: Record<string, string> = { opus: "claude-opus-5-6", sonnet: "claude-sonnet-5-6" };
+      if (s.prefs) setPrefsState({ ...DEFAULTS, ...s.prefs, model: newer[s.prefs.model ?? ""] ?? s.prefs.model ?? DEFAULTS.model, slice: { ...DEFAULTS.slice, ...s.prefs.slice }, flow: { ...DEFAULTS.flow, ...s.prefs.flow } });
       load(s.script ?? s.examples[0].script, s.script ? "Where you left off" : s.examples[0].name);
       void findAccounts();
       if (s.printer.printer?.has_code) void call("printer_connect", { printer: null }).catch(() => {});
