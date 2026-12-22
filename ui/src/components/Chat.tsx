@@ -24,7 +24,6 @@ const DRAWINGS = [
   "Draw a floor plan of a 4 by 3 m room with a door and a window",
   "Check this drawing for missing dimensions and add them",
 ];
-const MODELS = [["", "Account default"], ["fable", "Fable"], ["opus", "Opus"], ["sonnet", "Sonnet"], ["haiku", "Haiku"]];
 const EFFORTS = [["", "Model default", "What the model does by itself."], ["low", "Low", "Quick, for small changes."], ["medium", "Medium", "Everyday parts."], ["high", "High", "Parts that fit together."], ["xhigh", "Extra high", "Mechanisms and assemblies."], ["max", "Max", "Slowest, and uses the most."]];
 
 /** Just enough formatting for what agents write. */
@@ -110,6 +109,7 @@ export function Chat({ items, chat, accounts, prefs, setPrefs, flat, draft, setD
   const code = chat?.live?.script ?? chat?.sketching ?? "", tail = busy && chat?.kind ? code.trimEnd().split("\n").slice(-6) : [];
   const last = items.at(-1);
   const claude = account?.tool !== "codex";
+  const models = account?.models ?? [], picked = models.find((m) => m.id === prefs.model);
   return (
     <section className="panel chat" aria-label="Design with an agent">
       <header className="panel-head" data-tauri-drag-region="deep">
@@ -129,9 +129,14 @@ export function Chat({ items, chat, accounts, prefs, setPrefs, flat, draft, setD
               label: a.label, description: a.detail, checked: a.id === prefs.account, type: "radio" as const, disabled: !a.ready,
               onSelect: () => setPrefs({ account: a.id, model: "" }),
             })),
-            ...(claude ? [{ label: "Model", divider: true, submenu: MODELS.map(([v, l]) => ({ label: l, type: "radio" as const, checked: prefs.model === v, onSelect: () => setPrefs({ model: v }) })) }] : []),
-            { label: "Effort", divider: !claude, submenu: EFFORTS.map(([v, l, description]) => ({ label: l, description, type: "radio" as const, checked: prefs.effort === v, onSelect: () => setPrefs({ effort: v }) })) },
-            { label: "Second agent reviews", description: "Fresh eyes check the design. Uses more of your plan.", type: "checkbox" as const, checked: prefs.review, keepOpen: true, onSelect: () => setPrefs({ review: !prefs.review }) },
+            { label: "Model", description: picked?.label ?? "Account default", divider: true, submenu: [
+              { label: "Account default", description: claude ? "What your plan uses by itself." : "What Codex uses by itself.", type: "radio" as const, checked: !picked, onSelect: () => setPrefs({ model: "" }) },
+              ...models.map((m) => ({ label: m.label, description: m.about, type: "radio" as const, checked: picked?.id === m.id,
+                // A level the new model cannot take goes back to its own.
+                onSelect: () => setPrefs({ model: m.id, ...(prefs.effort && !m.efforts.includes(prefs.effort) ? { effort: "" } : {}) }) })),
+            ] },
+            { label: "Effort", description: EFFORTS.find(([v]) => v === prefs.effort)?.[1], submenu: EFFORTS.filter(([v]) => !v || !picked || picked.efforts.includes(v)).map(([v, l, description]) => ({ label: l, description, type: "radio" as const, checked: prefs.effort === v, onSelect: () => setPrefs({ effort: v }) })) },
+            { label: "Second agent reviews", description: "Fresh eyes check the design. Uses more of your plan.", type: "checkbox" as const, checked: prefs.review, keepOpen: true, divider: true, onSelect: () => setPrefs({ review: !prefs.review }) },
             { label: "Look things up online", description: "Search, read pages and fetch files such as a logo.", type: "checkbox" as const, checked: prefs.web, keepOpen: true, onSelect: () => setPrefs({ web: !prefs.web }) },
             ...(skills.length ? [{
               label: "Skills", icon: Icons.book, submenu: [{
