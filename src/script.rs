@@ -865,14 +865,23 @@ fn engine(state: Arc<Mutex<State>>, set: HashMap<String, f64>, cancel: Arc<Atomi
         move |name: &str, nth: i64| -> Res<()> {
             let mut st = st.lock().unwrap();
             let i = nth_part(&st, name, nth)?;
-            // Left in place but empty, so the others keep their numbers.
-            st.parts[i].2 = Solid(Arc::new(Manifold::empty()), Arc::default());
+            st.parts.remove(i);
             Ok(())
         }
     };
     let gone = drop(&state);
     e.register_fn("drop_part", move |name: &str| gone(name, 1));
     e.register_fn("drop_part", drop(&state));
+    let st = state.clone();
+    e.register_fn(
+        "rename_part",
+        move |name: &str, nth: i64, to: &str| -> Res<()> {
+            let mut st = st.lock().unwrap();
+            let i = nth_part(&st, name, nth)?;
+            st.parts[i].0 = to.into();
+            Ok(())
+        },
+    );
     // A mark the app puts around a piece to find it in the model again.
     e.register_fn("keep__", |id: i64, d: Dynamic| -> Dynamic {
         let Some(s) = d.clone().try_cast::<Solid>() else {
@@ -1252,9 +1261,14 @@ fn engine(state: Arc<Mutex<State>>, set: HashMap<String, f64>, cancel: Arc<Atomi
     e
 }
 
-/// The place of the nth part of that name, counting from 1.
+/// The place of the nth part of that name, counting from 1. An empty part is
+/// no part: it never shows.
 fn nth_part(st: &State, name: &str, nth: i64) -> Res<usize> {
-    let mut all = st.parts.iter().enumerate().filter(|(_, p)| p.0 == name);
+    let mut all = st
+        .parts
+        .iter()
+        .enumerate()
+        .filter(|(_, p)| p.0 == name && !p.2.0.is_empty());
     match usize::try_from(nth - 1).ok().and_then(|n| all.nth(n)) {
         Some((i, _)) => Ok(i),
         None => err(format!("there is no part \"{name}\" number {nth} so far")),

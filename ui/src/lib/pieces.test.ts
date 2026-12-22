@@ -26,6 +26,7 @@ test("every piece is found, in loops, functions, lists and sums", () => {
     ["rounded_box(x, 54, 30, 4).move(0, 0, 3)", "Rounded box", "cut", "term"],
     ["cylinder(4, 20).move(sx * 30, 0, 1)", "Cylinder", "add", "arg"],
     ["cylinder(5, h)", "f", null, "value"],
+    ["f - cylinder(2, h)", "All of it", null, "whole"],
     ["cylinder(2, h)", "Cylinder", "cut", "term"],
     ["shell + union(posts) - union([sphere(3), cone(1, 2, 3).move(1, 2, 3)])", "base", null, "value"],
     ["union(posts)", "Group", "add", "term"],
@@ -34,18 +35,19 @@ test("every piece is found, in loops, functions, lists and sums", () => {
     ["cone(1, 2, 3).move(1, 2, 3)", "Cone", "add", "item"],
     ["box(2, 100, 10)", "Box", "cut", "value"],
     ["foot(3).move(0, 0, -3)", "foot", "add", "value"],
+    ["(base & box(200, 200, 50)).move(1, 0, 0)", "base", null, "whole"],
     ["box(200, 200, 50)", "Box", "keep", "term"],
   ]);
   const m = P.marks(BOX);
-  assert.equal(m[11].top, false);
-  assert.equal(m[12].top, true);
+  assert.equal(m[12].top, false);
+  assert.equal(m[13].top, true);
 });
 
 test("the marks go around the pieces and nothing else changes", () => {
   const out = P.marked(BOX, P.marks(BOX));
   assert.match(out, /let shell = keep__\(1, keep__\(2, rounded_box\(x \+ 2 \* 3, 60, 28, 6\)\) \/\* the outside \*\//);
   assert.match(out, /posts\.push\(keep__\(4, cylinder\(4, 20\)\.move\(sx \* 30, 0, 1\)\)\);/);
-  assert.match(out, /base -= keep__\(12, box\(2, 100, 10\)\);/);
+  assert.match(out, /base -= keep__\(13, box\(2, 100, 10\)\);/);
   assert.equal(out.replace(/keep__\(\d+, /g, "").length, BOX.length + P.marks(BOX).length);
 });
 
@@ -88,4 +90,21 @@ test("the examples can be marked", () => {
     const src = readFileSync(new URL(f, dir), "utf8"), m = P.marks(src);
     if (out) writeFileSync(`${out}/${f}`, P.marked(src, m));
   }
+});
+
+test("the panel tells how a part is made", () => {
+  const m = P.marks(BOX), at = BOX.indexOf("(base &");
+  const tell = (l: P.Row[]) => l.map((r) => (r.kind === "piece" ? `${r.role} ${r.mark.label}` : r.kind === "shape" ? `${r.fn}(${r.args.map((a) => a.text)})` : r.kind === "step" ? `.${r.step.name}` : "code"));
+  assert.deepEqual(tell(P.making(BOX, m, { start: at, end: BOX.indexOf(", \"#7aa2d6") })), ["add base", "keep Box", ".move"]);
+  const base = { start: at + 1, end: at + 5 };
+  assert.deepEqual(tell(P.making(BOX, m, base)), ["add shell", "add Group", "cut Group", "cut Box", "add foot"]);
+  assert.deepEqual(tell(P.making(BOX, m, m[9])), ["add Sphere", "add Cone"]);
+  assert.deepEqual(tell(P.making(BOX, m, m[11])), ["cone(1,2,3)", ".move"]);
+});
+
+test("a number becomes a slider next to the others", () => {
+  const src = `// note\nlet a = param("a", 1.0, 0.0, 2.0);\nlet b = box(20, a, 3);\nb`, c = P.chain(src, src.indexOf("box"), src.indexOf(";\nb"))!;
+  assert.equal(P.slider(src, c.base.args[0], "Width")!.src, `// note\nlet a = param("a", 1.0, 0.0, 2.0);\nlet width = param("width", 20.0, 5.0, 60.0);\nlet b = box(width, a, 3);\nb`);
+  assert.equal(P.slider(src, c.base.args[1], "Depth"), null);
+  assert.match(P.slider(`box(1, 2, 3)`, { start: 4, end: 5 }, "a")!.src, /^let a = param\("a", 1\.0, 0\.25, 3\.0\);\nbox\(a, 2, 3\)$/);
 });

@@ -40,13 +40,6 @@ test("the bare last expression is the model", () => {
   assert.equal(t.expr, "body");
 });
 
-test("a part made in a loop is refused with a reason", () => {
-  const src = `for i in 0..3 { part("leg", box(2, 2, 9).move(i * 5, 0, 0)); }`;
-  const f = E.locate(src, ["leg", "leg", "leg"], 1);
-  assert.equal(f.ok, false);
-  assert.match(f.ok ? "" : f.why, /loop/);
-});
-
 test("a move adds to the last move, and a move back to zero disappears", () => {
   assert.equal(E.moved("wheel(m, 12).move(30, 0, 0)", [5, -2, 0]), "wheel(m, 12).move(35, -2, 0)");
   assert.equal(E.moved("box(1, 1, 1).move(3, 0, 0)", [-3, 0, 0]), "box(1, 1, 1)");
@@ -100,13 +93,28 @@ test("duplicate goes right after, with a fresh name", () => {
   assert.match(b, /part\("model", body\);\npart\("model copy", body\.move\(50, 0, 0\)\);\n$/);
 });
 
-test("a new shape sits in front of the model, and the bare model keeps its name", () => {
-  const r = E.addShape(BARE, ["Model"], "cylinder", [-20, -15, 0], [20, 15, 12]);
+test("a new part goes last, and the bare model keeps its name", () => {
+  const r = E.addPart(BARE, ["Model"], "cylinder", E.placedAt("cylinder(10, 20)", E.beside([-20, -15, 0], [20, 15, 12], 20)));
   assert.equal(r.name, "cylinder");
   assert.match(r.src, /part\("model", body\);\npart\("cylinder", cylinder\(10, 20\)\.move\(0, -33, 0\), "#[0-9a-f]{6}"\);\n$/);
-  const g = E.addShape(GEARS, ["driven", "pinion", "sphere"], "sphere", null, null);
-  assert.equal(g.name, "sphere 2");
-  assert.match(g.src, /sphere\(10\)\.move\(0, 0, 10\)/);
+  assert.equal(E.addPart(GEARS, ["driven", "pinion", "sphere"], "sphere", "sphere(10)").name, "sphere 2");
+});
+
+const LOOP = `for i in 0..3 { part("leg", box(4, 4, 10).move(i * 10, 0, 0)); }\npart("top", box(40, 10, 2));\n`;
+test("a part made in a loop is changed after it, and changed further in the same place", () => {
+  const names = ["leg", "leg", "leg", "top"], t = target(LOOP, names, 1);
+  assert.deepEqual([t.kind, t.expr], ["late", `made("leg", 2)`]);
+  const once = E.rewrite(LOOP, t, { expr: E.moved(t.expr, [0, 5, 0]) });
+  assert.ok(once.endsWith(`redo("leg", 2, made("leg", 2).move(0, 5, 0));\n`), once);
+  const again = target(once, names, 1), twice = E.rewrite(once, again, { expr: E.moved(again.expr, [0, 5, 0]), color: "#112233" });
+  assert.ok(twice.endsWith(`redo("leg", 2, made("leg", 2).move(0, 10, 0), "#112233");\n`), twice);
+  // Once a part has gone, the numbers shift and older changes are left alone.
+  const less = E.remove(twice, target(twice, names, 0));
+  assert.ok(less.endsWith(`drop_part("leg", 1);\n`));
+  assert.equal(target(less, ["leg", "leg", "top"], 0).expr, `made("leg", 1)`);
+  assert.match(E.rewrite(LOOP, t, { name: "back leg" }), /rename_part\("leg", 2, "back leg"\);\n$/);
+  const r = E.combine(LOOP, names, [3, 0, 2], "join");
+  assert.ok("src" in r && r.src.endsWith(`redo("top", 1, made("top", 1) + made("leg", 1) + made("leg", 3));\ndrop_part("leg", 3);\ndrop_part("leg", 1);\n`), JSON.stringify(r));
 });
 
 test("combine puts the result where the last part was made", () => {

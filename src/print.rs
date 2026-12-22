@@ -2,7 +2,7 @@
 use crate::arrange::{self, Body, Placed, Plan, Plate};
 use crate::mesh::{Mesh, V3, add, cross, dot, len, mul, norm, sub};
 use crate::script::Model;
-use crate::slicer::{Settings, grow, open};
+use crate::slicer::{Settings, grow, needs_props, open};
 use manifold_rust::cross_section::CrossSection;
 use rayon::prelude::*;
 use serde::Serialize;
@@ -565,9 +565,20 @@ pub fn check_plate(plate: &Plate, mat: &Material, s: &Settings) -> Check {
         }
         contact += foot;
         overhang += hang;
+        let props = hang >= 250.0 && {
+            let faces: Vec<_> = hanging
+                .iter()
+                .map(|c| {
+                    let high = c.iter().map(|q| q[2]).fold(f32::MIN, f32::max);
+                    let n = cross(sub(c[1], c[0]), sub(c[2], c[0]));
+                    (high as f64, len(n) as f64 / 2.0)
+                })
+                .collect();
+            needs_props(&p.solid(b, scale), &faces, s.layer.clamp(0.08, 0.4))
+        };
         let shaky = foot < 25.0 || tall > 6.0 * foot.sqrt();
         // Only worth looking for a better side when something is wrong.
-        let lay = (hang >= 250.0 || shaky)
+        let lay = (props || shaky)
             .then(|| arrange::best(b, &p.choice.turn))
             .filter(|(_, new, now)| *new < now * 0.7)
             .map(|_| fix("Lay on its best side", "lay", p.body as f64));
@@ -663,7 +674,19 @@ pub fn check_plate(plate: &Plate, mat: &Material, s: &Settings) -> Check {
                 tris: hanging,
             });
             let place = format!(" The largest is {}.", whereabouts(worst.1, p.size));
-            if s.supports {
+            if hang >= 250.0 && !props {
+                say(
+                    "info",
+                    "Leans out, but holds itself up",
+                    is(&format!(
+                        "{:.1} cm² leans out more than 50 degrees, all in stretches too short to need supports.",
+                        hang / 100.0
+                    )),
+                    me,
+                    Some("overhang"),
+                    vec![],
+                );
+            } else if s.supports {
                 say(
                     "info",
                     "Supports hold the overhangs",

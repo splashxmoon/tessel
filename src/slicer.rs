@@ -94,6 +94,41 @@ pub(crate) fn grow(c: &CrossSection, d: f64) -> CrossSection {
 /// before it needs a support: 50 degrees from upright.
 pub(crate) const LEAN: f64 = 1.2;
 
+/// What layer `i` has that nothing holds up.
+fn hanging(layer: &dyn Fn(usize) -> CrossSection, i: usize, h: f64) -> CrossSection {
+    let here = layer(i);
+    let past = |k: usize| here.difference(&grow(&layer(i - k), LEAN * h * k as f64));
+    // One layer finds what hangs in the air; a slope only shows over a few.
+    // What the layers in between hold up drops out further down.
+    let far = ((2.0 / h).round() as usize).clamp(1, i);
+    open(&past(1), 0.6).union(&open(&past(far), 0.3))
+}
+/// Whether a support would go anywhere under a shape standing on zero, given
+/// its overhanging faces as height and area. Lattices lean a lot and still
+/// hold themselves up.
+pub(crate) fn needs_props(solid: &Manifold, faces: &[(f64, f64)], h: f64) -> bool {
+    let layer = |i: usize| solid.slice((i as f64 + 0.5) * h);
+    let mut at = std::collections::BTreeMap::<usize, f64>::new();
+    for (z, area) in faces {
+        *at.entry((z / h - 0.5).ceil().max(2.0) as usize)
+            .or_default() += area;
+    }
+    // Where most of it hangs says enough.
+    let mut at: Vec<_> = at.into_iter().collect();
+    at.sort_by(|a, b| b.1.total_cmp(&a.1));
+    at.truncate(60);
+    let volume: f64 = at
+        .into_par_iter()
+        .map(|(i, _)| {
+            let hang = grow(&hanging(&layer, i, h), 0.8);
+            let free = open(&hang.difference(&grow(&layer(i - 2), 0.6)), 0.5);
+            free.area() * i as f64 * h
+        })
+        .sum();
+    // The first millimetre of a lattice gets a few scraps: not worth asking.
+    volume > 200.0
+}
+
 /// Drop slivers narrower than `w`.
 pub(crate) fn open(c: &CrossSection, w: f64) -> CrossSection {
     grow(&grow(c, -w / 2.0), w / 2.0)
@@ -271,13 +306,7 @@ pub fn slice_placed(
             if stopped() {
                 break;
             }
-            // How far it leans out past the layer `k` further down.
-            let past =
-                |k: usize| outline[i].difference(&grow(&outline[i - k], LEAN * h * k as f64));
-            // One layer finds what hangs in the air; a slope only shows over
-            // a few. What the layers in between hold up drops out below.
-            let far = ((2.0 / h).round() as usize).clamp(1, i);
-            let hang = open(&past(1), 0.6).union(&open(&past(far), 0.3));
+            let hang = hanging(&|k| outline[k].clone(), i, h);
             if let Some(c) = &carry {
                 let free = c.difference(&grow(&outline[i], 0.6));
                 let kept = open(&free, 0.5);

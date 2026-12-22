@@ -244,7 +244,7 @@ function Result({ bed, poll, prefs, setPrefs, bambu }: Props & { bambu: boolean 
 function Next({ bed, poll, printer: st, slicer, layers, done, machine, prefs, locked, fix, say, onSlice, onStop, onExport, onOpenInSlicer }: Props & { machine: Machine; done: boolean; fix: (f: Fix, i: Issue) => void }) {
   const [asking, setAsking] = useState(false);
   const [slot, setSlot] = useState<string | null>(null);
-  const worries = bed.plate?.check.issues.filter((i) => i.level === "warn").length ?? 0;
+  const worries = bed.plate?.check.issues.filter((i) => i.level === "warn" || i.level === "stop").length ?? 0;
   const c = bed.plate?.check, sum = poll?.slice.summary, s = st?.status, own = st?.printer;
   const stop = c?.blocked ? c.issues.find((i) => i.level === "stop") : undefined;
   const live = !!s?.online, printing = ["preparing", "printing", "paused"].includes(s?.state ?? "");

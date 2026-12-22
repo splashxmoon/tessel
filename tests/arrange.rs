@@ -502,3 +502,37 @@ fn a_long_piece_is_offered_the_diagonal() {
     let (_, c) = on("Bambu Lab P1S", &Plan::default());
     assert!(c.issues[0].fixes.iter().all(|f| f.act != "spin"));
 }
+
+#[test]
+fn the_check_asks_for_supports_exactly_when_the_slicer_would_make_them() {
+    let on = Settings {
+        supports: true,
+        ..Default::default()
+    };
+    let mut asked = 0;
+    for f in std::fs::read_dir("examples").unwrap() {
+        let f = f.unwrap().path();
+        let p = plate(
+            &std::fs::read_to_string(&f).unwrap(),
+            &Plan::default(),
+            "Bambu Lab A1",
+        );
+        let asks = check_plate(&p, material("PLA"), &Settings::default())
+            .issues
+            .iter()
+            .any(|i| i.title == "Needs supports");
+        let cut = slice_placed(
+            &p.solid(),
+            &on,
+            &p.machine,
+            material("PLA"),
+            &AtomicBool::new(false),
+        )
+        .unwrap();
+        // A gram or less goes under what the check calls small overhangs.
+        let grams = cut.summary.kinds[tessel::slicer::Kind::Support as usize][1];
+        assert_eq!(asks, grams > 1.0, "{f:?}: {grams} g");
+        asked += u32::from(asks);
+    }
+    assert!(asked >= 2);
+}

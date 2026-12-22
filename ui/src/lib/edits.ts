@@ -10,9 +10,10 @@ export type Stmt = { start: number; end: number; text: string; semi: boolean };
 /** Where a part of the model is made in the script. */
 export type Target =
   | { kind: "part"; stmt: Stmt; name: string; expr: string; color: string | null }
-  | { kind: "final"; stmt: Stmt; expr: string };
+  | { kind: "final"; stmt: Stmt; expr: string }
+  /** Made in a loop or a function: changed after the fact, with `redo(…)` at the end of the script. */
+  | { kind: "late"; stmt: Stmt | null; name: string; nth: number; expr: string; color: string | null };
 export type Found = { ok: true; target: Target } | { ok: false; why: string };
-export type Shape = "box" | "cylinder" | "sphere" | "tube";
 
 const OPS = "+-*/%&|^<>=!?,";
 
@@ -112,7 +113,15 @@ export function partCall(st: Stmt): { name: string | null; expr: string; color: 
   return { name: literal(a[0]), expr: a[1], color: a[2] === undefined ? null : literal(a[2]) };
 }
 
-const KEYWORDS = /^(let|const|fn|if|for|while|loop|do|return|import|export|print|part|switch)\b/;
+/** `redo("name", 2, solid, "#colour")` taken apart. */
+function redoCall(st: Stmt): { name: string | null; nth: number; expr: string; color: string | null } | null {
+  const t = st.text.replace(/;\s*$/, "").trim(), m = t.match(/^redo\s*\(/);
+  if (!m || shut(t, m[0].length - 1) !== t.length - 1) return null;
+  const a = args(t.slice(m[0].length, -1)), n = /^\d+$/.test(a[1] ?? "") ? +a.splice(1, 1)[0] : 1;
+  return a.length < 2 || a.length > 3 ? null : { name: literal(a[0]), nth: n, expr: a[1], color: a[2] === undefined ? null : literal(a[2]) };
+}
+
+const KEYWORDS = /^(let|const|fn|if|for|while|loop|do|return|import|export|print|part|redo|drop_part|rename_part|switch)\b/;
 /** The last statement, when it is the bare expression that makes the model. */
 function finalExpr(list: Stmt[]): Stmt | null {
   const last = list.at(-1);
@@ -132,7 +141,11 @@ export function locate(src: string, names: string[], i: number): Found {
   }
   const fin = finalExpr(list);
   if (!calls.length && fin && i === names.length - 1 && (name === "Model" || name === "Result")) return { ok: true, target: { kind: "final", stmt: fin, expr: fin.text } };
-  return { ok: false, why: `"${name}" is made inside a loop or a function, so change it in the script or ask the agent.` };
+  const nth = k + 1, last = list.findLastIndex((s) => /^(drop_part|rename_part)\b/.test(s.text));
+  // The change already there is changed further, unless the counting shifted since.
+  const old = list.findLastIndex((s, j) => { const a = j > last ? redoCall(s) : null; return a?.name === name && a.nth === nth; });
+  if (old >= 0) { const a = redoCall(list[old])!; return { ok: true, target: { kind: "late", stmt: list[old], name, nth, expr: a.expr, color: a.color } }; }
+  return { ok: true, target: { kind: "late", stmt: null, name, nth, expr: `made(${quote(name)}, ${nth})`, color: null } };
 }
 
 // ---- Numbers and expressions ----
@@ -243,6 +256,15 @@ const splice = (src: string, st: Stmt, text: string) => src.slice(0, st.start) +
 /** The target written back with a new expression, name or colour. */
 export function rewrite(src: string, t: Target, change: { expr?: string; name?: string; color?: string | null }): string {
   const expr = change.expr ?? t.expr;
+  if (t.kind === "late") {
+    const color = change.color !== undefined ? change.color : t.color;
+    let out = src;
+    if (change.expr !== undefined || change.color !== undefined) {
+      const line = `redo(${quote(t.name)}, ${t.nth}, ${expr.trim()}${color ? `, ${quote(color)}` : ""});`;
+      out = t.stmt ? splice(src, t.stmt, line) : append(src, line);
+    }
+    return change.name === undefined ? out : append(out, `rename_part(${quote(t.name)}, ${t.nth}, ${quote(change.name)});`);
+  }
   if (t.kind === "final" && change.name === undefined && change.color === undefined) return splice(src, t.stmt, expr.trim());
   const name = change.name ?? (t.kind === "part" ? t.name : "model");
   const color = change.color !== undefined ? change.color : t.kind === "part" ? t.color : null;
@@ -251,11 +273,18 @@ export function rewrite(src: string, t: Target, change: { expr?: string; name?: 
 
 /** Takes the statement out, with the line it stood on when nothing else is there. */
 export function remove(src: string, t: Target): string {
+  if (t.kind === "late") return append(src, `drop_part(${quote(t.name)}, ${t.nth});`);
   let a = t.stmt.start, b = t.stmt.end;
   const lineStart = src.lastIndexOf("\n", a - 1) + 1, rest = src.indexOf("\n", b);
   const lineEnd = rest < 0 ? src.length : rest;
   if (!src.slice(lineStart, a).trim() && !src.slice(b, lineEnd).trim()) { a = lineStart; b = Math.min(src.length, lineEnd + 1); }
   return src.slice(0, a) + src.slice(b);
+}
+
+/** A new last line, in front of a bare expression that makes the model. */
+export function append(src: string, line: string): string {
+  const fin = finalExpr(statements(src));
+  return insert(src, fin ? fin.start : src.length, line);
 }
 
 /** A name not yet used by any part. */
@@ -290,25 +319,25 @@ function insert(src: string, where: number, line: string): string {
 export function duplicate(src: string, names: string[], i: number, expr: (e: string) => string, name?: string): string | null {
   const f = locate(src, names, i);
   if (!f.ok) return null;
-  const t = f.target, label = name ?? fresh(`${t.kind === "part" ? t.name : "model"} copy`, names);
+  const t = f.target, label = name ?? fresh(`${t.kind === "final" ? "model" : t.name} copy`, names);
   if (t.kind === "final") {
     const r = room(src, names);
     return insert(r.src, r.at, write(label, expr(t.expr), null));
   }
+  if (t.kind === "late") return append(src, write(label, expr(`made(${quote(t.name)}, ${t.nth})`), t.color));
   return insert(src, t.stmt.end, write(label, expr(t.expr), t.color));
 }
 
 const COLORS = ["#7aa2d6", "#e9a15f", "#8fc79a", "#d78fb8", "#d9c46e", "#9a8fe0"];
-/** A simple shape, sitting on the bed in front of what is there, on the side the camera starts from. */
-export function addShape(src: string, names: string[], kind: Shape, lo: V3 | null, hi: V3 | null): { src: string; name: string } {
-  const size = 20, name = fresh(kind, names);
-  const solid = { box: `box(${size}, ${size}, ${size})`, cylinder: `cylinder(${size / 2}, ${size})`, sphere: `sphere(${size / 2})`, tube: `tube(${size / 2}, ${size / 2 - 3}, ${size})` }[kind];
-  const x = hi && lo ? (lo[0] + hi[0]) / 2 : 0, y = hi && lo ? lo[1] - 8 - size / 2 : 0;
-  const z = kind === "sphere" ? size / 2 : 0;
-  const r = room(src, names);
-  const line = write(name, at(solid, [x, y, z]), COLORS[names.length % COLORS.length]);
-  return { src: insert(r.src, r.at, line), name };
+/** A new part at the end of the script. */
+export function addPart(src: string, names: string[], base: string, solid: string): { src: string; name: string } {
+  const name = fresh(base, names), r = room(src, names);
+  return { src: insert(r.src, r.at, write(name, solid, COLORS[names.length % COLORS.length])), name };
 }
+/** Where a new part goes on its own: on the bed in front of what is there, on the side the camera starts from. */
+export const beside = (lo: V3 | null, hi: V3 | null, deep: number): V3 => (lo && hi ? [Math.round((lo[0] + hi[0]) / 2), Math.floor(lo[1] - 8 - deep / 2), 0] : [0, 0, 0]);
+export const placedAt = (solid: string, v: V3) => at(solid, v);
+export { list3, wrap };
 
 export type Combine = "join" | "cut" | "overlap";
 /**
@@ -321,13 +350,23 @@ export function combine(src: string, names: string[], picks: number[], how: Comb
   const bad = found.find((f) => !f.ok);
   if (bad && !bad.ok) return { why: bad.why };
   const ts = found.map((f) => (f as { target: Target }).target);
+  if (ts.some((t) => t.kind === "late")) {
+    // Some are only there once their loop has run, so this happens after it.
+    const sign = { join: " + ", cut: " - ", overlap: " & " }[how];
+    const ref = (t: Target) => { const n = t.kind === "final" ? "" : t.name, same = names.flatMap((x, j) => (x === n ? [j] : [])); return `${quote(n)}, ${same.indexOf(picks[ts.indexOf(t)]) + 1}`; };
+    if (ts.some((t) => t.kind === "final")) return { why: "Give the model a name first (Rename), then combine them." };
+    let out = append(src, `redo(${ref(ts[0])}, ${ts.map((t) => `made(${ref(t)})`).join(sign)});`);
+    // From the last one back, so the numbers of the others still hold.
+    for (const t of ts.slice(1).sort((a, b) => picks[ts.indexOf(b)] - picks[ts.indexOf(a)])) out = append(out, `drop_part(${ref(t)});`);
+    return { src: out };
+  }
   const op = { join: " + ", cut: " - ", overlap: " & " }[how];
   const expr = ts.map((t) => wrap(t.expr)).join(op);
-  const first = ts[0], last = [...ts].sort((a, b) => b.stmt.start - a.stmt.start)[0];
+  const first = ts[0], last = [...ts].sort((a, b) => b.stmt!.start - a.stmt!.start)[0] as Extract<Target, { kind: "part" | "final" }>;
   const name = first.kind === "part" ? first.name : "model", color = first.kind === "part" ? first.color : null;
   // Out from the end, so earlier places stay where they were.
   let out = src;
-  for (const t of [...ts].sort((a, b) => b.stmt.start - a.stmt.start)) {
+  for (const t of [...ts].sort((a, b) => b.stmt!.start - a.stmt!.start) as Extract<Target, { kind: "part" | "final" }>[]) {
     out = t === last ? splice(out, t.stmt, last.kind === "final" && first.kind === "final" ? expr : write(name, expr, color)) : remove(out, t);
   }
   return { src: out };

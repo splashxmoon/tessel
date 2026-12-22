@@ -17,10 +17,14 @@ export type Mark = Span & {
   role: Role | null;
   op: Span | null;
   /** Where it sits: a value, a term of a sum, an item of a list, or an argument. */
-  place: "value" | "term" | "item" | "arg";
+  place: "value" | "term" | "item" | "arg" | "whole";
   /** Its whole statement, when it stands at the top level, not in a loop or a function. */
   stmt: Span;
   top: boolean;
+  /** Inside a function, where outside names mean nothing. */
+  fn: boolean;
+  /** The variable a `+=` or `-=` changes with it. */
+  into: string | null;
 };
 export type Arg = Span & { text: string };
 export type Step = Span & { name: string; args: Arg[] };
@@ -153,10 +157,12 @@ function terms(s: string, a: number, b: number): { span: Span; op: Span | null; 
   return out.every((t) => t.span.end > t.span.start) ? out : null;
 }
 
+/** All of a part, or what a function gives back. */
+const WHOLE = { name: null, role: null, op: null, place: "whole" as const };
 /** Every piece of a script. */
 export function marks(src: string): Mark[] {
   const out: Mark[] = [];
-  type Here = { stmt: Span; top: boolean };
+  type Here = { stmt: Span; top: boolean; fn: boolean; into: string | null };
   const role = (sign: string): Role => (sign === "-" ? "cut" : sign === "&" ? "keep" : "add");
   const called = (s: Span): string => {
     const c = chain(src, s.start, s.end);
@@ -167,7 +173,7 @@ export function marks(src: string): Mark[] {
     const inside = trim(src, c.base.start + 1, c.base.end - 1), first = terms(src, inside.start, inside.end)?.[0]?.span;
     return first ? called(first) : "Shape";
   };
-  const mark = (s: Span, m: Pick<Mark, "name" | "role" | "op" | "place">, h: Here) => { out.push({ id: out.length + 1, ...s, ...m, ...h, label: m.name ? m.name.replace(/_/g, " ") : called(s) }); };
+  const mark = (s: Span, m: Pick<Mark, "name" | "role" | "op" | "place">, h: Here) => { out.push({ id: out.length + 1, ...s, ...m, ...h, label: m.name ? m.name.replace(/_/g, " ") : m.place === "whole" && (terms(src, s.start, s.end)?.length ?? 0) > 1 ? "All of it" : called(s) }); };
 
   const blocks = (a: number, b: number, h: Here) => {
     for (let i = a; i < b; i++) {
@@ -198,22 +204,23 @@ export function marks(src: string): Mark[] {
     if (first === "[") items(base, h);
     for (const x of [...base.args, ...steps.flatMap((p) => p.args)]) {
       if (src[x.start] === "[") items(x, h);
-      else if (/[A-Za-z_(]/.test(src[x.start])) expr(x.start, x.end, base.fn && NOT.has(base.fn) ? null : { name: null, role: steps.some((p) => p.name === "cut" && p.start < x.start && p.end >= x.end) ? "cut" : "add", op: null, place: "arg" }, h);
+      else if (/[A-Za-z_(]/.test(src[x.start])) expr(x.start, x.end, base.fn === "part" ? WHOLE : base.fn && NOT.has(base.fn) ? null : { name: null, role: steps.some((p) => p.name === "cut" && p.start < x.start && p.end >= x.end) ? "cut" : "add", op: null, place: "arg" }, h);
     }
   };
   const items = (s: Span, h: Here) => { for (const x of list(src, s.start + 1, s.end - 1)) if (/[A-Za-z_(]/.test(src[x.start])) expr(x.start, x.end, { name: null, role: "add", op: null, place: "item" }, h); };
   const body = (a: number, b: number, h: Here | null) => {
     for (const st of statements(src.slice(a, b))) {
-      const from = a + st.start, to = a + st.end - (st.semi ? 1 : 0), here: Here = h ?? { stmt: { start: from, end: a + st.end }, top: true };
+      const from = a + st.start, to = a + st.end - (st.semi ? 1 : 0), here: Here = { ...(h ?? { stmt: { start: from, end: a + st.end }, top: true, fn: false }), into: null };
       const t = src.slice(from, to);
-      if (/^(private\s+)?fn\b/.test(t) || /^(for|while|loop|if|switch|do)\b/.test(t)) { blocks(from, to, here); continue; }
+      if (/^(private\s+)?fn\b/.test(t)) { blocks(from, to, { ...here, fn: true }); continue; }
+      if (/^(for|while|loop|if|switch|do)\b/.test(t)) { blocks(from, to, here); continue; }
       const def = t.match(/^(?:let|const)\s+([A-Za-z_]\w*)\s*=(?!=)/), set = def ? null : t.match(/^([A-Za-z_]\w*)\s*([+\-&]?)=(?!=)/), ret = t.match(/^return\b/);
       if (def) expr(from + def[0].length, to, { name: def[1], role: null, op: null, place: "value" }, here);
       else if (set) {
         const sign = set[2], i = from + set[0].length - 2;
-        expr(from + set[0].length, to, sign ? { name: null, role: role(sign), op: { start: i, end: i + 1 }, place: "value" } : { name: set[1], role: null, op: null, place: "value" }, here);
-      } else if (ret) expr(from + 6, to, null, here);
-      else expr(from, to, null, here);
+        expr(from + set[0].length, to, sign ? { name: null, role: role(sign), op: { start: i, end: i + 1 }, place: "value" } : { name: set[1], role: null, op: null, place: "value" }, { ...here, into: sign ? set[1] : null });
+      } else if (ret) expr(from + 6, to, here.fn ? WHOLE : null, here);
+      else expr(from, to, here.fn && !st.semi ? WHOLE : null, here);
     }
   };
   body(0, src.length, null);
@@ -313,4 +320,68 @@ export function without(src: string, m: Mark): string {
 /** The smallest piece whose surface was clicked first, then what it is part of. */
 export function order(hits: number[], all: Placed[]): number[] {
   return [...new Set(hits)].sort((a, b) => all[a].volume - all[b].volume || a - b);
+}
+
+// ---- How something is made, for the panel ----
+
+export type Row =
+  /** Another piece, joined on or cut away. */
+  | { kind: "piece"; mark: Mark; role: Role }
+  /** A shape and its sizes. */
+  | { kind: "shape"; fn: string; label: string; args: Arg[]; span: Span }
+  /** Something done to it afterwards. */
+  | { kind: "step"; step: Step }
+  | { kind: "code"; span: Span };
+
+/** What an expression is made of, in order: its shape or its terms, then its steps. */
+export function making(src: string, all: Mark[], at: Span, seen: string[] = []): Row[] {
+  const s = trim(src, at.start, at.end), text = src.slice(s.start, s.end);
+  const find = (x: Span) => all.find((m) => m.start === x.start && m.end === x.end);
+  if (/^[A-Za-z_]\w*$/.test(text)) {
+    // A name: how it was first made, then everything done to it since.
+    if (seen.includes(text)) return [];
+    const own = all.filter((m) => m.name === text && m.start < at.start), first = own.at(-1);
+    const later = all.filter((m) => m.into === text && (!first || m.start > first.start) && m.start < at.start);
+    return [...(first ? making(src, all, first, [...seen, text]) : []), ...later.map((mark) => ({ kind: "piece" as const, mark, role: mark.role ?? "add" }))];
+  }
+  const parts = terms(src, s.start, s.end);
+  if (parts && parts.length > 1) return parts.flatMap((t): Row[] => {
+    const role = ({ "-": "cut", "&": "keep" } as Record<string, Role>)[t.sign] ?? "add", m = find(t.span), name = src.slice(t.span.start, t.span.end);
+    if (m) return [{ kind: "piece", mark: m, role }];
+    if (/^[A-Za-z_]\w*$/.test(name)) { const v = all.filter((x) => x.name === name && x.start < at.start).at(-1); if (v) return [{ kind: "piece", mark: v, role }]; }
+    return [{ kind: "code", span: t.span }];
+  });
+  const c = chain(src, s.start, s.end);
+  if (!c) return [{ kind: "code", span: s }];
+  const { base, steps } = c, did: Row[] = steps.filter((x) => x.name[0] !== ":" && x.name !== "[]").map((step) => ({ kind: "step", step }));
+  if (src[base.start] === "(") return [...making(src, all, { start: base.start + 1, end: base.end - 1 }, seen), ...did];
+  if (base.fn === "union" || base.fn === "hull") {
+    const l = base.args[0], items = l && src[l.start] === "[" ? all.filter((m) => m.place === "item" && m.start > l.start && m.end < l.end && !all.some((o) => o !== m && o.place === "item" && o.start > l.start && o.end < l.end && o.start <= m.start && o.end >= m.end && o.end - o.start > m.end - m.start)) : [];
+    if (items.length) return [...items.map((mark) => ({ kind: "piece" as const, mark, role: "add" as const })), ...did];
+  }
+  if (base.fn) return [{ kind: "shape", fn: base.fn, label: NAMES[base.fn] ?? base.fn.replace(/_/g, " "), args: base.args, span: base }, ...did];
+  if (/^[A-Za-z_]/.test(base.text)) {
+    const v = all.filter((x) => x.name === base.text && x.start < at.start).at(-1);
+    return [v ? { kind: "piece", mark: v, role: "add" } : { kind: "code", span: base }, ...did];
+  }
+  return [{ kind: "code", span: base }, ...did];
+}
+
+/** Turns a plain number into a slider of its own, declared at the top. */
+export function slider(src: string, arg: Span, label: string): { src: string; name: string } | null {
+  const v = Number(src.slice(arg.start, arg.end));
+  if (!Number.isFinite(v)) return null;
+  const taken = new Set([...src.matchAll(/\b[A-Za-z_]\w*\b/g)].map((m) => m[0])), quoted = new Set([...src.matchAll(/(?:param|count)\(\s*"([^"]*)"/g)].map((m) => m[1]));
+  const base = label.toLowerCase().replace(/[^a-z0-9]+/g, " ").trim() || "size";
+  let name = base;
+  for (let i = 2; quoted.has(name) || taken.has(name.replace(/ /g, "_")); i++) name = `${base} ${i}`;
+  const id = name.replace(/ /g, "_"), f = (x: number) => (Number.isInteger(x) ? `${x}.0` : String(+x.toFixed(3)));
+  const lo = v > 0 ? v / 4 : v < 0 ? v * 2 : -20, hi = v > 0 ? v * 3 : v < 0 ? -v : 20;
+  const line = `let ${id} = param("${name}", ${f(v)}, ${f(+lo.toFixed(2))}, ${f(+hi.toFixed(2))});\n`;
+  // After the notes at the very top, with the other sizes.
+  let to = 0;
+  for (const m of src.matchAll(/^let\s+\w+\s*=\s*(?:param|count)\([^\n]*\n/gm)) if (m.index < arg.start) to = m.index + m[0].length;
+  if (!to) to = src.match(/^(?:[ \t]*\/\/[^\n]*\n|[ \t]*\n)*/)![0].length;
+  if (to > arg.start) return null;
+  return { src: splice(src, arg, id).slice(0, to) + line + splice(src, arg, id).slice(to), name };
 }

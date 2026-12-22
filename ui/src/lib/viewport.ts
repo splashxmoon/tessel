@@ -1,21 +1,31 @@
 import * as THREE from "three";
 import { OrbitControls } from "three/examples/jsm/controls/OrbitControls.js";
 import { TransformControls } from "three/examples/jsm/controls/TransformControls.js";
+import { LineMaterial } from "three/examples/jsm/lines/LineMaterial.js";
+import { LineSegments2 } from "three/examples/jsm/lines/LineSegments2.js";
+import { LineSegmentsGeometry } from "three/examples/jsm/lines/LineSegmentsGeometry.js";
 import type { Vec3 } from "./api";
 import { Overlay } from "./overlay";
-import type { Spot } from "./plate";
+import type { Spot as Laid } from "./plate";
 import { PlateView, type PlateHit } from "./plateview";
+import { catches, type Spot } from "./spots";
 
 /** Draft is flat and draws itself; the 3D view waits behind it. */
+type Hit = { p: THREE.Vector3; i: number; x: number; y: number; t: number; far: number; line?: THREE.LineSegments };
 export type Mode = "draft" | "design" | "print" | "flow";
 export type Look = "edges" | "plain" | "xray" | "wire";
 export type Axis = "x" | "y" | "z";
 /** The handles on a chosen part: move, turn or scale it. */
-export type Handle = "move" | "turn" | "scale";
+export type Handle = "move" | "turn" | "scale" | "pull";
+/** What a click in the view chooses. "place" picks a spot to put something on. */
+export type Aim = "part" | "piece" | "face" | "edge" | "place";
+export type From = "iso" | "front" | "back" | "left" | "right" | "top" | "bottom";
+/** A place on the model or the bed, and the way it looks. */
+export type Place = { p: Vec3; n: Vec3; part: number };
 /** Where the camera stands and what it looks at, to come back to later. */
 export type Camera = { at: Vec3; to: Vec3; flat: boolean };
 export type Unit = "mm" | "in";
-type Piece = { mesh: THREE.Mesh<THREE.BufferGeometry, THREE.MeshStandardMaterial>; line: THREE.LineSegments<THREE.BufferGeometry, THREE.LineBasicMaterial>; name: number; print: string; faces: Uint32Array; chains: Uint32Array; ink: THREE.Color; grow: { from: { value: number }; to: { value: number } } };
+type Piece = { mesh: THREE.Mesh<THREE.BufferGeometry, THREE.MeshStandardMaterial>; line: THREE.LineSegments<THREE.BufferGeometry, THREE.LineBasicMaterial>; name: number; print: string; faces: Uint32Array; chains: Uint32Array; snaps?: ReturnType<typeof catches>; ink: THREE.Color; grow: { from: { value: number }; to: { value: number } } };
 const ACCENT = new THREE.Color("#ff7a50");
 export const PATH_COLORS = ["#ff8a5c", "#ffc48a", "#6d8dff", "#8fd6c4", "#c9b8f5", "#b9bcc4"];
 export const PATH_NAMES = ["Outer wall", "Inner wall", "Solid fill", "Infill", "Support", "Skirt or brim"];
@@ -104,6 +114,22 @@ export class Viewport {
   onMenu: (i: number, x: number, y: number) => void = () => {};
   /** The handles while they are dragged (`done` false) and when they are let go. */
   onHandle: (kind: Handle, v: Vec3, done: boolean) => void = () => {};
+  /** A face or an edge was clicked, or nothing (null). */
+  onSpot: (s: Spot | null, add: boolean) => void = () => {};
+  /** Pieces of the script under a click, the smallest first. */
+  onPiece: (list: number[], part: number) => void = () => {};
+  onPlace: (at: Place) => void = () => {};
+  private aim: Aim = "part";
+  /** The model as it was while a change is only being tried: clicks still land on it. */
+  private under: Piece[] | null = null;
+  /** Lit faces and edges, and the one under the pointer. */
+  private spots = new THREE.Group();
+  private over = new THREE.Group();
+  private overKey = "";
+  /** The script's pieces, never drawn unless chosen. */
+  private bits: { mesh: THREE.Mesh; line: Float32Array; part: number }[] = [];
+  private bit = new THREE.Group();
+  private bitAt = -1;
   private chosen = new Set<number>();
   private hovered = -1;
   private gizmo: TransformControls;
@@ -133,7 +159,7 @@ export class Viewport {
     this.key.shadow.normalBias = 0.4;
     const fill = new THREE.DirectionalLight(0xdfe6ff, 0.7);
     fill.position.set(-1, 0.6, 0.3);
-    this.scene.add(this.hemi, this.key, this.key.target, fill, this.bed, this.model, this.plate.group, this.air);
+    this.scene.add(this.hemi, this.key, this.key.target, fill, this.bed, this.model, this.plate.group, this.air, this.spots, this.over, this.bit);
     this.plane = new THREE.Mesh(
       new THREE.PlaneGeometry(1, 1),
       new THREE.ShaderMaterial({
@@ -151,8 +177,9 @@ export class Viewport {
     );
     this.plane.visible = false;
     this.air.add(this.plane);
-    this.overlay = new Overlay(host, (a) => this.view(a === "x" ? "right" : a === "y" ? "front" : "top"));
+    this.overlay = new Overlay(host, (d) => this.look3(d));
     this.gizmo = new TransformControls(this.camera, r.domElement);
+    this.gizmo.setColors("#d9534a", "#3f9b62", "#3f7fe0", "#ef6a47");
     this.gizmo.setSpace("world");
     this.gizmo.size = 0.85;
     this.gizmo.addEventListener("change", () => (this.dirty = true));
@@ -270,9 +297,11 @@ export class Viewport {
   }
 
   /** `fit` frames the model again, for a new model rather than a moved slider. */
-  setModel(data: ArrayBuffer, colors: Vec3[], lo: Vec3, hi: Vec3, fit: boolean) {
+  setModel(data: ArrayBuffer, colors: Vec3[], lo: Vec3, hi: Vec3, fit: boolean, trial = false) {
     const framed = this.follow || !this.overlay.svg.dataset.live;
     this.endLive();
+    if (trial && !this.under) { this.under = this.pieces; this.model.clear(); }
+    if (!trial) this.drop();
     this.fill(new Uint32Array(data), new Float32Array(data), 0, colors, colors.map((_, i) => i));
     this.frame(lo, hi);
     if (fit && framed) this.view("iso");
@@ -340,6 +369,19 @@ export class Viewport {
     this.place();
     this.setSection(this.section);
   }
+  /** The model as it was before a tool showed what it would do. */
+  endTrial() {
+    if (!this.under) return;
+    free(this.model);
+    this.pieces = this.under;
+    this.under = null;
+    const lo = new THREE.Vector3(Infinity, Infinity, Infinity), hi = lo.clone().negate();
+    for (const p of this.pieces) { this.model.add(p.mesh, p.line); p.mesh.geometry.computeBoundingBox(); lo.min(p.mesh.geometry.boundingBox!.min); hi.max(p.mesh.geometry.boundingBox!.max); }
+    if (this.pieces.length) this.frame(lo.toArray(), hi.toArray());
+    this.lit = this.hovered = -1;
+    this.dress();
+  }
+  private drop() { for (const p of this.under ?? []) for (const o of [p.mesh, p.line]) { o.geometry.dispose(); o.material.dispose(); } this.under = null; }
   private fill(u32: Uint32Array, f32: Float32Array, at: number, colors: Vec3[], names: number[]) {
     free(this.model);
     this.pieces = [];
@@ -422,6 +464,8 @@ export class Viewport {
     const on = !!kind && !!pivot && this.mode === "design" && !this.overlay.svg.dataset.live;
     this.handle = on ? kind : null;
     this.unpreview();
+    this.gizmo.setSpace("world");
+    this.gizmo.showX = this.gizmo.showY = true;
     if (!on) { this.gizmo.detach(); this.gizmo.getHelper().visible = false; this.dirty = true; return; }
     this.grip.position.set(...pivot!).add(this.model.position);
     this.grip.rotation.set(0, 0, 0);
@@ -435,9 +479,21 @@ export class Viewport {
     this.gizmo.getHelper().visible = true;
     this.dirty = true;
   }
+  /** An arrow standing on a face, to pull or press it. */
+  setPull(at: Vec3 | null, n: Vec3, snap: boolean) {
+    if (!at) return this.setHandles(null, null, snap);
+    this.setHandles("move", at, snap);
+    this.handle = "pull";
+    this.grip.quaternion.setFromUnitVectors(new THREE.Vector3(0, 0, 1), new THREE.Vector3(...n).normalize());
+    this.grip.updateMatrixWorld();
+    this.gizmo.setSpace("local");
+    this.gizmo.showX = this.gizmo.showY = false;
+    this.dirty = true;
+  }
   /** How far the handles have been dragged: mm, degrees, or a scale on each axis. */
   private gripValue(): Vec3 {
     const g = this.grip, from = new THREE.Vector3().setFromMatrixPosition(this.gripFrom);
+    if (this.handle === "pull") return [0, 0, Math.round(g.position.clone().sub(from).dot(new THREE.Vector3(0, 0, 1).applyQuaternion(g.quaternion)) * 1000) / 1000];
     if (this.handle === "move") return g.position.clone().sub(from).toArray().map((n) => Math.round(n * 1000) / 1000) as Vec3;
     if (this.handle === "scale") return g.scale.toArray().map((n) => Math.max(0.01, Math.round(n * 1000) / 1000)) as Vec3;
     // The script turns about X, then Y, then Z, which is three.js's "ZYX".
@@ -448,16 +504,19 @@ export class Viewport {
   private preview() {
     this.grip.updateMatrixWorld();
     const m = this.grip.matrixWorld.clone().multiply(this.gripFrom.clone().invert());
+    if (this.handle === "pull") return;
+    if (this.bitAt >= 0) { this.bit.matrixAutoUpdate = false; this.bit.matrix.copy(m); this.bit.matrixWorldNeedsUpdate = true; this.dirty = true; return; }
     for (const i of this.chosen) for (const o of [this.pieces[i]?.mesh, this.pieces[i]?.line]) if (o) { o.matrixAutoUpdate = false; o.matrix.copy(m); o.matrixWorldNeedsUpdate = true; }
     this.dirty = true;
   }
   private unpreview() {
+    if (!this.bit.matrixAutoUpdate) { this.bit.matrixAutoUpdate = true; this.bit.matrix.identity(); this.bit.updateMatrix(); }
     for (const p of this.pieces) for (const o of [p.mesh, p.line]) if (!o.matrixAutoUpdate) { o.matrixAutoUpdate = true; o.matrix.identity(); o.updateMatrix(); }
     this.dirty = true;
   }
   /** The middle of a piece's box and its size, in model space. */
   boxOf(i: number): { mid: Vec3; lo: Vec3; hi: Vec3 } | null {
-    const g = this.pieces[i]?.mesh.geometry;
+    const g = (this.under ?? this.pieces)[i]?.mesh.geometry;
     if (!g) return null;
     g.computeBoundingBox();
     const b = g.boundingBox!;
@@ -497,7 +556,8 @@ export class Viewport {
     this.measuring = on;
     this.overlay.points = [];
     this.overlay.aim = null;
-    this.renderer.domElement.style.cursor = on ? "crosshair" : "";
+    this.point(null);
+    this.renderer.domElement.style.cursor = on || this.aim === "place" ? "crosshair" : "";
     this.dirty = true;
   }
   setGrid(on: boolean) { this.bed.traverse((o) => { if (o.name === "grid" || o.name === "rim") o.visible = on; }); this.gridOn = on; this.dirty = true; }
@@ -513,25 +573,154 @@ export class Viewport {
     return c.toDataURL("image/webp", 0.8);
   }
 
-  private hit(e: MouseEvent) {
+  // ---- Pointing at things ----
+
+  setAim(a: Aim) { this.aim = a; this.overlay.aim = null; this.dirty = true; this.point(null); this.hovered = -1; this.dress(); this.renderer.domElement.style.cursor = a === "place" ? "crosshair" : ""; }
+  /** Faces and edges that stay lit. */
+  showSpots(list: Spot[]) { free(this.spots); for (const s of list) this.spots.add(this.drawSpot(s, 0.55)); this.spots.position.copy(this.model.position); this.dirty = true; }
+  private point(s: Spot | null) {
+    if ((s?.key ?? "") === this.overKey) return;
+    this.overKey = s?.key ?? "";
+    free(this.over);
+    if (s) this.over.add(this.drawSpot(s, 0.3));
+    this.over.position.copy(this.model.position);
+    this.dirty = true;
+  }
+  private drawSpot(s: Spot, strength: number) {
+    if (s.kind === "edge") return this.stroke(s.pts, ACCENT, strength > 0.5 ? 4 : 3);
+    const g = new THREE.BufferGeometry().setAttribute("position", new THREE.BufferAttribute(s.pts, 3));
+    const m = new THREE.Mesh(g, new THREE.MeshBasicMaterial({ color: ACCENT, transparent: true, opacity: strength, side: THREE.DoubleSide, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2, clippingPlanes: [this.clip] }));
+    m.renderOrder = 3;
+    return m;
+  }
+  private stroke(pts: Float32Array, color: THREE.Color, wide: number) {
+    const g = new LineSegmentsGeometry();
+    g.setPositions(pts);
+    const m = new LineMaterial({ color, linewidth: wide, transparent: true, depthTest: false });
+    m.resolution.set(this.host.clientWidth, this.host.clientHeight);
+    const l = new LineSegments2(g, m);
+    l.renderOrder = 4;
+    return l;
+  }
+
+  /** Where each piece of the script is, as the core sent them. */
+  setPieces(data: ArrayBuffer | null, parts: number[] = []) {
+    this.bits.forEach((b) => b.mesh.geometry.dispose());
+    this.bits = [];
+    this.showPiece(-1, false);
+    if (!data) return;
+    const u = new Uint32Array(data), f = new Float32Array(data);
+    for (let i = 0, at = 1; i < u[0]; i++) {
+      const c = u[at], e = u[at + 1];
+      at += 2;
+      const g = new THREE.BufferGeometry().setAttribute("position", new THREE.BufferAttribute(f.subarray(at, at + c * 3), 3));
+      g.setAttribute("normal", new THREE.BufferAttribute(f.subarray(at + c * 3, at + c * 6), 3));
+      at += c * 6;
+      this.bits.push({ mesh: new THREE.Mesh(g, new THREE.MeshBasicMaterial({ side: THREE.DoubleSide })), line: f.subarray(at, at + e * 6), part: parts[i] });
+      at += e * 7 + c / 3;
+    }
+  }
+  /** One piece, shown through what is around it. A cut is drawn in red. */
+  showPiece(i: number, cut: boolean) {
+    free(this.bit);
+    this.bitAt = i;
+    const b = this.bits[i], color = cut ? new THREE.Color("#ef4d5a") : ACCENT;
+    if (b) {
+      const m = new THREE.Mesh(b.mesh.geometry.clone(), new THREE.MeshBasicMaterial({ color, transparent: true, opacity: 0.28, depthWrite: false, depthTest: false }));
+      m.renderOrder = 3;
+      this.bit.add(m);
+      if (b.line.length) this.bit.add(this.stroke(b.line, color, 2));
+    }
+    this.bit.position.copy(this.model.position);
+    this.dirty = true;
+  }
+
+  private onPlate(x: number, y: number): Hit | null { const h = this.plate.hit(this.ray, x, y); return h && { ...h, t: h.face, far: 0 }; }
+  private hit(e: MouseEvent): Hit | null {
     const b = this.renderer.domElement.getBoundingClientRect(), x = e.clientX - b.left, y = e.clientY - b.top;
     this.ray.setFromCamera(new THREE.Vector2((x / b.width) * 2 - 1, 1 - (y / b.height) * 2), this.camera);
-    if (this.mode === "print" && this.plate.shown) return this.plate.hit(this.ray, x, y);
+    this.xy = [x, y];
+    if (this.mode === "print" && this.plate.shown) return this.onPlate(x, y);
     if (!this.model.visible) return null;
-    const list = this.pieces.map((p) => p.mesh).filter((m) => m.visible);
+    const list = (this.under ?? this.pieces).filter((_, i) => !this.hidden.has(i)).map((p) => p.mesh);
+    if (this.under) for (const m of list) m.matrixWorld.makeTranslation(this.model.position);
     const h = this.ray.intersectObjects(list, false).find((q) => this.clip.distanceToPoint(q.point) >= 0);
-    return h ? { p: h.point, i: this.pieces.findIndex((q) => q.mesh === h.object), x, y } : null;
+    return h ? { p: h.point, i: (this.under ?? this.pieces).findIndex((q) => q.mesh === h.object), x, y, t: h.faceIndex ?? 0, far: h.distance } : null;
   }
-  /** The nearest corner within reach of the pointer, else the spot itself. */
+  private xy: [number, number] = [0, 0];
+
+  private faceAt(h: NonNullable<ReturnType<Viewport["hit"]>>): Spot {
+    const q = (this.under ?? this.pieces)[h.i], id = q.faces[h.t], from = q.mesh.geometry.getAttribute("position").array as Float32Array, at = q.mesh.geometry.getAttribute("normal").array as Float32Array;
+    const n = q.faces.reduce((c, f) => c + +(f === id), 0), pts = new Float32Array(n * 9), a = new THREE.Vector3(), b = new THREE.Vector3(), c = new THREE.Vector3();
+    let k = 0, flat = true;
+    for (let t = 0; t < q.faces.length; t++) if (q.faces[t] === id) { pts.set(from.subarray(t * 9, t * 9 + 9), k); k += 9; }
+    a.fromArray(from, h.t * 9); b.fromArray(from, h.t * 9 + 3); c.fromArray(from, h.t * 9 + 6);
+    const dir = b.clone().sub(a).cross(c.clone().sub(a));
+    if (dir.lengthSq() < 1e-12) dir.fromArray(at, h.t * 9);
+    dir.normalize();
+    // Flat when every corner lies in the plane of the triangle under the pointer.
+    for (let i = 0; i < pts.length && flat; i += 3) flat = Math.abs((pts[i] - a.x) * dir.x + (pts[i + 1] - a.y) * dir.y + (pts[i + 2] - a.z) * dir.z) < 0.02;
+    const o = this.model.position;
+    return { key: `f${h.i}:${id}`, kind: "face", part: h.i, p: tidy([h.p.x - o.x, h.p.y - o.y, h.p.z - o.z]), n: tidy(dir.toArray(), 5), pts, flat };
+  }
+  /** The edge nearest the pointer, in front of the model rather than behind it. */
+  private edgeAt(h: ReturnType<Viewport["hit"]>): Spot | null {
+    const all = this.under ?? this.pieces, o = this.model.position, r = this.ray.ray, a = new THREE.Vector3(), b = new THREE.Vector3(), on = new THREE.Vector3(), near = new THREE.Vector3();
+    const k = Math.tan((this.camera.fov * Math.PI) / 360) * 2 / Math.max(1, this.host.clientHeight);
+    let best = 14, found: { i: number; e: number; p: THREE.Vector3 } | null = null;
+    all.forEach((q, i) => {
+      if (this.hidden.has(i) || (h && h.i !== i)) return;
+      const l = q.line.geometry.getAttribute("position").array as Float32Array;
+      for (let e = 0; e < q.chains.length; e++) {
+        a.fromArray(l, e * 6).add(o); b.fromArray(l, e * 6 + 3).add(o);
+        const d = Math.sqrt(r.distanceSqToSegment(a, b, near, on)), far = near.distanceTo(r.origin), px = d / (k * far);
+        if (px < best && (!h || far < h.far + k * far * 30) && this.clip.distanceToPoint(on) >= -1e-3) { best = px; found = { i, e, p: on.clone() }; }
+      }
+    });
+    if (!found) return null;
+    const { i, e, p } = found as { i: number; e: number; p: THREE.Vector3 }, q = all[i], l = q.line.geometry.getAttribute("position").array as Float32Array, id = q.chains[e], at: number[] = [];
+    q.chains.forEach((c, j) => { if (c === id) for (let m = 0; m < 6; m++) at.push(l[j * 6 + m]); });
+    a.fromArray(l, e * 6); b.fromArray(l, e * 6 + 3);
+    return { key: `e${i}:${id}`, kind: "edge", part: i, p: tidy([p.x - o.x, p.y - o.y, p.z - o.z]), n: tidy(b.sub(a).normalize().toArray(), 5), pts: new Float32Array(at), flat: false };
+  }
+  /** The pieces whose surface is at a hit, the smallest first. */
+  private piecesAt(h: NonNullable<ReturnType<Viewport["hit"]>>): number[] {
+    const got: { i: number; size: number }[] = [];
+    this.bits.forEach((b, i) => {
+      if (b.part !== h.i) return;
+      b.mesh.matrixWorld.makeTranslation(this.model.position);
+      if (!this.ray.intersectObject(b.mesh, false).some((x) => Math.abs(x.distance - h.far) < 0.02 + h.far * 2e-5)) return;
+      b.mesh.geometry.computeBoundingBox();
+      const s = b.mesh.geometry.boundingBox!.getSize(new THREE.Vector3());
+      got.push({ i, size: (s.x + 0.1) * (s.y + 0.1) * (s.z + 0.1) });
+    });
+    return got.sort((a, b) => a.size - b.size || a.i - b.i).map((g) => g.i);
+  }
+  /** A place to put something: on the model, else on the bed, on whole millimetres. */
+  private placeAt(h: ReturnType<Viewport["hit"]>): Place | null {
+    if (h) { const f = this.faceAt(h); return { p: f.p.map((v, k) => (Math.abs(f.n[k]) > 0.999 ? v : Math.round(v))) as Vec3, n: f.n, part: h.i }; }
+    const p = this.ray.ray.intersectPlane(new THREE.Plane(new THREE.Vector3(0, 0, 1), 0), new THREE.Vector3());
+    return p && p.length() < 2000 ? { p: [Math.round(p.x), Math.round(p.y), 0], n: [0, 0, 1], part: -1 } : null;
+  }
+  /** The nearest corner, middle or centre within reach of the pointer, else the spot itself. */
   private corner(h: { p: THREE.Vector3; i: number; x: number; y: number; line?: THREE.LineSegments }) {
-    const l = h.line ?? this.pieces[h.i].line, to = this.project(), a = l.geometry.getAttribute("position"), at = new THREE.Vector3();
-    let best = 12, p: Vec3 = h.p.toArray(), snapped = false;
-    const step = Math.max(1, Math.floor(a.count / 40000));
-    for (let i = 0; i < a.count; i += step) {
-      const v = at.fromBufferAttribute(a, i).applyMatrix4(l.matrixWorld).toArray() as Vec3, q = to(v), d = Math.hypot(q[0] - h.x, q[1] - h.y);
-      if (d < best) { best = d; p = v; snapped = true; }
+    const to = this.project();
+    let best = 12, p: Vec3 = h.p.toArray(), kind = "";
+    if (h.line) { // on the bed, where pieces are turned
+      const a = h.line.geometry.getAttribute("position"), at = new THREE.Vector3(), step = Math.max(1, Math.floor(a.count / 40000));
+      for (let i = 0; i < a.count; i += step) {
+        const v = at.fromBufferAttribute(a, i).applyMatrix4(h.line.matrixWorld).toArray() as Vec3, s = to(v), d = Math.hypot(s[0] - h.x, s[1] - h.y);
+        if (d < best) { best = d; p = v; kind = "corner"; }
+      }
+      return { p, snapped: !!kind, kind };
     }
-    return { p, snapped };
+    const q = (this.under ?? this.pieces)[h.i], o = this.model.position;
+    q.snaps ??= q.chains.length < 60000 ? catches(q.line.geometry.getAttribute("position").array as Float32Array, q.chains) : [];
+    for (const c of q.snaps) {
+      const v: Vec3 = [c.p[0] + o.x, c.p[1] + o.y, c.p[2] + o.z], s = to(v), d = Math.hypot(s[0] - h.x, s[1] - h.y) + (c.kind === "corner" ? 0 : 2);
+      if (d < best) { best = d; p = v; kind = c.kind; }
+    }
+    return { p, snapped: !!kind, kind };
   }
   private watchPointer(el: HTMLElement) {
     let down: [number, number] | null = null, wait = 0, onGrip = false;
@@ -541,18 +730,25 @@ export class Viewport {
       if (e.buttons) return;
       cancelAnimationFrame(wait);
       wait = requestAnimationFrame(() => {
-        const h = this.hit(e);
+        const h = this.hit(e), grip = !!this.handle && this.gizmo.axis !== null;
         if (this.measuring) {
+          // Past the edge of a hole its centre still catches.
           this.overlay.aim = h && this.overlay.points.length < 2 ? this.corner(h) : null;
+        } else if (this.mode === "design" && (this.aim === "face" || this.aim === "edge")) {
+          this.point(grip ? null : this.aim === "face" ? h && this.faceAt(h) : this.edgeAt(h));
+          el.style.cursor = this.overKey || grip ? "pointer" : "";
+        } else if (this.mode === "design" && this.aim === "place") {
+          const at = this.placeAt(h);
+          this.overlay.aim = at && { p: at.p, snapped: true, kind: `${at.p.map((v) => +v.toFixed(1)).join(", ")}` };
         } else if (this.mode === "design") {
-          const i = h && !(this.handle && this.gizmo.axis !== null) ? h.i : -1;
-          el.style.cursor = this.handle && this.gizmo.axis !== null ? "pointer" : i >= 0 ? "pointer" : "";
+          const i = h && !grip ? h.i : -1;
+          el.style.cursor = grip || i >= 0 ? "pointer" : "";
           if (i !== this.hovered) { this.hovered = i; this.dress(); }
-        } else if (this.mode === "print" && this.plate.shown) el.style.cursor = this.plate.hover(h as PlateHit | null);
+        } else if (this.mode === "print" && this.plate.shown) el.style.cursor = this.plate.hover(h as unknown as PlateHit | null);
         this.dirty = true;
       });
     });
-    el.addEventListener("pointerleave", () => { if (this.hovered >= 0) { this.hovered = -1; this.dress(); } });
+    el.addEventListener("pointerleave", () => { this.point(null); if (this.aim === "place") this.overlay.aim = null; if (this.hovered >= 0) { this.hovered = -1; this.dress(); } this.dirty = true; });
     el.addEventListener("contextmenu", (e) => {
       e.preventDefault();
       // A right-drag moves the camera; only a still right-click opens the menu.
@@ -562,16 +758,24 @@ export class Viewport {
     });
     el.addEventListener("pointerup", (e) => {
       if (!down || e.button !== 0 || onGrip || Math.hypot(e.clientX - down[0], e.clientY - down[1]) > 4) return;
-      const h = this.hit(e), o = this.overlay;
-      if (!this.measuring && this.mode === "print" && this.plate.shown) return this.plate.click(h as PlateHit | null);
-      if (!this.measuring) return this.onPick(h ? h.i : -1, e.shiftKey || e.metaKey || e.ctrlKey);
+      const h = this.hit(e), o = this.overlay, add = e.shiftKey || e.metaKey || e.ctrlKey;
+      if (!this.measuring && this.mode === "print" && this.plate.shown) return this.plate.click(h as unknown as PlateHit | null);
+      if (!this.measuring) {
+        if (this.mode === "design") {
+          if (this.aim === "face") return this.onSpot(h && this.faceAt(h), add);
+          if (this.aim === "edge") return this.onSpot(this.edgeAt(h), add);
+          if (this.aim === "piece") return this.onPiece(h ? this.piecesAt(h) : [], h ? h.i : -1);
+          if (this.aim === "place") { const at = this.placeAt(h); if (at) this.onPlace(at); return; }
+        }
+        return this.onPick(h ? h.i : -1, add);
+      }
       if (!h) return;
       const p = this.corner(h).p;
       o.points = o.points.length >= 2 ? [p] : [...o.points, p];
       o.aim = null;
       this.dirty = true;
     });
-    el.addEventListener("dblclick", (e) => { const h = this.hit(e); if (h && !this.measuring) this.view("iso", false, this.mode === "print" ? -1 : h.i); });
+    el.addEventListener("dblclick", (e) => { const h = this.hit(e); if (h && !this.measuring && this.aim === "part") this.view("iso", false, this.mode === "print" ? -1 : h.i); });
   }
   private project() {
     const w = this.host.clientWidth, h = this.host.clientHeight, v = new THREE.Vector3();
@@ -587,7 +791,8 @@ export class Viewport {
 
   setMode(mode: Mode) {
     this.mode = mode;
-    if (mode !== "design") this.setHandles(null, null, false);
+    if (mode !== "design") { this.setHandles(null, null, false); this.point(null); }
+    this.spots.visible = this.over.visible = this.bit.visible = mode === "design";
     this.overlay.points = [];
     this.place();
     this.view("iso");
@@ -600,7 +805,7 @@ export class Viewport {
     return [this.lo.clone().add(o), this.hi.clone().add(o)];
   }
   /** The pieces laid out for printing, or none. Frames them when they are new. */
-  setPlate(data: ArrayBuffer | null, spots: Spot[], bed: Vec3) {
+  setPlate(data: ArrayBuffer | null, spots: Laid[], bed: Vec3) {
     const had = this.plate.shown, was = this.plate.lo.distanceTo(this.plate.hi);
     this.plate.set(data, spots, bed);
     this.place();
@@ -646,7 +851,9 @@ export class Viewport {
     this.dirty = true;
   }
 
-  view(from: "iso" | "front" | "right" | "top", now = false, piece = -1) {
+  /** Look along a direction: a face, an edge or a corner of the view cube. */
+  private look3(d: Vec3) { this.view(d, false, this.chosen.size === 1 ? [...this.chosen][0] : -1); }
+  view(from: From | Vec3, now = false, piece = -1) {
     const only = this.pieces[piece]?.mesh.geometry;
     only?.computeBoundingBox();
     const o = this.model.position, [lo, hi] = only ? [only.boundingBox!.min.clone().add(o), only.boundingBox!.max.clone().add(o)] : this.span();
@@ -658,7 +865,8 @@ export class Viewport {
     const free = Math.max(0.35, (w - this.inset.left - this.inset.right) / Math.max(w, 1));
     const half = Math.tan((this.camera.fov * Math.PI) / 360);
     const d = (r * 1.12) / Math.min(half, half * (w / Math.max(h, 1)) * free);
-    const dir = { iso: [-0.62, -1, 0.62], front: [0, -1, 0.0001], right: [1, 0, 0.0001], top: [0, -0.0001, 1] }[from];
+    const dir = typeof from !== "string" ? (from[0] || from[1] ? from : [0, -0.0001, from[2]])
+      : { iso: [-0.62, -1, 0.62], front: [0, -1, 0.0001], back: [0, 1, 0.0001], left: [-1, 0, 0.0001], right: [1, 0, 0.0001], top: [0, -0.0001, 1], bottom: [0, -0.0001, -1] }[from];
     const to = mid.clone().add(new THREE.Vector3(...(dir as Vec3)).normalize().multiplyScalar(d));
     this.depth(d);
     if (now || this.still) {
@@ -846,6 +1054,8 @@ export class Viewport {
   }
 }
 
+/** Without the last digits a 32-bit number makes up. */
+const tidy = (v: number[], digits = 3) => v.map((n) => +n.toFixed(digits) + 0) as Vec3;
 function free(g: THREE.Group) {
   for (const o of [...g.children]) {
     const m = o as THREE.Mesh;

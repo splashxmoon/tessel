@@ -10,14 +10,16 @@ import { attach, attachPicture, MOST } from "@/lib/attach";
 import { cap, DesignPanel, type Tab, type Version } from "@/components/DesignPanel";
 import { FlowPanel, type Flags, type Run } from "@/components/FlowPanel";
 import { Icons } from "@/components/icons";
-import { MenuAt, PartBar, PartDialogs, SHAPES, useParts } from "@/components/Parts";
+import { MenuAt, PartBar, PartDialogs, useParts } from "@/components/Parts";
 import { PrintPanel } from "@/components/PrintPanel";
 import { Edge, Palette, Shortcuts, type Action } from "@/components/Shell";
+import { ChosenBar, CommandLine, Ribbon, ToolBar, useTools, type Tools } from "@/components/Tools";
+import { TOOLS } from "@/lib/tools";
 import { LayerBar, LiveBar, LOOKS, ViewBar, type Eyes } from "@/components/ViewBar";
 import { pivot } from "@/lib/edits";
 import { usePlate } from "@/lib/plate";
 import { bin, call, DEFAULTS, inApp, keep, openUrl, recall, pickOpen, pickSave, reveal, tone, type Account, type Attached, type ChatItem, type Check, type ModelInfo, type Param, type Poll, type Prefs, type Skill, type Start } from "@/lib/api";
-import { Viewport, type Camera, type Handle, type Mode, type Unit } from "@/lib/viewport";
+import { Viewport, type Camera, type From, type Handle, type Mode, type Unit } from "@/lib/viewport";
 import type { DropdownMenuItem } from "@/components/ui/dropdown-menu";
 import { blank, COMMANDS, Engine, type Doc } from "@/draft/commands.ts";
 import { DraftView } from "@/draft/DraftView";
@@ -73,6 +75,9 @@ export function App() {
   const [plane, setPlaneState] = useState(0.5);
   const [eyes, setEyesState] = useState<Eyes>(EYES);
   const [tab, setTab] = useState<Tab>("sizes");
+  /** The line of the script being pointed out. */
+  const [row, setRow] = useState<number | null>(null);
+  useEffect(() => setRow(null), [script]);
   const [panels, setPanelsState] = useState(() => ({ ...PANELS, ...recall<Partial<typeof PANELS>>("panels", {}) }));
   const [vw, setVw] = useState(innerWidth);
   useEffect(() => { const f = () => setVw(innerWidth); addEventListener("resize", f); return () => removeEventListener("resize", f); }, []);
@@ -114,7 +119,7 @@ export function App() {
   const [plan, setPlan] = useState<string | null>(null);
   const host = useRef<HTMLDivElement>(null);
   const view = useRef<Viewport | null>(null);
-  const live = useRef({ mode: "design" as Mode, menu: (_i: number, _x: number, _y: number) => {}, handle: (_k: Handle, _v: [number, number, number], _d: boolean) => {}, script: "", prefs: DEFAULTS, rev: 0, items: 0, chatRev: 0, field: 0, flowing: false, slicing: false, polling: false, drawn: 0, frame: 0, shown: false, phase: "", name: "Claude", asked: "", line: "", newBed: () => {} });
+  const live = useRef({ mode: "design" as Mode, tools: null as Tools | null, menu: (_i: number, _x: number, _y: number) => {}, handle: (_k: Handle, _v: [number, number, number], _d: boolean) => {}, script: "", prefs: DEFAULTS, rev: 0, items: 0, chatRev: 0, field: 0, flowing: false, slicing: false, polling: false, drawn: 0, frame: 0, shown: false, phase: "", name: "Claude", asked: "", line: "", newBed: () => {} });
   /** The agent's drawing as it grows, one command at a time. */
   const sketch = useRef<{ engine: Engine; text: string; at: number; whole: boolean } | null>(null);
   live.current.script = script;
@@ -136,9 +141,12 @@ export function App() {
 
   // ---- Building ----
 
+  const [tick, setTick] = useState(0);
   const building = useRef<{ busy: boolean; next: (() => void) | null }>({ busy: false, next: null });
   /** One build at a time; only the latest request waits its turn. */
-  const build = useCallback((src: string, opts: { set?: Record<string, number>; fit?: boolean; keep?: string; fresh?: boolean } = {}) => {
+  const build = useCallback((src: string, opts: { set?: Record<string, number>; fit?: boolean; keep?: string; fresh?: boolean; back?: string } = {}) => {
+    trying.current.id++;
+    trying.current.next = null;
     const run = async () => {
       building.current.busy = true;
       try {
@@ -175,7 +183,10 @@ export function App() {
           setTimeout(() => { if (live.current.rev === r.rev && view.current) { const thumb = view.current.snap(); setPast((p) => ({ ...p, list: p.list.map((x) => (x.at === v.at ? { ...x, thumb } : x)) })); } }, 750);
         }
       } catch (e) {
-        if (text(e) !== "superseded") setError(text(e));
+        if (text(e) === "superseded") return;
+        // A change made by hand that cannot be built is taken back.
+        if (opts.back !== undefined && live.current.script === src) { want.current = null; view.current?.endTrial(); setScript(opts.back); setTick((t) => t + 1); say(`That cannot be done here: ${text(e)}`, true); }
+        else setError(text(e));
       } finally {
         building.current.busy = false;
         const n = building.current.next;
@@ -185,7 +196,28 @@ export function App() {
     };
     if (building.current.busy) building.current.next = run;
     else void run();
-  }, []);
+  }, [say]);
+  /** What a tool in hand would make, on screen only. */
+  const trying = useRef<{ id: number; busy: boolean; next: (() => void) | null }>({ id: 0, busy: false, next: null });
+  const trial = (src: string, done: (error: string | null) => void) => {
+    const id = ++trying.current.id;
+    const run = async () => {
+      trying.current.busy = true;
+      try {
+        const m = await call<ModelInfo>("try", { script: src }), data = await bin("try");
+        if (id === trying.current.id) { view.current?.setModel(data, m.parts.map((p) => p.color), m.min, m.max, false, true); done(null); }
+      } catch (e) {
+        if (id === trying.current.id && text(e) !== "superseded") { view.current?.endTrial(); done(text(e)); }
+      } finally {
+        trying.current.busy = false;
+        const n = trying.current.next;
+        trying.current.next = null;
+        n?.();
+      }
+    };
+    if (trying.current.busy) trying.current.next = run; else void run();
+  };
+  const restore = () => { trying.current.id++; trying.current.next = null; view.current?.endTrial(); };
   const load = useCallback((src: string, label: string) => {
     setScript(src);
     live.current.newBed();
@@ -215,7 +247,7 @@ export function App() {
     if (src === script) return;
     want.current = pick ?? null;
     setScript(src);
-    build(src, { keep: label });
+    build(src, { keep: label, back: error ? undefined : script });
   };
   const goTo = (at: number) => {
     const v = past.list[at];
@@ -253,6 +285,9 @@ export function App() {
       setSelState((l) => (i < 0 ? (add ? l : []) : !add ? [i] : l.includes(i) ? l.filter((j) => j !== i) : [...l, i]));
     };
     v.onMenu = (i, x, y) => live.current.menu(i, x, y);
+    v.onSpot = (s, add) => live.current.tools?.onSpot(s, add);
+    v.onPiece = (list) => live.current.tools?.onPiece(list);
+    v.onPlace = (at) => live.current.tools?.setAt(at);
     v.onHandle = (kind, value, done) => live.current.handle(kind, value, done);
     void call<Start>("start").then((s) => {
       setBoot(s);
@@ -513,23 +548,25 @@ export function App() {
   // ---- Changing parts by hand ----
 
   const edited = useRef(false);
-  const [tick, setTick] = useState(0);
-  const parts = useParts({ script, model, sel, hidden, locked, view: view.current, unit, say, setSel, setHidden: (l) => setHidden(l), setHandle,
+  const parts = useParts({ script, model, sel, hidden, locked, view: view.current, unit, say, setSel, setHidden: (l) => setHidden(l), setHandle, start: (id) => live.current.tools?.start(id),
     change: (src, label, pick) => { edited.current = true; change(src, label, pick); } });
+  const tools = useTools({ script, model, rev, sel, hidden, locked, on: mode === "design", view: view.current, unit, snap, handle, change, trial, restore, setSel, say, act: (id) => acts[id]?.() });
+  live.current.tools = tools;
   const setSnap = (on: boolean) => setSnapState(on);
   // The handles stand on the chosen parts; a part turns and scales about where it was last moved to.
   useEffect(() => {
     const v = view.current;
-    if (!v) return;
+    // A tool, a piece, or a face has handles of its own.
+    if (!v || (mode === "design" && tools.owns)) return;
     const ok = mode === "design" && !locked && sel.length > 0 && sel.every((i) => !hidden.includes(i) && parts.target(i));
     if (!ok) return v.setHandles(null, null, snap);
     const kind: Handle = sel.length === 1 ? handle : "move", boxes = sel.map((i) => v.boxOf(i)!).filter(Boolean);
     const mid = [0, 1, 2].map((k) => (Math.min(...boxes.map((b) => b.lo[k])) + Math.max(...boxes.map((b) => b.hi[k]))) / 2) as [number, number, number];
     v.setHandles(kind, kind === "move" ? mid : pivot(parts.target(sel[0])!, mid), snap);
-  }, [sel, handle, snap, mode, locked, rev, script, hidden, tick]); // eslint-disable-line
+  }, [sel, handle, snap, mode, locked, rev, script, hidden, tick, tools.owns]); // eslint-disable-line
   live.current.handle = (kind, v, done) => {
-    if (!done) return setGrab(v);
-    setGrab(null);
+    setGrab(done ? null : v);
+    if (tools.onHandle(kind, v, done) || !done) return;
     const still = kind === "scale" ? v.every((n) => Math.abs(n - 1) < 1e-4) : v.every((n) => Math.abs(n) < 1e-4);
     edited.current = false;
     if (!still) {
@@ -549,7 +586,8 @@ export function App() {
     say(`Saved ${name}. It is under Views, and ⌥${n.length} goes back to it.`);
   };
   const viewItems = (): DropdownMenuItem[] => [
-    { label: "Save this view", icon: Icons.camera, onSelect: saveView },
+    ...([["back", "Back", "4"], ["left", "Left", "5"], ["bottom", "From below", "6"]] as const).map(([from, label, shortcut]) => ({ label, shortcut, onSelect: side(from) })),
+    { label: "Save this view", icon: Icons.camera, divider: true, onSelect: saveView },
     ...cams.map((c, i) => ({ label: c.name, shortcut: `⌥${i + 1}`, divider: i === 0, onSelect: () => view.current?.goTo(c.cam) })),
     ...(cams.length ? [{ label: "Forget saved views", divider: true, onSelect: () => { setCams([]); keep("views", []); } }] : []),
   ];
@@ -564,11 +602,24 @@ export function App() {
     { label: eyes.cutting ? "Stop looking inside" : "Look inside", icon: Icons.cut, shortcut: "X", onSelect: () => setEyes({ cutting: !eyes.cutting }) },
   ];
   live.current.menu = (i, x, y) => {
+    if (mode === "design" && tools.chosen) return setMenu({ x, y, items: tools.pieceItems(), label: "Piece" });
     if (i >= 0 && mode === "design") {
       const list = sel.includes(i) ? sel : [i];
       if (!sel.includes(i)) setSel([i]);
       setMenu({ x, y, items: parts.menu(list), label: list.length > 1 ? "Parts" : "Part" });
     } else setMenu({ x, y, items: spaceItems(), label: "View" });
+  };
+  const showAll = () => setSel(model?.parts.map((_, i) => i).filter((i) => !hidden.includes(i)) ?? []);
+  const side = (from: From) => () => view.current?.view(from);
+  /** What the commands that change nothing in the model do. */
+  const acts: Record<string, () => void> = {
+    UNDO: () => !locked && travel(-1), REDO: () => !locked && travel(1), ERASE: () => (tools.chosen ? tools.removePiece() : parts.remove(sel)),
+    RENAME: () => (sel.length === 1 ? parts.setAsk({ kind: "rename", list: sel }) : say("Choose one part to rename.", true)), COLOR: () => (sel.length ? parts.setAsk({ kind: "colour", list: sel }) : say("Choose the parts to colour.", true)),
+    ALL: showAll, HIDE: () => { setHidden([...new Set([...hidden, ...sel])]); setPart(-1); }, ISOLATE: () => sel.length && setHidden((model?.parts ?? []).map((_, i) => i).filter((i) => !sel.includes(i))), SHOW: () => setHidden([]),
+    DIST: () => setEyes({ measure: true }), SECTION: () => setEyes({ cutting: !eyes.cutting }), SIZES: () => setEyes({ sizes: !eyes.sizes }),
+    ZOOM: side("iso"), TOP: side("top"), BOTTOM: side("bottom"), FRONT: side("front"), BACK: side("back"), LEFT: side("left"), RIGHT: side("right"), PERSPECTIVE: () => setEyes({ flat: !eyes.flat }),
+    FACES: () => tools.setAim("face"), EDGES: () => tools.setAim("edge"), PIECES: () => tools.setAim("piece"), PARTS: () => tools.setAim("part"),
+    SAVE: () => void save("script"), OPEN: () => void open(), NEW: newPart, EXPORT: () => void save("3mf"), STL: () => void save("stl"), PRINT: () => setMode("print"),
   };
   const ideas = flat ? ["Add the missing dimensions", "Make it a solid"] : [
     ...(check?.issues.filter((i) => i.level !== "ok").slice(0, 1).map((i) => `Fix this for printing: ${i.title.toLowerCase()}`) ?? []),
@@ -636,7 +687,15 @@ export function App() {
       const n = e.altKey && !box && !typing && mode !== "draft" ? +(e.code.match(/^Digit([1-9])$/)?.[1] ?? 0) : 0;
       if (n && cams[n - 1]) return go(() => view.current?.goTo(cams[n - 1].cam));
       if (box || typing || mode === "draft") return;
-      if (mode === "design" && sel.length && !e.altKey) {
+      if (mode === "design" && k === "/") return go(() => document.getElementById("command3d")?.focus());
+      if (mode === "design" && !e.altKey && !locked && !(el.closest?.("button, a, [role=menu]") && k === "enter")) {
+        const t: Record<string, () => void> = {
+          enter: () => (tools.tool ? tools.apply() : tools.repeat()), p: () => tools.start("PRESSPULL"), c: () => tools.setAim("piece"), e: () => tools.setAim("edge"), v: tools.cycle,
+          ...(tools.chosen && { backspace: tools.removePiece, delete: tools.removePiece, g: () => setHandle("move"), r: () => setHandle("turn"), s: () => setHandle("scale") }),
+        };
+        if (t[k]) return go(t[k]);
+      }
+      if (mode === "design" && sel.length && !e.altKey && !tools.tool) {
         const d: Record<string, [number, number, number]> = { arrowleft: [-1, 0, 0], arrowright: [1, 0, 0], arrowup: [0, 1, 0], arrowdown: [0, -1, 0], pageup: [0, 0, 1], pagedown: [0, 0, -1] };
         const step = (snap ? 1 : 0.1) * (e.shiftKey ? 10 : 1);
         if (d[k]) return go(() => parts.nudge(sel, d[k].map((x) => x * step) as [number, number, number]));
@@ -650,9 +709,9 @@ export function App() {
       }
       if (e.altKey) return;
       if (k === "?") return go(() => setKeys(true));
-      if (k === "escape") { if (eyes.measure) setEyes({ measure: false }); else setPart(-1); return; }
+      if (k === "escape") { if (eyes.measure) setEyes({ measure: false }); else if (mode !== "design" || !tools.escape()) setPart(-1); return; }
       const v = view.current, solo: Record<string, () => void> = {
-        f: () => v?.view("iso", false, part), 1: () => v?.view("front"), 2: () => v?.view("right"), 3: () => v?.view("top"),
+        f: () => v?.view("iso", false, part), 1: () => v?.view("front"), 2: () => v?.view("right"), 3: () => v?.view("top"), 4: () => v?.view("back"), 5: () => v?.view("left"), 6: () => v?.view("bottom"),
         m: () => setEyes({ measure: !eyes.measure }), d: () => setEyes({ sizes: !eyes.sizes }), x: () => setEyes({ cutting: !eyes.cutting }), o: () => setEyes({ flat: !eyes.flat }),
         h: () => { if (e.shiftKey) setHidden([]); else if (sel.length) { setHidden([...new Set([...hidden, ...sel])]); setPart(-1); } },
       };
@@ -668,7 +727,8 @@ export function App() {
     { group: "Do", label: "Run the wind tunnel", icon: Icons.wind, words: "airflow cfd drag", off: !model || locked, run: () => { setMode("flow"); void flow(); } },
     { group: "Do", label: "Measure", icon: Icons.ruler, keys: "M", words: "distance", off: mode === "draft", run: () => setEyes({ measure: true }) },
     { group: "Do", label: "Look inside", icon: Icons.cut, keys: "X", words: "section cut", off: mode === "draft", run: () => setEyes({ cutting: !eyes.cutting }) },
-    ...SHAPES.map(([k, label]) => ({ group: "Do", label: `Add a ${label.toLowerCase()}`, icon: Icons[k], words: "shape new part primitive", off: !model || locked, run: () => { setMode("design"); parts.add(k); } })),
+    ...TOOLS.map((t) => ({ group: "Design tools", label: t.label, about: t.id, icon: Icons[t.icon as "cube"], words: `${t.about} ${t.short.join(" ")} shape part`, off: !model || locked, run: () => { setMode("design"); setTimeout(() => live.current.tools?.start(t.id)); } })),
+    ...([["face", "Choose faces"], ["edge", "Choose edges"], ["piece", "Choose the pieces a part is made of"]] as const).map(([a, label]) => ({ group: "Design tools", label, icon: Icons[a === "piece" ? "pieces" : a], off: !model || locked, run: () => { setMode("design"); tools.setAim(a); } })),
     ...(sel.length && mode === "design" ? [
       { group: "Chosen part", label: "Duplicate", icon: Icons.copy, keys: "⌘D", off: locked, run: () => parts.copies(sel, "copy") },
       { group: "Chosen part", label: "Rename", icon: Icons.pen, off: locked || sel.length > 1, run: () => parts.setAsk({ kind: "rename", list: sel }) },
@@ -782,8 +842,8 @@ export function App() {
       {panels.showRight && mode === "design" && (
         <DesignPanel tab={tab} setTab={setTab} model={model} check={check} material={prefs.material} script={script} error={error} locked={locked} language={boot?.language ?? ""} base={base}
           sel={sel} hidden={hidden} onPick={(i, add) => setSelState((l) => (!add ? (l.length === 1 && l[0] === i ? [] : [i]) : l.includes(i) ? l.filter((j) => j !== i) : [...l, i]))} onHidden={setHidden} onHover={(i) => view.current?.light(i)}
-          partMenu={(list) => parts.menu(list)} onRename={(i) => parts.target(i) ? parts.setAsk({ kind: "rename", list: [i] }) : say("That part is made in a loop or a function, so rename it in the script.", true)} adds={parts.adds()} onRowMenu={(i, x, y) => live.current.menu(i, x, y)} unit={unit}
-          versions={past.list} at={past.at} onVersion={goTo} live={locked ? poll?.chat.live ?? null : null} work={work} agent={live.current.name}
+          partMenu={(list) => parts.menu(list)} onRename={(i) => parts.setAsk({ kind: "rename", list: [i] })} adds={parts.adds()} onRowMenu={(i, x, y) => live.current.menu(i, x, y)} unit={unit}
+          versions={past.list} at={past.at} onVersion={goTo} live={locked ? poll?.chat.live ?? null : null} work={work} agent={live.current.name} tools={tools} row={row} onRow={(n) => { setRow(n); setTab("script"); }}
           onReset={() => void attempt(reset)} onFix={fix} onCopy={copy} onScript={edit} onCommit={commit}
           onLive={(p, v) => { cancelAnimationFrame(drag.current); drag.current = requestAnimationFrame(() => build(script, { set: { [p.name]: v } })); }} />
       )}
@@ -802,11 +862,13 @@ export function App() {
           }} />
       )}
 
+      {mode === "design" && <Ribbon t={tools} locked={locked || !model} />}
       <div className="tools" data-flat={flat || undefined}>
         {locked && poll && <LiveBar poll={poll} name={live.current.name} items={items} onStop={stop} />}
         {mode === "print" && layers > 0 && !locked && <LayerBar layers={layers} layer={layer} height={poll?.slice.summary?.height ?? prefs.slice.layer} each={each[layer - 1]} setLayer={(n) => { setLayerState(n); view.current?.setLayer(n); }} />}
-        {mode === "design" && sel.length > 0 && !locked && model && <PartBar parts={parts} sel={sel} handle={handle} setHandle={setHandle} snap={snap} setSnap={setSnap} unit={unit} drag={grab} view={view.current} locked={locked} color={sel.length === 1 ? model.parts[sel[0]]?.color ?? null : null} />}
-        {!flat && <ViewBar eyes={eyes} set={setEyes} onView={(v) => view.current?.view(v, false, v === "iso" && mode === "design" && sel.length === 1 ? sel[0] : -1)} views={viewItems()} adds={mode === "design" ? parts.adds() : null} />}
+        {mode === "design" && !locked && model && (tools.tool ? <ToolBar key={tools.tool.id} t={tools} unit={unit} /> : (tools.chosen || tools.spots.length > 0) && <ChosenBar t={tools} unit={unit} handle={handle} setHandle={setHandle} drag={grab} onAsk={write} />)}
+        {mode === "design" && sel.length > 0 && !tools.owns && !locked && model && <PartBar parts={parts} sel={sel} handle={handle} setHandle={setHandle} snap={snap} setSnap={setSnap} unit={unit} drag={grab} view={view.current} locked={locked} color={sel.length === 1 ? model.parts[sel[0]]?.color ?? null : null} />}
+        {!flat && <ViewBar eyes={eyes} set={setEyes} onView={(v) => view.current?.view(v, false, v === "iso" && mode === "design" && sel.length === 1 ? sel[0] : -1)} views={viewItems()} adds={null} frame={mode === "design" ? (bar) => <CommandLine t={tools} locked={locked || !model}>{bar}</CommandLine> : undefined} />}
       </div>
       {mode === "flow" && !!poll?.flow.field && (
         <div className="scale">
