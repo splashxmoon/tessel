@@ -26,33 +26,59 @@ fn xml(s: &str) -> String {
         .replace('"', "&quot;")
 }
 
+/// A model part in a file: its name, colour and shape.
+type Named = (String, [u8; 3], Mesh);
+
+/// One thing to print: which object, and its turn (with scale) and move.
+pub struct Item {
+    pub object: usize,
+    pub place: ([[f64; 3]; 3], [f64; 3]),
+}
+
 /// 3MF keeps real units, part names and colours; Bambu Studio, OrcaSlicer,
 /// PrusaSlicer and Cura all open it.
 pub fn threemf(parts: &[Part]) -> Vec<u8> {
+    // One assembly, so slicers keep the parts lined up with each other.
+    let all: Vec<Named> = parts
+        .iter()
+        .map(|p| (p.name.clone(), p.color, p.mesh.clone()))
+        .collect();
+    let as_is = Item {
+        object: 0,
+        place: (
+            [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
+            [0.0; 3],
+        ),
+    };
+    threemf_of(&[("model", &all)], &[as_is])
+}
+
+/// Several objects, each made of parts, and the copies of them on the bed.
+pub fn threemf_of(objects: &[(&str, &[Named])], items: &[Item]) -> Vec<u8> {
     let mut m = String::from(
         "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<model unit=\"millimeter\" xml:lang=\"en-US\" xmlns=\"http://schemas.microsoft.com/3dmanufacturing/core/2015/02\"><resources><basematerials id=\"1\">",
     );
-    for p in parts {
-        let [r, g, b] = p.color;
+    let parts: Vec<&Named> = objects.iter().flat_map(|o| o.1).collect();
+    for (name, [r, g, b], _) in &parts {
         let _ = write!(
             m,
             "<base name=\"{}\" displaycolor=\"#{r:02X}{g:02X}{b:02X}\"/>",
-            xml(&p.name)
+            xml(name)
         );
     }
     m.push_str("</basematerials>");
-    for (i, p) in parts.iter().enumerate() {
+    for (i, (name, _, mesh)) in parts.iter().enumerate() {
         let _ = write!(
             m,
             "<object id=\"{}\" name=\"{}\" type=\"model\" pid=\"1\" pindex=\"{i}\"><mesh><vertices>",
             i + 2,
-            xml(&p.name)
+            xml(name)
         );
-        for v in &p.mesh.verts {
+        for v in &mesh.verts {
             let _ = write!(m, "<vertex x=\"{}\" y=\"{}\" z=\"{}\"/>", v[0], v[1], v[2]);
         }
         m.push_str("</vertices><triangles>");
-        for t in &p.mesh.tris {
+        for t in &mesh.tris {
             let _ = write!(
                 m,
                 "<triangle v1=\"{}\" v2=\"{}\" v3=\"{}\"/>",
@@ -61,20 +87,35 @@ pub fn threemf(parts: &[Part]) -> Vec<u8> {
         }
         m.push_str("</triangles></mesh></object>");
     }
-    // One assembly, so slicers keep the parts lined up with each other.
-    let _ = write!(
-        m,
-        "<object id=\"{}\" type=\"model\"><components>",
-        parts.len() + 2
-    );
-    for i in 0..parts.len() {
-        let _ = write!(m, "<component objectid=\"{}\"/>", i + 2);
+    let mut part = 2;
+    for (i, (name, own)) in objects.iter().enumerate() {
+        let _ = write!(
+            m,
+            "<object id=\"{}\" name=\"{}\" type=\"model\"><components>",
+            parts.len() + 2 + i,
+            xml(name)
+        );
+        for _ in *own {
+            let _ = write!(m, "<component objectid=\"{part}\"/>");
+            part += 1;
+        }
+        m.push_str("</components></object>");
     }
-    let _ = write!(
-        m,
-        "</components></object></resources><build><item objectid=\"{}\"/></build></model>",
-        parts.len() + 2
-    );
+    m.push_str("</resources><build>");
+    for Item { object, place } in items {
+        let (t, d) = place;
+        let _ = write!(
+            m,
+            "<item objectid=\"{}\" transform=\"",
+            parts.len() + 2 + object
+        );
+        // 3MF multiplies rows, so the matrix goes in column by column.
+        for k in 0..3 {
+            let _ = write!(m, "{:.9} {:.9} {:.9} ", t[0][k], t[1][k], t[2][k]);
+        }
+        let _ = write!(m, "{:.6} {:.6} {:.6}\"/>", d[0], d[1], d[2]);
+    }
+    m.push_str("</build></model>");
     zip(&[
         ("[Content_Types].xml", b"<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<Types xmlns=\"http://schemas.openxmlformats.org/package/2006/content-types\"><Default Extension=\"rels\" ContentType=\"application/vnd.openxmlformats-package.relationships+xml\"/><Default Extension=\"model\" ContentType=\"application/vnd.ms-package.3dmanufacturing-3dmodel+xml\"/></Types>"),
         ("_rels/.rels", b"<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\"><Relationship Target=\"/3D/3dmodel.model\" Id=\"rel0\" Type=\"http://schemas.microsoft.com/3dmanufacturing/2013/01/3dmodel\"/></Relationships>"),

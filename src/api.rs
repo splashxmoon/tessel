@@ -1,6 +1,7 @@
 //! Everything the interface can ask for, as named calls with JSON in and out.
 //! Long work runs on its own thread; the interface polls for progress.
 use crate::agent::{self, Account, Event, Who, Workshop};
+use crate::arrange::{self, Body, Lay, Plan, Plate};
 use crate::attach::{self, Attachment};
 use crate::live::Live;
 use crate::mesh::Mesh;
@@ -79,12 +80,18 @@ struct Machine {
     link: Option<Arc<bambu::Link>>,
     busy: String,
     error: Option<String>,
+    /// Minutes and grams of the last file made for it, by Bambu's own slicer.
+    made: Option<[f64; 2]>,
 }
+/// The pieces of the model on the bed, and what made them.
+type Pieces = (Arc<Model>, bool, Arc<Vec<Body>>);
 
 pub struct App {
     dir: PathBuf,
     secrets: Secrets,
     model: Mutex<Option<Arc<Model>>>,
+    pieces_of: Mutex<Option<Pieces>>,
+    plate: Mutex<Option<(Arc<Plate>, Arc<Check>)>>,
     rev: AtomicU64,
     build_stop: Mutex<Arc<AtomicBool>>,
     slice: Mutex<Slice>,
@@ -186,6 +193,8 @@ impl App {
             dir,
             secrets,
             model: Default::default(),
+            pieces_of: Default::default(),
+            plate: Default::default(),
             rev: Default::default(),
             build_stop: Default::default(),
             slice: Default::default(),
@@ -206,6 +215,39 @@ impl App {
         lock(&self.model)
             .clone()
             .ok_or("There is no model yet.".into())
+    }
+
+    /// The model laid out for printing as `a["plan"]` asks, on `a["machine"]`.
+    /// Everything about printing goes through here, so it all agrees.
+    fn plate(&self, a: &Value) -> Result<Plate, String> {
+        let m = self.model()?;
+        let plan: Plan = arg::<Option<Plan>>(a, "plan")?.unwrap_or_default();
+        let name: String = arg::<Option<String>>(a, "machine")?.unwrap_or_default();
+        let kept = lock(&self.pieces_of)
+            .as_ref()
+            .filter(|p| Arc::ptr_eq(&p.0, &m) && p.1 == plan.apart)
+            .map(|p| p.2.clone());
+        let bodies = match kept {
+            Some(b) => b,
+            None => {
+                let b = Arc::new(arrange::bodies(&m, plan.apart)?);
+                *lock(&self.pieces_of) = Some((m.clone(), plan.apart, b.clone()));
+                b
+            }
+        };
+        Ok(Plate::new(bodies, &plan, machine(&name)))
+    }
+
+    /// The same, but only if it can be printed.
+    fn ready(&self, a: &Value) -> Result<Plate, String> {
+        let p = self.plate(a)?;
+        if p.spots.is_empty() {
+            return Err("There is nothing on the bed that fits. Choose a piece to print, or make it smaller.".into());
+        }
+        if !p.complete() {
+            return Err("Not everything fits on the bed. Print fewer pieces at once.".into());
+        }
+        Ok(p)
     }
 
     fn show(&self, m: Model) -> u64 {
@@ -301,6 +343,29 @@ impl App {
                     material(&arg::<String>(a, "material")?)
                 )))
             }
+            "plate" => {
+                let p = Arc::new(self.plate(a)?);
+                let c = Arc::new(print::check_plate(
+                    &p,
+                    material(&arg::<String>(a, "material")?),
+                    &arg::<slicer::Settings>(a, "settings")?,
+                ));
+                let v = plate_json(&p, &c);
+                *lock(&self.plate) = Some((p, c));
+                Ok(v)
+            }
+            // Turn one piece; gives back its new turn for the plan.
+            "lay" => {
+                let p = self.plate(a)?;
+                let i: usize = arg(a, "piece")?;
+                let b = p.bodies.get(i).ok_or("That piece is gone.")?;
+                let now = p.plan.pieces.get(&b.key).copied().unwrap_or_default();
+                arrange::lay(b, &now.turn, &arg::<Lay>(a, "how")?).map(|t| json!(t))
+            }
+            // Seconds and grams of each sliced layer.
+            "layers" => Ok(json!(
+                lock(&self.slice).print.as_ref().map(|p| p.each.clone())
+            )),
             "open" => {
                 let p: PathBuf = arg(a, "path")?;
                 if std::fs::metadata(&p).is_ok_and(|m| m.len() > 80_000_000) {
@@ -318,6 +383,9 @@ impl App {
                     "text" => arg::<String>(a, "text")?.into_bytes(),
                     // One character per byte, as a PDF is written.
                     "bytes" => arg::<String>(a, "text")?.chars().map(|c| c as u8).collect(),
+                    // From the Print tab: as it lies on the bed.
+                    "stl" if a["plan"].is_object() => self.ready(a)?.stl(),
+                    "3mf" if a["plan"].is_object() => self.ready(a)?.threemf(),
                     "stl" => export::stl(&self.model()?.mesh),
                     "3mf" => export::threemf(&self.model()?.parts),
                     "png" => {
@@ -384,7 +452,7 @@ impl App {
                 let tool = bambu::slicer().ok_or("Bambu Studio is not installed.")?;
                 let file = self.dir.join("prints").join("tessel.3mf");
                 std::fs::create_dir_all(self.dir.join("prints")).map_err(|e| e.to_string())?;
-                write(&file, &export::threemf(&self.model()?.parts))?;
+                write(&file, &self.ready(a)?.threemf())?;
                 let bundle = tool
                     .ancestors()
                     .find(|p| p.extension().is_some_and(|e| e == "app"));
@@ -457,6 +525,38 @@ impl App {
                     floats(&mut out, edges.iter().flatten().flatten().copied());
                 }
             }
+            // The pieces of the last "plate", each centred and standing on zero:
+            // piece count; per piece its body, part count and mark count; per
+            // part r g b, corner count and corners; per mark 0 overhang or
+            // 1 thin wall, corner count and corners
+            "plate" => {
+                let (p, c) = lock(&self.plate)
+                    .clone()
+                    .ok_or("Nothing is laid out yet.")?;
+                let int = |out: &mut Vec<u8>, n: usize| out.extend((n as u32).to_le_bytes());
+                int(&mut out, p.pieces.len());
+                for piece in &p.pieces {
+                    let b = &p.bodies[piece.body];
+                    let marks: Vec<_> = c.marks.iter().filter(|m| m.body == piece.body).collect();
+                    int(&mut out, piece.body);
+                    int(&mut out, b.parts.len());
+                    int(&mut out, marks.len());
+                    for (_, color, mesh) in &b.parts {
+                        let m = piece.part(mesh, p.plan.scale);
+                        color.iter().for_each(|v| int(&mut out, *v as usize));
+                        int(&mut out, m.tris.len() * 3);
+                        floats(
+                            &mut out,
+                            (0..m.tris.len()).flat_map(|t| m.corners(t)).flatten(),
+                        );
+                    }
+                    for m in marks {
+                        int(&mut out, usize::from(m.kind == "thin"));
+                        int(&mut out, m.tris.len() * 3);
+                        floats(&mut out, m.tris.iter().flatten().flatten().copied());
+                    }
+                }
+            }
             // layers, segments, bead width, then layer ends, heights, segments
             "toolpaths" => {
                 let s = lock(&self.slice);
@@ -520,7 +620,7 @@ impl App {
     }
 
     fn start_slice(self: &Arc<Self>, a: &Value) -> Result<Value, String> {
-        let m = self.model()?;
+        let p = self.ready(a)?;
         let s: slicer::Settings = arg(a, "settings")?;
         let (mach, mat): (String, String) = (arg(a, "machine")?, arg(a, "material")?);
         let stop = renew(&self.slice_stop);
@@ -531,7 +631,9 @@ impl App {
         };
         let app = self.clone();
         std::thread::spawn(move || {
-            let r = guard(|| slicer::slice(&m.solid, &s, machine(&mach), material(&mat), &stop));
+            let r = guard(|| {
+                slicer::slice_placed(&p.solid(), &s, machine(&mach), material(&mat), &stop)
+            });
             if !Arc::ptr_eq(&stop, &lock(&app.slice_stop)) {
                 return; // a newer slice took over
             }
@@ -838,7 +940,7 @@ impl App {
             "printer": g.printer.as_ref().map(|p| json!({
                 "name": p.name, "ip": p.ip, "serial": p.serial, "model": p.model, "has_code": !p.access_code.is_empty()
             })),
-            "busy": g.busy, "error": g.error,
+            "busy": g.busy, "error": g.error, "made": g.made,
         });
         drop(g);
         v["status"] = json!(link.map(|l| l.status()));
@@ -899,8 +1001,8 @@ impl App {
     }
 
     fn printer_send(self: &Arc<Self>, a: &Value) -> Result<Value, String> {
-        let m = self.model()?;
         let mat: String = arg(a, "material")?;
+        let quality: slicer::Settings = arg::<Option<_>>(a, "settings")?.unwrap_or_default();
         let start: bool = arg(a, "start")?;
         let slot: Option<i64> = arg(a, "slot").unwrap_or(None);
         let name: String = arg::<String>(a, "name").unwrap_or_default();
@@ -914,6 +1016,7 @@ impl App {
         } else {
             name
         };
+        let a = a.clone();
         let (p, link) = {
             let mut g = lock(&self.printer);
             if !g.busy.is_empty() {
@@ -925,19 +1028,25 @@ impl App {
             );
             g.busy = "Slicing with Bambu's own profile".into();
             g.error = None;
+            g.made = None;
             pair
         };
         let app = self.clone();
         std::thread::spawn(move || {
             let r = guard(|| {
+                // The bed of the printer it goes to, not of the one on show.
+                let mut a = a;
+                a["machine"] = json!(print::bambu(&p.model).name);
+                let plate = app.ready(&a)?;
                 let dir = app.dir.join("prints");
                 std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
                 let (src, out) = (
                     dir.join(format!("{name}.3mf")),
                     dir.join(format!("{name}.gcode.3mf")),
                 );
-                write(&src, &export::threemf(&m.parts))?;
-                bambu::slice(&src, &p.model, &mat, &out)?;
+                write(&src, &plate.threemf())?;
+                bambu::slice_for(&src, &p.model, &mat, Some(&quality), &out)?;
+                lock(&app.printer).made = bambu::estimate(&out);
                 lock(&app.printer).busy = if start {
                     "Sending and starting"
                 } else {
@@ -984,6 +1093,26 @@ fn model_json(m: &Model) -> Value {
         "parts": m.parts.iter().map(|p| json!({"name": p.name, "color": p.color, "triangles": p.mesh.tris.len()})).collect::<Vec<_>>(),
         "params": m.params.iter().map(|p| json!({"name": p.name, "value": p.value, "min": p.min, "max": p.max, "whole": p.whole})).collect::<Vec<_>>(),
         "log": m.log, "min": lo, "max": hi, "volume": m.solid.volume(),
+    })
+}
+
+fn plate_json(p: &Plate, c: &Check) -> Value {
+    let bodies: Vec<Value> = p
+        .bodies
+        .iter()
+        .enumerate()
+        .map(|(i, b)| {
+            let on = p.pieces.iter().position(|q| q.body == i);
+            json!({
+                "key": b.key, "name": b.name, "colors": b.parts.iter().map(|q| q.1).collect::<Vec<_>>(),
+                "size": on.map(|k| p.pieces[k].size),
+                "left": on.map_or(0, |k| p.left[k]),
+            })
+        })
+        .collect();
+    json!({
+        "bodies": bodies, "check": c, "fits_at": p.fits_at,
+        "spots": p.spots.iter().map(|s| json!({"body": p.pieces[s.piece].body, "x": s.x, "y": s.y, "quarter": s.quarter})).collect::<Vec<_>>(),
     })
 }
 

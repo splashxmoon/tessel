@@ -2,6 +2,7 @@
 //! usable from the desktop app, the command line or by AI agents.
 pub mod agent;
 pub mod api;
+pub mod arrange;
 pub mod attach;
 pub mod bambu;
 pub mod cfd;

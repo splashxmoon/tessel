@@ -139,3 +139,23 @@ fn checks_find_real_problems() {
             .contains(&"Loose pieces".into())
     );
 }
+
+#[test]
+fn time_and_plastic_add_up_by_kind_and_by_layer() {
+    let p = cut("box(30, 30, 10)", &Settings::default());
+    let (kinds, layers) = (&p.summary.kinds, &p.each);
+    let grams: f64 = kinds.iter().map(|k| k[1]).sum();
+    assert!((grams - p.summary.grams).abs() < 1e-6);
+    assert!((layers.iter().map(|l| l[1]).sum::<f64>() - p.summary.grams).abs() < 1e-6);
+    let minutes = layers.iter().map(|l| l[0]).sum::<f64>() / 60.0;
+    assert!((minutes + 4.0 - p.summary.minutes).abs() < 1e-6);
+    assert!(kinds.iter().map(|k| k[0]).sum::<f64>() < minutes);
+    assert_eq!(kinds[Kind::Support as usize], [0.0, 0.0]);
+    assert!(kinds[Kind::Outer as usize][0] > 0.0);
+}
+
+#[test]
+fn a_small_layer_gets_time_to_cool() {
+    let p = cut("box(4, 4, 20)", &Settings::default());
+    assert!(p.each[60][0] > 5.0, "{:?}", p.each[60]);
+}

@@ -19,7 +19,12 @@ fn main() {
             }),
         },
     );
-    let server = std::sync::Arc::new(Server::http("127.0.0.1:5198").expect("port 5198 is in use"));
+    // Another port lets a second copy run beside the first.
+    let at = format!(
+        "127.0.0.1:{}",
+        std::env::var("TESSEL_PORT").unwrap_or("5198".into())
+    );
+    let server = std::sync::Arc::new(Server::http(&at).expect("that port is in use"));
     let work: Vec<_> = (0..8)
         .map(|_| {
             let (server, app, out) = (server.clone(), app.clone(), out.clone());
@@ -64,6 +69,6 @@ fn main() {
             })
         })
         .collect();
-    println!("http://127.0.0.1:5198");
+    println!("http://{at}");
     work.into_iter().for_each(|w| w.join().unwrap());
 }
