@@ -78,6 +78,15 @@ STANDARD HARDWARE (sizes "M2" "M2.5" "M3" "M4" "M5" "M6" "M8" "M10" "M12"; use t
   snap_strain(length, thick, catch)   its strain in percent: keep below 1.5 for one use, 0.9 for daily use in PLA or PETG
   oring_groove(r, cord)           a face groove going down from z = 0 for 1.78, 2.62 or 3.53 mm cord
 
+ENGINEERING FITS AND MATERIALS (for parts that are machined, moulded or bought, not printed)
+  iso_fit("H7/g6", 25)   an ISO 286 fit on a nominal diameter: .hole_min .hole_max .shaft_min .shaft_max .clearance_min .clearance_max,
+                        .hole and .shaft (middle of each zone, to model with) and .kind (clearance, transition or interference).
+                        Holes D E F G H JS, shafts d e f g h js k m n p, grades 5 to 11, up to 500 mm. Common: H7/g6 sliding, H7/h6
+                        locating, H7/k6 transition, H7/p6 press, H8/f7 running, H11/d11 loose
+  made_of("bracket", "6061")   what a part is made of: its weight is measured in it. 6061 7075 5052 aluminium, 304 316 stainless,
+                        1018 4140 steel, cast iron, brass, titanium, POM (Delrin), PA6, PA12, PC, ABS, PEEK, PLA, PETG, ASA
+  material_data("6061")   gives .name .density (g/cm3) .e_gpa .yield_mpa .made, for working out stiffness and strength
+
 AIR (noses point to -x, the air goes to +x)
   naca("2412", chord)   a sketch, leading edge at x = 0, chord along +x, thickness along y; 4 or 5 digits. Your own section: a list of
                         [x, y] from the tail over the top to the nose and back underneath, wherever a code is asked for
@@ -91,7 +100,8 @@ AIR (noses point to -x, the air goes to +x)
 
 PARTS, CHECKS AND MESSAGES
   part("lid", solid)   part("lid", solid, "#e08a3c")   print("text")
-  not_printed("motor")        parts of that name are only there to see and to check fits: bought hardware, stand-ins. Left out of prints and exports
+  not_printed("motor")        parts of that name are only there to see and to check fits: bought hardware, stand-ins. Left out of prints
+                              and print files; STEP export keeps every part
   check(condition, "message")   stops the build with your message when it is not so. Use it for what must hold at every slider setting:
                               check(clash(lid, base) < 0.01, "the lid runs into the base")
   clash(a, b)  shared volume    gap(a, b)  smallest distance    solid.bodies  separate pieces

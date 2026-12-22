@@ -7,6 +7,7 @@ pub mod attach;
 pub mod bambu;
 pub mod cfd;
 pub mod chats;
+pub mod engineering;
 pub mod export;
 pub mod faces;
 pub mod inspect;

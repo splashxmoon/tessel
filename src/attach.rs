@@ -78,6 +78,7 @@ pub fn keep(dir: &Path, name: &str, data: &[u8]) -> Result<Attachment, String> {
         );
         let part = Part {
             aid: false,
+            material: String::new(),
             name: String::new(),
             color: [150, 165, 190],
             mesh: mesh.clone(),

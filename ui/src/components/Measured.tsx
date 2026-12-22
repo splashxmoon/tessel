@@ -34,7 +34,7 @@ export function Measured({ model, density, unit, sel, onPick }: { model: ModelIn
   return (
     <>
       <dl className="facts">
-        {f.parts.length > 1 && one && <div><dt>{one.name}, solid</dt><dd>{(one.volume_mm3 / 1000 * density).toFixed(1)} g</dd></div>}
+        {f.parts.length > 1 && one && <div><dt>{one.name}, solid{one.material ? ` ${one.material}` : ""}</dt><dd>{(one.volume_mm3 / 1000 * (one.density ?? density)).toFixed(1)} g</dd></div>}
         <div><dt title="Where it balances">Centre of mass</dt><dd>{mid.map(n).join(", ")}</dd></div>
         {f.parts.filter((x) => x.loose.length > 1).map((x) => <div key={x.name}><dt>{x.name}</dt><dd data-warn>{x.loose.length} loose pieces</dd></div>)}
         {shown.map((k) => <div key={`${k.hole}${k.d}${k.long}`}><dt>{k.n > 1 ? `${k.n} × ` : ""}{k.hole ? "Hole" : "Round"} ⌀{length(k.d, unit)}</dt><dd>{length(k.long, unit)} long</dd></div>)}

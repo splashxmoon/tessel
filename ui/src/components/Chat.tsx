@@ -16,8 +16,8 @@ import { Mine, Words } from "./Words";
 
 /** Starts that fit any time. What is open adds its own. */
 const IDEAS = [
-  "A desk hook that clamps to a 25 mm table edge and holds a headset",
-  "A drip-free funnel with a 12 mm spout and air channels",
+  "A milled 6061 pillow block for a 6202 bearing, H7 seat, two M6 cap screws",
+  "A NEMA 17 motor mount bent from 2 mm steel sheet, with slotted holes for belt tension",
 ];
 const DRAWINGS = [
   "Draw a flange: 100 mm across, a 40 mm bore and six 9 mm bolt holes, with dimensions",
@@ -177,7 +177,7 @@ export function Chat({ items, chat, accounts, prefs, setPrefs, flat, draft, setD
         {!items.length && (
           <div className="chat-empty">
             <h2>{flat ? "What should we draw?" : "What should we make?"}</h2>
-            <p>{flat ? "Describe a drawing. The agent draws it with the same commands you use, on its own layers, and one undo takes it back." : "Describe a part. The agent models it, looks at the result, checks that it prints and tests airflow when it matters."} It starts from what you have open.</p>
+            <p>{flat ? "Describe a drawing. The agent draws it with the same commands you use, on its own layers, and one undo takes it back." : "Describe a part or an assembly. The agent models it for the way it is made, measures what you asked for, checks fits and tests airflow when it matters. Export STEP for your other CAD tools, or print it."} It starts from what you have open.</p>
             {(flat ? DRAWINGS : IDEAS).map((t) => <button key={t} onClick={() => put(t)}>{t}</button>)}
             {ideas.map((t) => <button key={t.label} title={t.ask} onClick={() => put(t.ask)}>{t.label}</button>)}
           </div>

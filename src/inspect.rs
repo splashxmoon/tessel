@@ -15,6 +15,9 @@ type P3 = [f64; 3];
 #[derive(Serialize, Clone)]
 pub struct PartFacts {
     pub name: String,
+    /// What it is made of and its density in g/cm3, when the script says so.
+    pub material: String,
+    pub density: Option<f64>,
     pub lo: P3,
     pub hi: P3,
     pub volume_mm3: f64,
@@ -147,8 +150,11 @@ fn part(p: &Part, s: &Manifold) -> PartFacts {
     if loose.len() < 2 {
         loose.clear();
     }
+    let made = crate::engineering::material(&p.material);
     PartFacts {
         name: p.name.clone(),
+        material: made.map(|m| m.name.to_string()).unwrap_or_default(),
+        density: made.map(|m| m.density),
         lo,
         hi,
         volume_mm3: volume,
@@ -417,14 +423,19 @@ impl Facts {
         let mut s = String::from("MEASURED");
         let many = self.parts.len() > 1;
         for p in self.parts.iter().take(30) {
+            let made = if p.material.is_empty() {
+                String::new()
+            } else {
+                format!(" in {}", p.material)
+            };
             s.push_str(&format!(
-                "\n{}: {} mm, from {} to {}, {:.2} cm³, {:.1} g solid, centre of mass {}",
+                "\n{}: {} mm, from {} to {}, {:.2} cm³, {:.1} g solid{made}, centre of mass {}",
                 p.name,
                 sized(p.lo, p.hi),
                 list(p.lo),
                 list(p.hi),
                 p.volume_mm3 / 1000.0,
-                p.volume_mm3 / 1000.0 * density,
+                p.volume_mm3 / 1000.0 * p.density.unwrap_or(density),
                 list(p.centre)
             ));
             if !p.loose.is_empty() {
@@ -675,6 +686,7 @@ fn view(
                     name: p.name.clone(),
                     color: p.color,
                     aid: p.aid,
+                    material: p.material.clone(),
                     mesh: Mesh::from_solid(&half),
                 });
             }

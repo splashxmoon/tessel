@@ -61,7 +61,7 @@ export type ModelInfo = {
 /** What the core measures on the finished model. */
 export type Round = { hole: boolean; diameter: number; from: Vec3; to: Vec3 };
 export type Facts = {
-  parts: { name: string; volume_mm3: number; centre: Vec3; loose: unknown[]; rounds: Round[] }[];
+  parts: { name: string; material?: string; density?: number | null; volume_mm3: number; centre: Vec3; loose: unknown[]; rounds: Round[] }[];
   clashes: { a: number; b: number; volume_mm3: number }[]; gaps: [number, number, number][];
   volume_mm3: number; centre: Vec3;
 };

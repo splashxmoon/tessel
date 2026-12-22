@@ -433,3 +433,31 @@ fn examples_hold_at_both_ends_of_every_slider() {
         }
     }
 }
+
+#[test]
+fn engineering_fits_and_materials_reach_the_script() {
+    // H7 on 35 mm is 0 to +25 µm; the script models the middle of the zone.
+    near(
+        volume(
+            "let f = iso_fit(\"H7/k6\", 35); check(f.kind == \"transition\", \"kind\"); cylinder(f.hole / 2, 10)",
+        ),
+        std::f64::consts::PI * (35.0125f64 / 2.0).powi(2) * 10.0,
+        // Facets take about 0.15 %.
+        30.0,
+    );
+    let m = build(
+        r#"part("block", box(10, 10, 10)); made_of("block", "6061");
+           part("pin", cylinder(2, 5).move(20, 0, 0));
+           check(material_data("304").density == 8.0, "304");"#,
+    );
+    assert_eq!(m.parts[0].material, "6061-T6 aluminium");
+    assert!(m.parts[1].material.is_empty());
+    let told = tessel::inspect::facts(&m).tell(1.24);
+    assert!(told.contains("2.7 g solid in 6061-T6 aluminium"), "{told}");
+    for bad in [
+        r#"part("a", box(1, 1, 1)); made_of("a", "cheese")"#,
+        r#"iso_fit("H7g6", 10); box(1, 1, 1)"#,
+    ] {
+        assert!(build_simple(bad).is_err());
+    }
+}
