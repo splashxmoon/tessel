@@ -182,12 +182,47 @@ fn results_come_back_in_model_axes_for_every_direction() {
             );
         }
         let lines = streamlines(&f, d, 40);
-        assert!(lines.len() > 30, "{d}: {} trails", lines.len());
+        assert!(lines.len() >= 36, "{d}: {} trails", lines.len());
         let far = lines
             .iter()
             .filter(|l| (l[l.len() - 1][axis] - l[0][axis]) * sign > 20.0)
             .count();
-        assert!(far > 20, "{d}: only {far} trails cross the tunnel");
+        assert!(far >= 30, "{d}: only {far} trails cross the tunnel");
+        // Smooth enough to draw as they are: no kinks, no long straight jumps.
+        let middle = [0.0, 0.0, 7.0];
+        let half = [10.0, 5.0, 7.0];
+        let (mut joints, mut sharp, mut wake) = (0, 0, 0);
+        for l in &lines {
+            // In the shadow of the body, within 12 mm behind it.
+            wake += l.iter().any(|p| {
+                let behind = (p[axis] - middle[axis]) * sign - half[axis];
+                behind > 0.0
+                    && behind < 12.0
+                    && (0..3).all(|k| k == axis || (p[k] - middle[k]).abs() < half[k])
+            }) as usize;
+            for w in l.windows(3) {
+                let a: [f32; 3] = std::array::from_fn(|k| w[1][k] - w[0][k]);
+                let b: [f32; 3] = std::array::from_fn(|k| w[2][k] - w[1][k]);
+                let size = |v: [f32; 3]| v.iter().map(|c| c * c).sum::<f32>().sqrt();
+                assert!(
+                    size(a).max(size(b)) < 2.1 * f.cell,
+                    "{d}: a jump of {} mm",
+                    size(b)
+                );
+                let cos =
+                    (a[0] * b[0] + a[1] * b[1] + a[2] * b[2]) / (size(a) * size(b)).max(1e-12);
+                let turn = cos.clamp(-1.0, 1.0).acos().to_degrees();
+                assert!(turn < 25.0, "{d}: a kink of {turn} degrees");
+                joints += 1;
+                sharp += (turn > 10.0) as usize;
+            }
+        }
+        assert!(
+            sharp * 100 <= joints,
+            "{d}: {sharp} of {joints} bends over 10 degrees"
+        );
+        // The eddies behind the body are drawn, not left empty.
+        assert!(wake >= 8, "{d}: only {wake} trails through the wake");
     }
 }
 

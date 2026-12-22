@@ -481,8 +481,8 @@ export function App() {
   // ---- Doing things ----
 
   const attempt = async (f: () => Promise<unknown>) => { try { await f(); } catch (e) { say(text(e), true); } };
-  const save = (kind: "script" | "stl" | "3mf" | "png" | "gcode", as = false) => attempt(async () => {
-    const ext = { script: "rhai", stl: "stl", "3mf": "3mf", png: "png", gcode: "gcode" }[kind];
+  const save = (kind: "script" | "step" | "stl" | "3mf" | "png" | "gcode", as = false) => attempt(async () => {
+    const ext = { script: "rhai", step: "step", stl: "stl", "3mf": "3mf", png: "png", gcode: "gcode" }[kind];
     const name = path?.split("/").pop()?.replace(/\.\w+$/, "") ?? "model";
     const to = kind === "script" && path && !as ? path : await pickSave(`${name}.${ext}`);
     if (!to) return;
@@ -634,7 +634,7 @@ export function App() {
     DIST: () => setEyes({ measure: true }), SECTION: () => setEyes({ cutting: !eyes.cutting }), SIZES: () => setEyes({ sizes: !eyes.sizes }),
     ZOOM: () => view.current?.fit(), TOP: side("top"), BOTTOM: side("bottom"), FRONT: side("front"), BACK: side("back"), LEFT: side("left"), RIGHT: side("right"), PERSPECTIVE: () => setEyes({ flat: !eyes.flat }),
     FACES: () => tools.setAim("face"), EDGES: () => tools.setAim("edge"), PIECES: () => tools.setAim("piece"), PARTS: () => tools.setAim("part"),
-    SAVE: () => void save("script"), OPEN: () => void open(), NEW: newPart, EXPORT: () => void save("3mf"), STL: () => void save("stl"), PRINT: () => setMode("print"),
+    SAVE: () => void save("script"), OPEN: () => void open(), NEW: newPart, EXPORT: () => void save("3mf"), STL: () => void save("stl"), STEP: () => void save("step"), PRINT: () => setMode("print"),
   };
   // Next things to ask for: only what fits the workspace on screen.
   const ideas: Idea[] = error || (flat ? !engine.doc.ents.length : !model?.parts.length) ? [] : flat ? [
@@ -779,6 +779,7 @@ export function App() {
     { group: "File", label: "Open a model", icon: Icons.open, off: locked, run: () => void open() },
     { group: "File", label: "Open a DXF drawing", icon: Icons.open, off: locked, run: () => void openDrawing() },
     { group: "File", label: "Save the model", icon: Icons.save, run: () => void save("script") },
+    { group: "File", label: "Export STEP", icon: Icons.save, off: !model, run: () => void save("step") },
     { group: "File", label: "Export 3MF", icon: Icons.save, off: !model, run: () => void save("3mf") },
     { group: "File", label: "Export STL", icon: Icons.save, off: !model, run: () => void save("stl") },
     { group: "File", label: "Export picture", icon: Icons.save, words: "png image", off: !model, run: () => void save("png") },
@@ -835,7 +836,8 @@ export function App() {
             { label: "Examples", icon: Icons.layers, submenu: examples, disabled: locked },
             { label: "Save", icon: Icons.save, shortcut: "⌘S", divider: true, onSelect: () => save("script") },
             { label: "Save as", shortcut: "⇧⌘S", onSelect: () => save("script", true) },
-            { label: "Export 3MF", description: "For slicers, keeps parts and colours", divider: true, disabled: !model, onSelect: () => save("3mf") },
+            { label: "Export STEP", description: "For SolidWorks, Fusion, Inventor, Onshape and FreeCAD, with every part named", divider: true, disabled: !model, onSelect: () => save("step") },
+            { label: "Export 3MF", description: "For slicers, keeps parts and colours", disabled: !model, onSelect: () => save("3mf") },
             { label: "Export STL", disabled: !model, onSelect: () => save("stl") },
             { label: "Export picture", disabled: !model, onSelect: () => save("png") },
           ]} />
