@@ -16,5 +16,5 @@ let lip = rect(wall, 24).move(wall / 2, 12);
 let profile = (base + spine + shelf + lip).fillet(1.2);
 
 let stand = profile.extrude(width);
-let cable = cylinder(7, 40).rotate(0, 90, 0).move(-10, 16, width / 2);
-stand - cable
+// A slot through the lip for the charging cable.
+stand - box(20, 40, 14).move(wall + 5, 29, width / 2 - 7)

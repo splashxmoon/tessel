@@ -1,0 +1,13 @@
+[package]
+name = "tessel-dev"
+version = "0.1.0"
+edition = "2024"
+description = "Serves the core to the interface in a browser, for development only"
+
+[dependencies]
+tessel = { path = ".." }
+tiny_http = "0.12"
+serde_json = "1"
+
+[lints]
+workspace = true

@@ -1,0 +1,65 @@
+/* The Print tab. Spaces, type and corners come from styles.css; the number
+   after each is what it falls back to. */
+.side.print { padding: 0; }
+.print-setup { display: grid; grid-template-columns: minmax(0, 1fr) 104px; gap: var(--s-4, 8px); }
+.my-printer .card { gap: var(--s-4, 8px); }
+.connect-link { display: inline-flex; align-items: center; gap: var(--s-3, 6px); min-height: 24px; }
+.connect-link svg { width: 16px; height: 16px; }
+.temps i { font-style: normal; font-weight: 400; color: var(--aui-muted); }
+.ams { display: flex; flex-wrap: wrap; gap: var(--s-2, 4px) var(--s-5, 12px); }
+.ams li { display: flex; align-items: center; gap: var(--s-3, 6px); font-size: var(--t-2, 12px); }
+.ams [data-off] { color: var(--aui-muted); }
+
+.pieces { display: flex; flex-direction: column; gap: var(--s-1, 2px); margin: 0 -6px; max-height: 260px; overflow-y: auto; scrollbar-width: thin; }
+.pieces li { display: flex; align-items: center; gap: var(--s-4, 8px); padding: 2px 6px; border-radius: var(--r-2, 10px); }
+.pieces li:has(.piece:not(:disabled)):hover { background: var(--hover, color-mix(in srgb, var(--aui-ink) 5%, transparent)); }
+.pieces li[data-on] { background: var(--soft); }
+.pieces li[data-off] .piece { opacity: 0.55; }
+.pieces input[type="checkbox"] { width: 16px; height: 16px; margin: 0; accent-color: var(--aui-ink); flex: none; }
+.piece { flex: 1; min-width: 0; border: 0; background: none; padding: var(--s-2, 4px) 0; text-align: left; display: flex; flex-direction: column; }
+.piece > span { display: flex; align-items: center; gap: var(--s-3, 6px); min-width: 0; }
+.piece b { font-weight: 550; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.piece small { font-size: var(--t-2, 12px); color: var(--aui-muted); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.count { display: flex; align-items: center; flex: none; background: var(--soft); border-radius: var(--r-1, 6px); }
+.pieces [data-on] .count { background: var(--aui-surface); }
+.count button { border: 0; background: none; width: 26px; height: 26px; padding: 0; border-radius: var(--r-1, 6px); font-size: var(--t-4, 15px); }
+.count button:hover:not(:disabled) { background: var(--hover, color-mix(in srgb, var(--aui-ink) 8%, transparent)); }
+.count button:disabled { opacity: 0.35; }
+.count input { width: 26px; border: 0; background: none; padding: 0; text-align: center; font-variant-numeric: tabular-nums; user-select: text; }
+
+.lay { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s-3, 6px); }
+.turns { display: flex; background: var(--soft); border-radius: var(--r-2, 10px); }
+.turns button { border: 0; background: none; height: 30px; padding: 0 9px; border-radius: var(--r-2, 10px); display: flex; align-items: center; gap: 3px; font-size: var(--t-2, 12px); font-weight: 600; }
+.turns button:hover { background: var(--hover, color-mix(in srgb, var(--aui-ink) 8%, transparent)); }
+.turns svg { width: 14px; height: 14px; }
+
+.settings > div { display: flex; flex-direction: column; gap: var(--s-1, 2px); }
+.print .section .section { border-top: 0; padding-top: 0; }
+.print .section .section h3 { font-weight: 500; }
+
+.print .issues .row { margin-top: var(--s-3, 6px); align-items: center; }
+.print .issues li > div { min-width: 0; }
+.issues [data-level="info"] .issue-icon { background: var(--soft); color: var(--aui-muted); }
+.show { min-height: 24px; }
+.show[aria-pressed="true"] { color: var(--aui-ink); }
+
+.takes { display: grid; grid-template-columns: repeat(3, auto); justify-content: space-between; gap: var(--s-4, 8px); }
+.takes b { display: block; font-size: var(--t-4, 15px); font-weight: 600; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.takes span { color: var(--aui-muted); font-size: var(--t-2, 12px); }
+.lines { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; }
+.lines th { font-weight: 500; font-size: var(--t-2, 12px); color: var(--aui-muted); padding: 0 0 var(--s-2, 4px); }
+.lines td { padding: var(--s-2, 4px) 0; border-top: 1px solid var(--aui-border); }
+.lines :is(th, td) { text-align: right; }
+.lines :is(th, td):first-child { text-align: left; }
+.lines i { display: inline-block; width: 12px; height: 4px; border-radius: 2px; margin-right: var(--s-4, 8px); vertical-align: middle; }
+.price { display: flex; justify-content: space-between; align-items: center; gap: var(--s-4, 8px); }
+.price span { display: flex; align-items: center; gap: var(--s-3, 6px); color: var(--aui-muted); font-size: var(--t-2, 12px); }
+.price input { width: 64px; height: 26px; border: 0; background: var(--soft); border-radius: var(--r-1, 6px); padding: 0 8px; text-align: right; color: var(--aui-ink); font-size: var(--t-3, 13px); font-variant-numeric: tabular-nums; user-select: text; }
+
+/* What to do next, always in sight. */
+.next { flex: none; padding: var(--s-5, 12px) var(--s-6, 16px) var(--s-6, 16px); border-top: 1px solid var(--aui-border); display: flex; flex-direction: column; gap: var(--s-4, 8px); }
+.next > p { color: var(--aui-muted); }
+.next > div { display: flex; align-items: center; gap: var(--s-4, 8px); }
+.next > div > .ui-button:first-child { flex: 1; }
+.howto { margin: 0; padding-left: 18px; display: flex; flex-direction: column; gap: var(--s-2, 4px); }
+.outcome { border-top: 1px solid var(--aui-border); padding-top: 10px; }

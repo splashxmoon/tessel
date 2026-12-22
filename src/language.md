@@ -4,34 +4,120 @@ PARAMETERS (each becomes a slider)
   param("width", 40.0, 10.0, 120.0)     name, default, min, max -> decimal
   count("holes", 4, 1, 12)              the same, a whole number
 
-SOLIDS (centred in x and y, sitting on z = 0; sphere and torus are centred on the origin)
+SOLIDS (centred in x and y, sitting on z = 0; sphere and torus are centred on the origin). r is a RADIUS here; every hole below takes a DIAMETER.
   box(x, y, z)          rounded_box(x, y, z, r)  upright edges rounded     soft_box(x, y, z, r)  all edges rounded
   cylinder(r, h)        cone(r_bottom, r_top, h)       tube(r_outer, r_inner, h)
   sphere(r)             torus(r_ring, r_tube)
-  thread(diameter, pitch, length)       rounded screw thread; for a nut, cut thread(d + 0.4, pitch, length)
+  wedge(x, y, z)        a ramp, high at the left (-x); a thin one is a gusset       pyramid(sides, r, h)
+  strut([x, y, z], [x, y, z], r)        a round bar with round ends between two points
+  spring(r_coil, r_wire, pitch, turns)        a coil of round wire
   gyroid(x, y, z, cell, wall)           porous lattice block
-  hull([a, b, ...])     union([a, b, ...])
+  hull([a, b, ...])     union([a, b, ...])      nothing()   an empty solid
 
 SKETCHES (flat outlines in x, y, centred on the origin)
-  circle(r)   rect(w, h)   rounded_rect(w, h, r)   polygon([[x, y], ...])
-  naca("2412", chord)   leading edge at x = 0, chord along +x, thickness along y
-  gear(module, teeth)   mesh two gears at a distance of module * (teeth1 + teeth2) / 2
-  a + b, a - b, a & b, .move(x, y), .rotate(deg), .offset(d), .fillet(r)
+  circle(r)   ellipse(rx, ry)   rect(w, h)   rounded_rect(w, h, r)   slot(length, width)  round ends, length over all
+  hexagon(flats)   polygon([[x, y], ...])   teardrop(r)  a hole that prints lying down: its point is +y
+  honeycomb(w, h, cell, wall)   the hexagon holes that fit in w x h, to cut as a vent or grille
+  path([x, y]).line([x, y]).arc([x, y], r).close()   drawn point by point: .arc(end, r) curves to the left with radius r, to the
+                        right when r < 0; .arc(middle, end) goes through a point; .spline([[x, y], ...]) runs smoothly through points.
+                        End with .close() for an outline, or .thicken(width) for a strip along an open line
+  svg(d, width)         outline from SVG path data: d is a path's d="..." or a list of them; width in mm, height follows,
+                        turned upright and centred. svg(d, width, [x, y, w, h]) takes the viewBox as what is width wide and
+                        centred, so paths of one logo made one by one still line up (use - to cut one from another)
+  gear(module, teeth)   20 degree involute; mesh two at a distance of module * (teeth1 + teeth2) / 2, one turned half a tooth
+  ring_gear(module, teeth, rim)   teeth inside; a gear runs in it at module * (ring - gear) / 2      rack(module, teeth, base)
+  text("Hello", size)   bold letters, size being the height of a capital; .extrude() them, then join or cut
+  a + b, a - b, a & b, hull([a, b]), .move(x, y), .rotate(deg), .scale(k), .mirror_x(), .mirror_y(), .offset(d), .fillet(r)
+  .repeat(n, dx, dy)   .around(n)   .width .height .area
   .extrude(h)   .extrude(h, twist_degrees, top_scale)   .revolve()   .revolve(deg)
+  .sweep([[x, y, z], ...])   carries the sketch along a smooth curve through the points (handles, cables); last point = first makes a ring
+  .sweep([[x, y, z], ...], bend)   straight legs with true bends of that radius (pipes, tube frames)
+  loft([sketch, ...], [z, ...])   blends from one outline to the next; each sketch without holes: subtract a second loft to hollow it
   revolve spins around the vertical axis: sketch x is the radius, sketch y becomes z.
 
 COMBINING AND PLACING SOLIDS (each returns a new solid)
-  a + b joins, a - b cuts, a & b keeps the overlap
-  .move(x, y, z)  .rotate(x, y, z)  .scale(k)  .scale(x, y, z)  .mirror_x()  .mirror_y()  .mirror_z()
+  a + b joins, a - b cuts, a & b keeps the overlap. + and - bind tighter than &, so write (a & b) + c
+  .move(x, y, z)  .rotate(x, y, z)  about the ORIGIN, x first, then y, then z: rotate before you move. cylinder(r, h).rotate(0, 90, 0) runs
+                  from x = 0 to x = h; .rotate(90, 0, 0) runs it from y = 0 to y = -h
+  .at(p, n)             stands a solid made at the origin on point p with its z axis along n: cylinder(3, 9).at([20, 0, 5], [1, 0, 0])
+  .scale(k)  .scale(x, y, z)  .mirror_x()  .mirror_y()  .mirror_z()
+  .shell(wall)          hollow, closed all round. .shell(wall, [x, y, z], [nx, ny, nz]) leaves the face there open. For simple solids:
+                        do it before holes and roundings
   .on_bed()             centre it and drop it onto z = 0
-  .repeat(n, dx, dy, dz)   .around(n)   n copies spaced around the z axis
+  .repeat(n, dx, dy, dz)   .grid(nx, ny, dx, dy)  centred   .around(n)   n copies spaced around the z axis
+                        Repeat one cutter and subtract once; subtracting in a loop is slow
   .width .depth .height .volume .min_x .max_x .min_y .max_y .min_z .max_z
 
-PARTS AND MESSAGES
+WORKING ON A FACE OR AN EDGE (p = [x, y, z], a point on it where it is now; n = [nx, ny, nz], the way the face looks)
+  .round_edges("top", r)   .bevel_edges("bottom", size)   the outside edges "top", "bottom", "vertical" or "all"
+  .round_edges([p, ...], r)   .bevel_edges([p, ...], size)   the edges at those points, each with all it runs on into smoothly;
+                              outside edges are cut, inside corners are filled
+  .push_face(p, n, d)         pull a face out by d, or press it in when d < 0; a round hole or a cylinder changes its radius
+  .hole(p, n, diameter)       right through; .hole(p, n, diameter, depth) stops
+  .counterbore(p, n, diameter, depth, wide, deep)   .countersink(p, n, diameter, depth, wide)   depth 0 goes right through
+  .engrave("text", p, n, size, depth)   letters cut into a face, upright and the right way round; depth < 0 raises them
+  .keep_side(p, n)            cut flat at p and keep the side n looks to
+  These find the nearest face or edge, so write the point with the same sizes the shape uses: [0, -y / 2, z] stays right when y changes.
+
+STANDARD HARDWARE (sizes "M2" "M2.5" "M3" "M4" "M5" "M6" "M8" "M10" "M12"; use these, never sizes from memory)
+  .screw_hole(p, n, "M4", kind)   .screw_hole(p, n, "M4", kind, depth)   the right hole for a real screw, through unless depth is given:
+      "clear" passes freely   "close" passes closely   "cap" with room for a socket head   "countersunk" for a flat head
+      "tap" the screw cuts its own thread in plastic, M5 at most   "insert" for a heat-set insert   "thread" drill size for a cut thread
+  screw_cut("M4", kind, depth)    the same as a cutter: mouth at z = 0, going down        nut_trap("M4")  nut_trap("M4", depth)   a hexagon
+      pocket, going down      bearing_seat("608")   a pocket with a shoulder for a bearing, going down
+  boss("M3", height, kind)        a post with its hole at the top, for "insert", "tap" or "clear"
+  screw("M4", length)  screw("M4", length, "countersunk")  or "hex": head up, underside at z = 0      nut("M4")   washer("M4")
+  bearing("608")   623 624 625 608 6000-6004 6200-6203. Show hardware as parts of their own to check it fits, and mark them not_printed()
+  metric("M4")  gives .d .pitch .close .clear .tap .head_d .head_h .key .nut .nut_h .washer_d .washer_h .sunk_d .insert_d
+  bearing_size("608")  gives .bore .od .width
+  metric_thread("M8", length)     a real outside thread; metric_thread(d, pitch, length) for any size
+  thread_cut("M8", length)        what to subtract for its nut, 0.4 mm looser; thread_cut(d, pitch, length, looser)
+  screw_thread(diameter, pitch, length)   a rounder thread for jars and knobs; its nut: cut screw_thread(d + 0.4, pitch, length)
+  fit("slide")                    printed clearance on a DIAMETER or width: "press" 0.05, "snug" 0.2, "slide" 0.3, "loose" 0.5
+  snap_hook(length, width, thick, catch)   a spring arm standing up, catching towards +x, root rounded, underside of the catch at z = length
+  snap_strain(length, thick, catch)   its strain in percent: keep below 1.5 for one use, 0.9 for daily use in PLA or PETG
+  oring_groove(r, cord)           a face groove going down from z = 0 for 1.78, 2.62 or 3.53 mm cord
+
+AIR (noses point to -x, the air goes to +x)
+  naca("2412", chord)   a sketch, leading edge at x = 0, chord along +x, thickness along y; 4 or 5 digits. Your own section: a list of
+                        [x, y] from the tail over the top to the nose and back underneath, wherever a code is asked for
+  wing([[y, chord, back, up, twist, "2412"], ...])   one side of a wing through stations going outwards along +y: back moves the leading
+                        edge to +x, up is dihedral, twist > 0 lifts the nose. The other side is its .mirror_y()
+  wing_size([...the same stations])   gives .area .span .aspect .mac .mac_x .mac_y .quarter_x for that one side
+  propeller([[radius, chord, angle], ...], blades, hub_r, hub_h, "4412")   turns anticlockwise seen from above and blows down;
+                        angle for a pitch P is atan(P / (2 * PI * radius)); start inside the hub
+  nose("ogive", length, r)   or "von karman", "haack", "elliptic", "cone": tip up        naca_duct(length, width, depth)   an inlet to cut
+                        into a flat top at z = 0, lip at x = 0
+
+PARTS, CHECKS AND MESSAGES
   part("lid", solid)   part("lid", solid, "#e08a3c")   print("text")
+  not_printed("motor")        parts of that name are only there to see and to check fits: bought hardware, stand-ins. Left out of prints and exports
+  check(condition, "message")   stops the build with your message when it is not so. Use it for what must hold at every slider setting:
+                              check(clash(lid, base) < 0.01, "the lid runs into the base")
+  clash(a, b)  shared volume    gap(a, b)  smallest distance    solid.bodies  separate pieces
+  made("leg", 2)              the second part named "leg" so far; redo("leg", 2, solid) puts another solid in its place (add a colour
+                              to change that too), drop_part("leg", 2) takes it out,
+                              rename_part("leg", 2, "back leg") names it. The number can be left out for the first
 
 LANGUAGE (Rhai)
   let x = 1.0;   x += 2.0;   if a > b { } else { }   for i in 0..6 { }   fn rib(h) { box(2, 20, h) }
   Functions cannot see outer variables: pass everything in as arguments.
   7 / 2 is 3.5. sin, cos, tan take radians; sind, cosd, tand take degrees. PI is a constant. x.to_int() makes a whole number.
-  To cut cleanly, let the cutter stick out past the surface by 1 mm on each side.
+  These words cannot name a variable: case, thread, module, default, with, new, shared, match, use, var, static, go, sync, async, await.
+  To cut cleanly, let the cutter stick out past the surface by 1 mm on each side. To join, let shapes overlap a little rather than just touch.
+
+EXAMPLE: a bearing block, bolted down, with its bearing shown in place
+  let w = param("width", 60.0, 50.0, 100.0);
+  let axis = param("shaft height", 30.0, 22.0, 60.0);
+  let deep = 20.0;
+  let b = bearing_size("608");
+  let block = rounded_box(w, deep, 10, 4) + box(b.od + 12, deep, axis) + cylinder(b.od / 2 + 6, deep).at([0, deep / 2, axis], [0, -1, 0]);
+  block = block.bevel_edges("bottom", 0.6);
+  // Seat from the front, open behind so the bearing can be pushed out.
+  block -= bearing_seat("608").at([0, -deep / 2, axis], [0, -1, 0]) + cylinder(b.od / 2 - 2, 60).at([0, 30, axis], [0, -1, 0]);
+  for x in [-1, 1] { block = block.screw_hole([x * (w / 2 - 7), 0, 10], [0, 0, 1], "M4", "cap"); }
+  let race = bearing("608").at([0, -deep / 2 + b.width, axis], [0, -1, 0]);
+  check(clash(block, race) < 0.01, "the bearing does not fit its seat");
+  part("block", block, "#7aa2d6");
+  part("608 bearing", race, "#c9ccd1");
+  not_printed("608 bearing");

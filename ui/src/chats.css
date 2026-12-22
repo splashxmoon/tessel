@@ -1,0 +1,85 @@
+/* Past chats. The variables are the shared ones; each has its value beside it for a page without them. */
+.chat-bar { display: flex; align-items: center; justify-content: space-between; gap: var(--s-3, 6px); padding: 0 var(--s-5, 12px) var(--s-3, 6px); flex: none; }
+.chat-past { min-width: 0; display: flex; }
+.chat-title { display: flex; align-items: center; gap: var(--s-3, 6px); min-width: 0; min-height: 28px; padding: 0 var(--s-4, 8px); margin-left: -2px; border: 0; border-radius: var(--r-1, 6px); background: none; color: var(--aui-muted); font-size: var(--t-3, 13px); }
+.chat-title:hover, .chat-title[aria-expanded="true"] { background: var(--hover, var(--soft)); color: var(--aui-ink); }
+.chat-title > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.chat-title > svg { flex: none; }
+.chat-dot { width: 7px; height: 7px; flex: none; border-radius: var(--r-full, 999px); background: var(--accent); }
+
+.chat-strip { display: flex; align-items: center; gap: var(--s-4, 8px); flex: none; margin: 0 var(--s-5, 12px) var(--s-4, 8px); padding: var(--s-4, 8px) var(--s-5, 12px); border-radius: var(--r-2, 10px); background: var(--soft); font-size: var(--t-3, 13px); }
+.chat-strip p { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.chat-strip b { font-weight: 600; }
+.chat-strip .link { flex: none; }
+
+.ui-pop.chats { padding: 0; overflow: hidden; }
+.chats-in { display: flex; flex-direction: column; max-height: min(560px, calc(100vh - 130px)); font-size: var(--t-3, 13px); }
+.chats-in > .ui-tf { margin: var(--s-4, 8px) var(--s-4, 8px) 0; }
+.chats-top { display: flex; align-items: center; gap: var(--s-3, 6px); padding: var(--s-4, 8px) var(--s-4, 8px) 0; font-weight: 600; }
+.chats-top small { display: block; font-size: var(--t-2, 12px); font-weight: 400; color: var(--aui-muted); }
+.chats-list { flex: 1; min-height: 0; overflow-y: auto; padding: var(--s-3, 6px) var(--s-3, 6px) var(--s-5, 12px); mask-image: linear-gradient(#000 calc(100% - 20px), transparent); scrollbar-width: thin; outline: none; }
+.chats-list h3 { padding: var(--s-4, 8px) var(--s-4, 8px) var(--s-2, 4px); font-size: var(--t-2, 12px); font-weight: 500; color: var(--aui-muted); }
+.chats-none { padding: var(--s-6, 16px) var(--s-4, 8px); color: var(--aui-muted); text-align: center; overflow-wrap: anywhere; }
+.chats-row { display: flex; align-items: center; gap: var(--s-1, 2px); padding-right: var(--s-2, 4px); border-radius: var(--r-2, 10px); }
+.chats-row:hover, .chats-row:focus-within { background: var(--hover, var(--soft)); }
+.chats-row[data-here] { background: var(--soft); }
+.chats-row > button[data-row] { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: var(--s-1, 2px); padding: var(--s-3, 6px) var(--s-4, 8px); border: 0; border-radius: var(--r-2, 10px); background: none; color: inherit; text-align: left; }
+.chats-row > button[data-row]:focus-visible { outline-offset: -2px; }
+.chats-row > .link { padding: var(--s-2, 4px); white-space: nowrap; }
+.chats-line { display: flex; align-items: center; gap: var(--s-4, 8px); }
+.chats-line b { flex: 1; min-width: 0; font-weight: 500; }
+.chats-line time { flex: none; font-size: var(--t-2, 12px); color: var(--aui-muted); font-variant-numeric: tabular-nums; }
+.chats-line b, .chats-say { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.chats-say { font-size: var(--t-2, 12px); color: var(--aui-muted); }
+.chats-name { width: 100%; height: 34px; padding: 0 var(--s-4, 8px); border: 0; border-radius: var(--r-2, 10px); background: var(--aui-surface); box-shadow: inset 0 0 0 1px var(--aui-ink); color: inherit; font: inherit; user-select: text; }
+.chats-name:focus-visible { outline: none; }
+.chats-foot { flex: none; padding: var(--s-3, 6px); border-top: 1px solid var(--aui-border); color: var(--aui-muted); }
+.chats-foot p { display: flex; gap: var(--s-4, 8px); padding: var(--s-3, 6px) var(--s-4, 8px); }
+.chats-foot p > span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.chats-foot .link { color: var(--aui-ink); }
+.chats-foot > button { display: flex; align-items: center; gap: var(--s-4, 8px); width: 100%; min-height: 30px; padding: 0 var(--s-4, 8px); border: 0; border-radius: var(--r-2, 10px); background: none; color: inherit; }
+.chats-foot > button:hover { background: var(--hover, var(--soft)); }
+.chats-foot > button > span { margin-left: auto; font-variant-numeric: tabular-nums; }
+.chats-foot svg { width: 15px; height: 15px; }
+/* The field's own edge shows the focus. */
+.chats .ui-tf__input:focus-visible { outline: none; }
+
+/* Messages. */
+.chat .chat-log { display: block; padding: 0; outline-offset: -3px; border-radius: var(--r-2); mask-image: linear-gradient(#000 calc(100% - 12px), transparent); }
+.chat-in { display: flex; flex-direction: column; gap: var(--s-5); min-height: 100%; padding: var(--s-3) var(--s-6) var(--s-6); }
+.chat-in > * { flex-shrink: 0; max-width: 100%; min-width: 0; }
+.chat-in > .say-You { max-width: 88%; }
+.say > * { min-width: 0; max-width: 100%; }
+.say h3 { margin-top: var(--s-3); }
+.say h3:first-child { margin-top: 0; }
+.say ol { display: flex; flex-direction: column; gap: var(--s-2); margin: 0; padding-left: 20px; }
+.say li::marker { color: var(--aui-muted); font-variant-numeric: tabular-nums; }
+.say li[data-deep] { margin-left: var(--s-6); list-style: circle; }
+.say a { color: inherit; text-decoration: underline; text-decoration-color: var(--aui-muted); text-underline-offset: 2px; cursor: pointer; border-radius: 3px; }
+.say a:hover { text-decoration-color: currentColor; }
+.say blockquote { margin: 0; padding-left: var(--s-5); border-left: 2px solid var(--aui-border-strong); color: var(--aui-muted); }
+.say hr { width: 100%; height: 1px; margin: var(--s-2) 0; border: 0; background: var(--aui-border); }
+.say-table { overflow-x: auto; scrollbar-width: thin; border-radius: var(--r-2); box-shadow: inset 0 0 0 1px var(--aui-border); }
+.say-table table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; }
+.say-table th, .say-table td { padding: var(--s-3) var(--s-5); text-align: left; vertical-align: top; overflow-wrap: normal; }
+.say-table th { font-weight: 600; }
+.say-table td { border-top: 1px solid var(--aui-border); }
+.say-mine { white-space: pre-wrap; }
+.say-mine[data-folded] { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 7; overflow: hidden; }
+.say-more { align-self: flex-start; }
+.say .file { max-width: 172px; }
+.say-error { align-items: flex-start; }
+.say-stopped { color: var(--aui-muted); }
+
+/* Steps: a plain name, with the outcome under it. */
+.chat .ui-tcl__main { flex-direction: column; align-items: stretch; gap: 0; line-height: 1.4; }
+.chat .ui-tcl__name { max-width: 100%; padding: 0; background: none; font: 500 var(--t-3)/1.4 var(--aui-font); }
+.chat .ui-tcl__summary { flex: none; font-size: var(--t-2); }
+
+.chat .writing pre { height: auto; max-height: 126px; justify-content: flex-start; }
+.chat .queued { align-items: center; gap: var(--s-4); padding: var(--s-3) var(--s-3) var(--s-3) var(--s-5); }
+.chat .queued span { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; white-space: normal; overflow-wrap: anywhere; }
+.chat .queued .link { flex: none; }
+.chat .ideas button { min-height: 26px; padding: var(--s-1) var(--s-4); font-size: var(--t-2); }
+/* Code in a block has the block's ground, not a pill of its own. */
+.chat pre code { padding: 0; background: none; }

@@ -1,0 +1,154 @@
+/** Every command, typed as someone would, with what it should leave behind; then undone and redone. */
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { COMMANDS, Engine, LTYPES, type Doc } from "./commands.ts";
+import * as G from "./geom.ts";
+import type { Ent } from "./geom.ts";
+import { RIBBON } from "./ribbon.ts";
+
+type Of<T extends Ent["t"]> = Extract<Ent, { t: T }>;
+const all = <T extends Ent["t"]>(e: Engine, t: T) => e.doc.ents.filter((x) => x.t === t) as Of<T>[], last = (e: Engine) => e.doc.ents.at(-1)!;
+const near = (a: number, b: number, d = 1e-6) => Math.abs(a - b) < d, at = (p: G.P, x: number, y: number) => near(p[0], x) && near(p[1], y);
+const said = (e: Engine, w: RegExp) => e.log.some((l) => w.test(l.text));
+// A plate with a hole, two lines that would meet, and a symbol with a blank to fill in.
+const PLATE = "REC 0,0 40,20\nC 20,10 5", LINES = "L 60,0 100,0 ;\nL 60,10 60,40 ;", TAG = "ATTDEF\nNUMBER\nWhich number\n7\n0,50 3\nC 0,45 2\nB\nTag\nALL ; 0,45";
+/** set up, what is typed, and whether it worked; "still" for commands that leave the drawing alone. */
+const CASES: Record<string, [string, string, (e: Engine, was: Doc) => unknown, "still"?]> = {
+  LINE: ["", "L 0,0 10,0 @5<90 C", (e) => all(e, "line").length === 3],
+  PLINE: ["", "PL 0,0 W 2 10,0 A 10,10 L 0,10 C", (e) => { const p = all(e, "pline")[0]; return p.w === 2 && p.closed && near(p.bulge[1], 1); }],
+  CIRCLE: ["", "C 3P 5,0 0,5 -5,0", (e) => { const c = all(e, "circle")[0]; return at(c.c, 0, 0) && near(c.r, 5); }],
+  ARC: ["", "A 10,0 0,10 -10,0", (e) => { const a = all(e, "arc")[0]; return near(a.r, 10) && near(G.length(a), Math.PI * 10); }],
+  RECTANG: ["", "REC C 2 0,0 20,10", (e) => near(G.area(last(e)), 200 - 4 * 2)],
+  POLYGON: ["", "POL 6 0,0 I 10", (e) => all(e, "pline")[0].pts.length === 6 && near(G.length(last(e)), 60)],
+  ELLIPSE: ["", "EL 0,0 20,0 5", (e) => { const x = all(e, "ellipse")[0]; return at(x.c, 10, 0) && near(x.ratio, 0.5); }],
+  SPLINE: ["", "SPL 0,0 10,10 20,0 ;", (e) => all(e, "spline")[0].pts.length === 3],
+  XLINE: ["", "XL H 0,5 ;", (e) => all(e, "xline")[0].a[1] === all(e, "xline")[0].b[1]],
+  RAY: ["", "RAY 0,0 1,1 ;", (e) => all(e, "xline")[0].ray],
+  POINT: ["", "PO 3,4 ;", (e) => at(all(e, "point")[0].at, 3, 4)],
+  DIVIDE: ["L 0,0 30,0 ;", "DIV 10,0 3", (e) => all(e, "point").length === 2],
+  MEASURE: ["L 0,0 30,0 ;", "ME 10,0 10", (e) => all(e, "point").length >= 2],
+  HATCH: [PLATE, "H 2,2 ;", (e) => { const h = all(e, "hatch")[0]; return h.loops.length === 2 && near(G.area(h), 800 - Math.PI * 25, 0.5); }],
+  BOUNDARY: [PLATE, "BO 2,2 ;", (e) => all(e, "pline").length > 1],
+  DONUT: ["", "DO 4 8 0,0 ;", (e) => e.doc.ents.length > 0],
+  REVCLOUD: ["", "REVCLOUD 0,0 60,40", (e) => all(e, "pline")[0].bulge.every((b) => b !== 0)],
+  MOVE: [PLATE, "M 20,5 ; 0,0 @10,5", (e) => at(all(e, "circle")[0].c, 30, 15)],
+  COPY: [PLATE, "CO 20,5 ; 0,0 A 4 50,0", (e) => all(e, "circle").length === 4 && at(all(e, "circle")[3].c, 170, 10)],
+  ROTATE: [LINES, "RO 80,0 ; 60,0 R 0 90", (e) => at(all(e, "line")[0].b, 60, 40)],
+  SCALE: [LINES, "SC 80,0 ; 60,0 R 40 20", (e) => at(all(e, "line")[0].b, 80, 0)],
+  MIRROR: [LINES, "MI 80,0 ; 50,0 50,10 N", (e) => all(e, "line").length === 3 && last(e).t === "line" && at((last(e) as Of<"line">).a, 40, 0)],
+  OFFSET: [PLATE, "O 2 25,10 30,10 ;", (e) => near((last(e) as Of<"circle">).r, 7)],
+  TRIM: ["L 0,0 100,0 ;\nL 40,-10 40,10 ;", "TR 80,0 ;", (e) => at(all(e, "line")[0].b, 40, 0)],
+  EXTEND: ["L 0,0 30,0 ;\nL 40,-10 40,10 ;", "EX 28,0 ;", (e) => at(all(e, "line")[0].b, 40, 0)],
+  FILLET: [LINES, "F R 5 80,0 60,30", (e) => near(all(e, "arc")[0].r, 5) && at(all(e, "line")[0].a, 65, 0)],
+  CHAMFER: [LINES, "CHA D 4 6 80,0 60,30", (e) => at(all(e, "line")[0].a, 64, 0) && at(all(e, "line")[1].a, 60, 6)],
+  STRETCH: [PLATE, "S C:50,30:30,-5 ; 40,0 @10,0", (e) => near(G.area(all(e, "pline")[0]), 1000)],
+  ARRAY: ["C 0,0 2", "AR L ; PO 0,20 4 ; ; ;", (e) => all(e, "circle").length === 4],
+  ARRAYRECT: ["C 0,0 2", "ARRAYRECT L ; 3 2 10 20", (e) => all(e, "circle").length === 6],
+  ARRAYPOLAR: ["C 10,0 2", "ARP L ; 0,0 6 ;", (e) => all(e, "circle").length === 6 && all(e, "circle").every((c) => near(G.len(c.c), 10))],
+  ARRAYPATH: ["L 0,50 100,50 ;\nC 0,50 2", "ARRAYPATH L ; 50,50 ; ; 5 ;", (e) => all(e, "circle").length === 5 && all(e, "circle").every((c) => near(c.c[1], 50))],
+  BREAK: ["L 0,0 100,0 ;", "BR 40,0 60,0", (e) => all(e, "line").length === 2],
+  BREAKATPOINT: ["L 0,0 100,0 ;", "BREAKATPOINT 40,0 40,0", (e) => all(e, "line").length === 2 && near(all(e, "line").reduce((n, l) => n + G.length(l), 0), 100)],
+  JOIN: ["L 0,0 10,0 10,10 ;", "J ALL ;", (e) => all(e, "pline").length === 1 && !all(e, "line").length],
+  PEDIT: [PLATE, "PE 0,10 W 3 ;", (e) => all(e, "pline")[0].w === 3],
+  EXPLODE: [PLATE, "X 0,10 ;", (e) => all(e, "line").length === 4],
+  LENGTHEN: ["L 0,0 100,0 ;", "LEN T 150 90,0 ;", (e) => at(all(e, "line")[0].b, 150, 0)],
+  ALIGN: ["L 0,0 10,0 ;", "AL L ; 0,0 50,50 10,0 50,60 N", (e) => at(all(e, "line")[0].b, 50, 60)],
+  ERASE: [PLATE, "E 25,10 ;", (e) => !all(e, "circle").length],
+  OOPS: [`${PLATE}\nE 25,10 ;`, "OOPS", (e) => all(e, "circle").length === 1],
+  OVERKILL: ["L 0,0 50,0 ;\nL 20,0 80,0 ;\nL 0,0 50,0 ;", "OVERKILL ALL ;", (e) => all(e, "line").length === 1 && near(G.length(last(e)), 80)],
+  REVERSE: ["L 0,0 50,0 ;", "REVERSE L ;", (e) => at(all(e, "line")[0].a, 50, 0)],
+  MATCHPROP: [`${PLATE}\nCH 25,10 ; Colour\nred`, "MA 25,10 0,10 ;", (e) => all(e, "pline")[0].color === "#e8635a"],
+  CHPROP: [PLATE, "CH ALL ; Colour\nBlue", (e) => e.doc.ents.every((x) => x.color === "#5b9cf5")],
+  HATCHEDIT: [`${PLATE}\nH 2,2 ;`, "HE 2,2 P ANSI37 C 2 A 30 ;", (e) => { const h = all(e, "hatch")[0]; return h.pattern === "ANSI37" && h.scale === 2 && near(h.angle, Math.PI / 6); }],
+  DRAWORDER: [PLATE, "DR 0,10 ; F", (e) => last(e).t === "pline"],
+  GROUP: [PLATE, "GROUP ALL ;", (e) => e.doc.ents.every((x) => x.grp && x.grp === e.doc.ents[0].grp)],
+  UNGROUP: [`${PLATE}\nGROUP ALL ;`, "UNGROUP 25,10 ;", (e) => e.doc.ents.every((x) => !x.grp)],
+  TEXT: ["", "TEXT J MC 10,10 4 0\nHello", (e) => { const t = all(e, "text")[0]; return t.text === "Hello" && t.just === "MC" && t.h === 4; }],
+  MTEXT: ["", "MT 0,50 40,0\nSome words that have to wrap", (e) => { const t = all(e, "text")[0]; return t.w === 40 && G.textRows(t).length > 1; }],
+  TEXTEDIT: ["T 0,0 5 0\nOld", "ED 1,1\nNew", (e) => all(e, "text")[0].text === "New"],
+  FIND: ["T 0,0 5 0\nM6 bolt", "FIND\nM6\nM8", (e) => all(e, "text")[0].text === "M8 bolt"],
+  LEADER: ["", "LE 0,0 20,20 ;\nWeld here", (e) => all(e, "leader")[0].text === "Weld here"],
+  DIM: [PLATE, "DIM 25,10 40,30", (e) => ["radius", "diameter"].includes(all(e, "dim")[0].kind)],
+  DIMLINEAR: ["", "DLI 0,0 30,40 15,-10", (e) => near(G.measure(all(e, "dim")[0]), 30)],
+  DIMALIGNED: ["", "DAL 0,0 30,40 0,30", (e) => near(G.measure(all(e, "dim")[0]), 50)],
+  DIMRADIUS: [PLATE, "DRA 25,10 40,30", (e) => near(G.measure(all(e, "dim")[0]), 5)],
+  DIMDIAMETER: [PLATE, "DDI 25,10 40,30", (e) => near(G.measure(all(e, "dim")[0]), 10)],
+  DIMANGULAR: [LINES, "DAN ; 60,0 100,0 60,40 70,10", (e) => near(G.measure(all(e, "dim")[0]), 90)],
+  DIMARC: ["A 10,0 0,10 -10,0", "DAR 0,10 0,20", (e) => near(G.measure(all(e, "dim")[0]), Math.PI * 10)],
+  DIMORDINATE: ["", "DOR 30,40 50,41", (e) => near(G.measure(all(e, "dim")[0]), 40)],
+  DIMCONTINUE: ["DLI 0,0 10,0 5,-10", "DCO 25,0 ;", (e) => { const d = all(e, "dim"); return d.length === 2 && near(G.measure(d[1]), 15) && near(d[1].at[1], -10); }],
+  DIMBASELINE: ["DLI 0,0 10,0 5,-10", "DBA 25,0 ;", (e) => { const d = all(e, "dim"); return d.length === 2 && near(G.measure(d[1]), 25) && d[1].at[1] < -10; }],
+  QDIM: ["L 0,0 0,10 ;\nL 20,0 20,10 ;\nL 50,0 50,10 ;", "QDIM ALL ; 25,-10", (e) => all(e, "dim").map((d) => Math.round(G.measure(d))).sort().join() === "20,30"],
+  CENTERMARK: [PLATE, "CM 25,10 ;", (e) => all(e, "line").length >= 2 && all(e, "line").every((l) => l.layer === "Center")],
+  CENTERLINE: ["L 0,0 50,0 ;\nL 0,20 50,20 ;", "CL 25,0 25,20", (e) => near((last(e) as Of<"line">).a[1], 10)],
+  DIMSTYLE: ["", "D N\nSmall\nD C Text\n2\n;", (e) => e.doc.dim === "Small" && e.doc.dims.Small.h === 2],
+  DIMUPDATE: ["DLI 0,0 10,0 5,-10\nD N\nSmall", "DIMUPDATE ALL ;", (e) => all(e, "dim")[0].style === "Small"],
+  BLOCK: [PLATE, "B\nPlate\nALL ; 0,0", (e) => all(e, "insert").length === 1 && e.doc.blocks.Plate.ents.length === 2],
+  INSERT: [`${PLATE}\nB\nPlate\nALL ; 0,0`, "I\nPlate\n100,0 2 90", (e) => { const i = all(e, "insert")[1]; return i.scale === 2 && near(i.rot, Math.PI / 2); }],
+  BEDIT: [`${PLATE}\nB\nPlate\nALL ; 0,0`, "BE 0,10", (e) => e.doc.edit?.name === "Plate" && e.doc.ents.length === 2],
+  BCLOSE: [`${PLATE}\nB\nPlate\nALL ; 0,0\nBE 0,10\nE 25,10 ;`, "BC S", (e) => !e.doc.edit && e.doc.blocks.Plate.ents.length === 1 && all(e, "insert").length === 1],
+  ATTDEF: ["", "ATT\nNUMBER\nWhich number\n7\n0,50 3", (e) => all(e, "text")[0].tag === "NUMBER"],
+  ATTEDIT: [TAG, "ATE 2,45\n12", (e) => all(e, "insert")[0].attrs?.NUMBER === "12"],
+  RENAME: [`${PLATE}\nB\nPlate\nALL ; 0,0`, "REN S\nPlate\nBase", (e) => !!e.doc.blocks.Base && all(e, "insert")[0].name === "Base"],
+  PURGE: [`${PLATE}\nB\nPlate\nALL ; 0,0\nE ALL ;`, "PU", (e) => !Object.keys(e.doc.blocks).length],
+  EXTRUDE: [PLATE, "EXT 0,10 ; 5", (e) => said(e, /made extrude 5/), "still"],
+  REVOLVE: [PLATE, "REV 0,10 ; 0,0 0,10 360", (e) => said(e, /made revolve 360/), "still"],
+  FLATSHOT: ["", "FLATSHOT", (e) => said(e, /asked FLATSHOT/), "still"],
+  DIST: ["", "DI 0,0 30,40", (e) => said(e, /50/), "still"],
+  AREA: [PLATE, "AA O 0,10", (e) => said(e, /800/), "still"],
+  LIST: [PLATE, "LI 25,10 ;", (e) => said(e, /5/), "still"],
+  ID: ["", "ID 12,34", (e) => said(e, /12.*34/), "still"],
+  LAYER: ["", "LA\nWalls", (e) => e.doc.layer === "Walls"],
+  LAYMCUR: [`LA\nWalls\n${PLATE}\nLA\n0`, "LAYMCUR 25,10", (e) => e.doc.layer === "Walls"],
+  LAYMCH: [`${PLATE}\nLA\nWalls\nL 60,0 100,0 ;`, "LAYMCH 25,10 ; 80,0", (e) => all(e, "circle")[0].layer === "Walls"],
+  LAYISO: [PLATE, "LAYISO 25,10 ;", (e) => e.doc.layers.filter((l) => l.on && !l.locked).length === 1],
+  LAYUNISO: [`${PLATE}\nLAYISO 25,10 ;`, "LAYUNISO", (e) => e.doc.layers.every((l) => l.on)],
+  LAYOFF: [`LA\nWalls\n${PLATE}\nLA\n0`, "LAYOFF 25,10", (e) => !e.shown.length],
+  LAYON: [`LA\nWalls\n${PLATE}\nLA\n0\nLAYOFF 25,10`, "LAYON", (e) => e.shown.length === 2],
+  LAYFRZ: [`LA\nWalls\n${PLATE}\nLA\n0`, "LAYFRZ 25,10", (e) => e.doc.layers.some((l) => l.frozen)],
+  LAYTHW: [`LA\nWalls\n${PLATE}\nLA\n0\nLAYFRZ 25,10`, "LAYTHW", (e) => e.shown.length === 2],
+  LAYLCK: [PLATE, "LAYLCK 25,10", (e) => !e.free.length],
+  LAYULK: [`${PLATE}\nLAYLCK 25,10`, "LAYULK", (e) => e.free.length === 2],
+  LAYMRG: [`LA\nWalls\n${PLATE}\nLA\n0\nL 60,0 100,0 ;`, "LAYMRG 25,10 80,0", (e) => !e.doc.layers.some((l) => l.name === "Walls") && e.doc.ents.every((x) => x.layer === "0")],
+  LAYDEL: [`LA\nWalls\n${PLATE}\nLA\n0\nL 60,0 100,0 ;`, "LAYDEL 25,10 Y", (e) => e.doc.ents.length === 1],
+  COLOR: ["", "COL\nred", (e) => { e.script("C 0,0 5"); return last(e).color === "#e8635a"; }, "still"],
+  LINETYPE: ["", "LT Hidden", (e) => { e.script("C 0,0 5"); return last(e).ltype === "Hidden"; }, "still"],
+  LWEIGHT: ["", "LW 0.5", (e) => { e.script("C 0,0 5"); return last(e).lw === 0.5; }, "still"],
+  LTSCALE: ["", "LTS 2", (e) => e.doc.ltscale === 2],
+  SELECTALL: [PLATE, "SELECTALL", (e) => e.sel.size === 2, "still"],
+  SELECTSIMILAR: [`${PLATE}\nC 100,0 9`, "SELECTSIMILAR 25,10 ;", (e) => e.sel.size === 2, "still"],
+  QSELECT: [`${PLATE}\nC 100,0 9`, "QSELECT Circle Radius Above\n6", (e) => e.sel.size === 1, "still"],
+  U: ["C 0,0 5", "U", (e) => !e.doc.ents.length, "still"], REDO: ["C 0,0 5\nU", "REDO", (e) => e.doc.ents.length === 1, "still"],
+  COPYCLIP: [PLATE, "COPYCLIP ALL ;", (e) => e.clip?.ents.length === 2, "still"], COPYBASE: [PLATE, "COPYBASE 0,0 ALL ;", (e) => at(e.clip!.base, 0, 0), "still"],
+  CUTCLIP: [PLATE, "CUTCLIP ALL ;", (e) => !e.doc.ents.length && e.clip?.ents.length === 2],
+  PASTECLIP: [`${PLATE}\nCOPYBASE 0,0 ALL ;`, "PASTECLIP 100,0", (e) => at(all(e, "circle")[1].c, 120, 10)], PASTEORIG: [`${PLATE}\nCOPYCLIP ALL ;`, "PASTEORIG", (e) => at(all(e, "circle")[1].c, 20, 10)],
+  ISOLATE: [PLATE, "ISOLATE 25,10 ;", (e) => e.shown.length === 1, "still"], HIDEOBJECTS: [PLATE, "HIDEOBJECTS 25,10 ;", (e) => e.shown.length === 1, "still"], UNISOLATE: [`${PLATE}\nHIDEOBJECTS 25,10 ;`, "UNISOLATE", (e) => e.shown.length === 2, "still"],
+  ZOOM: ["", "Z E", (e) => said(e, /zoomed extents/), "still"], PAN: ["", "P 0,0 10,0", (e) => said(e, /zoomed .*by/), "still"],
+  PLOT: ["", "PLOT", (e) => said(e, /asked PLOT/), "still"], DXFOUT: ["", "DXFOUT", (e) => said(e, /asked DXFOUT/), "still"], DXFIN: ["", "DXFIN", (e) => said(e, /asked DXFIN/), "still"], NEW: ["", "NEW", (e) => said(e, /asked NEW/), "still"],
+  LAYOUT: [PLATE, "LO N", (e) => e.tab === 0 && e.doc.sheets[0].ports.length === 1],
+  PAGESETUP: ["LO N", "PAGESETUP A4 P N", (e) => { const s = e.doc.sheets[0]; return s.paper === "A4" && s.portrait && !s.block; }],
+  TITLEBLOCK: ["LO N", "TITLEBLOCK Title\nBracket\n;", (e) => e.doc.sheets[0].title.Title === "Bracket"],
+  MVIEW: ["LO N", "MV 20,20 100,100", (e) => e.doc.sheets[0].ports.length === 2], VPSCALE: ["LO N", "VPSCALE 1:50", (e) => near(e.doc.sheets[0].ports[0].k, 0.02)],
+  ORTHO: ["", "ORTHO", (e) => e.modes.ortho, "still"], OSNAP: ["", "OSNAP", (e) => !e.modes.osnap, "still"], GRID: ["", "GRID", (e) => !e.modes.grid, "still"], SNAP: ["", "SN", (e) => e.modes.snap, "still"], POLAR: ["", "POLAR", (e) => !e.modes.polar, "still"],
+  DSETTINGS: ["", "DS Clear Endpoint ;", (e) => Object.values(e.snaps).filter(Boolean).length === 1, "still"], POLARANG: ["", "POLARANG 30", (e) => e.polarStep === 30, "still"], PICKSTYLE: ["", "PICKSTYLE", (e) => !e.groups, "still"],
+  UNITS: ["L 0,0 254,0 ;", "UN Inches Decimals 3 1 Y", (e) => e.doc.units.unit === "in" && near(G.length(last(e)), 10)], PTYPE: ["", "PTYPE 3 5", (e) => e.doc.ptype === 3 && e.doc.psize === 5],
+};
+const board = () => { const e = new Engine(); e.shell = { zoom: (h) => e.print(`zoomed ${typeof h === "string" ? h : JSON.stringify(h)}`), solid: (k, _l, v) => `made ${k} ${v}`, action: undefined }; return e; };
+
+for (const [name, [first, typed, good, still]] of Object.entries(CASES)) test(`${name}: ${COMMANDS[name]?.[0]}`, () => {
+  const e = board(); e.script(first); assert.equal(e.ask, null, `setup asks: ${e.ask?.msg}`); assert.ok(!e.log.some((l) => l.kind === "bad"), e.log.find((l) => l.kind === "bad")?.text);
+  // The window's own dialogs only answer to commands that ask for them.
+  if (["PLOT", "DXFOUT", "DXFIN", "NEW", "FLATSHOT"].includes(name)) e.shell.action = (n) => e.print(`asked ${n}`);
+  const was = structuredClone(e.mark()), held = e.mark(), log = e.log.length; e.script(typed);
+  const talk = () => e.log.slice(log).map((l) => l.text).join(" | ");
+  assert.equal(e.ask, null, `still asks: ${e.ask?.msg} (${talk()})`); assert.ok(!e.log.slice(log).some((l) => l.kind === "bad"), talk());
+  const now = structuredClone(e.mark()); assert.ok(good(e, was), `${talk()}\n${JSON.stringify(e.doc.ents.slice(-3))}`); assert.deepEqual(held, was, "an old drawing was changed in place");
+  if (still) return void (name === "U" || name === "REDO" || assert.deepEqual(now, was));
+  assert.notDeepEqual(now, was); e.undo(); if (typed.includes("\nD C")) e.undo(); assert.deepEqual(e.doc, was); e.redo(); if (typed.includes("\nD C")) e.redo(); assert.deepEqual(e.doc, now);
+});
+
+test("every command is tested here and has a place in the ribbon", () => {
+  const there = RIBBON.flatMap((r) => [...r.buttons, ...r.more.flatMap(([, l]) => l)]);
+  assert.deepEqual(Object.keys(COMMANDS).filter((n) => !CASES[n]), []); assert.deepEqual(Object.keys(COMMANDS).filter((n) => !there.includes(n)), []); assert.equal(new Set(there).size, there.length);
+  assert.ok(Object.keys(LTYPES).length > 5);
+});

@@ -1,0 +1,366 @@
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { Button } from "@/components/ui/button";
+import { DropdownMenu, type DropdownMenuItem } from "@/components/ui/dropdown-menu";
+import { IconButton } from "@/components/ui/icon-button";
+import { SegmentedControl } from "@/components/ui/segmented-control";
+import { Select } from "@/components/ui/select";
+import { Tooltip } from "@/components/ui/tooltip";
+import { bin, call, type ModelInfo } from "@/lib/api";
+import { length } from "@/lib/overlay";
+import * as P from "@/lib/pieces";
+import { facts, type Spot, type V3 } from "@/lib/spots";
+import * as T from "@/lib/tools";
+import type { Aim, Handle, Place, Unit, Viewport } from "@/lib/viewport";
+import { cap } from "./DesignPanel";
+import { Icons } from "./icons";
+import { RibbonBar } from "./RibbonBar";
+import { fromUnit, toUnit } from "./Parts";
+
+type Host = {
+  script: string; model: ModelInfo | null; rev: number; sel: number[]; hidden: number[]; locked: boolean; on: boolean; view: Viewport | null; unit: Unit; snap: boolean; handle: Handle;
+  change: (src: string, label: string, pick?: string[]) => void;
+  /** Shows what a script would make without keeping it; tells whether it could. */
+  trial: (src: string, done: (error: string | null) => void) => void;
+  /** Back to the model as it is. */
+  restore: () => void;
+  setSel: (l: number[]) => void; say: (t: string, bad?: boolean) => void;
+  /** Commands that belong to the window: views, files, undo. */
+  act: (id: string) => void;
+};
+const AIMS: [Exclude<Aim, "place">, string, string, string][] = [["part", "Parts", "pointer", "Whole parts"], ["piece", "Pieces", "pieces", "The pieces a part is made of, cuts too"], ["face", "Faces", "face", "One face"], ["edge", "Edges", "edge", "One edge and all it runs on into"]];
+
+/** The Design tab's tools, and what is chosen for them. */
+export function useTools(h: Host) {
+  const names = useMemo(() => h.model?.parts.map((p) => p.name) ?? [], [h.model]);
+  const [aim, setAimState] = useState<Exclude<Aim, "place">>("part");
+  const [id, setId] = useState<string | null>(null);
+  const [values, setValues] = useState<T.Values>({});
+  const [spots, setSpots] = useState<Spot[]>([]);
+  const [at, setAt] = useState<Place | null>(null);
+  const [state, setState] = useState<{ ok: boolean; text: string } | null>(null);
+  const [marks, setMarks] = useState<P.Mark[]>([]);
+  const [placed, setPlaced] = useState<P.Placed[]>([]);
+  /** The chosen piece: its mark, and which of its copies. */
+  const [bit, setBit] = useState<{ id: number; nth: number } | null>(null);
+  const [wanted, setWanted] = useState(false);
+  const [grip, regrip] = useState(0);
+  const last = useRef<{ id: string; values: T.Values } | null>(null), tried = useRef(false), hits = useRef<number[]>([]), held = useRef<number | null>(null);
+  const tool = id ? T.toolOf(id) : null;
+
+  const chosen = useMemo(() => { if (!bit) return null; const i = placed.findIndex((p, j) => p.id === bit.id && placed.slice(0, j).filter((q) => q.id === bit.id).length === bit.nth), mark = marks.find((m) => m.id === bit.id); return i < 0 || !mark ? null : { i, mark, placed: placed[i] }; }, [bit, placed, marks]);
+  const busy = () => { if (h.locked) h.say("The agent is working on the model. Change it when it is done, or stop it first.", true); return h.locked; };
+
+  // What a click in the view chooses, for the tool in hand.
+  const mode: Aim = !tool ? aim : tool.need === "face" || tool.need === "edge" ? tool.need : tool.need === "place" ? "place" : chosen ? "piece" : "part";
+  useEffect(() => { h.view?.setAim(h.on ? mode : "part"); }, [h.view, mode, h.on]);
+  useEffect(() => { h.view?.showSpots(h.on ? spots : []); }, [h.view, spots, h.on]);
+  // A new model has new faces: what was picked on the old one is gone.
+  const seen = useRef(h.rev);
+  useEffect(() => { if (seen.current !== h.rev) { seen.current = h.rev; setSpots([]); setAt(null); } }, [h.rev]);
+
+  // Where every piece ended up, asked for once someone wants to know.
+  const need = h.on && !h.locked && !!h.model && (aim === "piece" || wanted);
+  const asked = useRef("");
+  useEffect(() => {
+    if (!need) return;
+    let on = true;
+    const src = h.script, all = P.marks(src);
+    void (async () => {
+      try {
+        const list = await call<P.Placed[]>("pieces", { script: P.marked(src, all) }), data = await bin("pieces");
+        if (!on) return;
+        asked.current = src;
+        h.view?.setPieces(data, list.map((p) => p.part));
+        setMarks(all); setPlaced(list);
+      } catch (e) { if (on && (e as Error).message !== "superseded") { h.view?.setPieces(null); setMarks(all); setPlaced([]); } }
+    })();
+    return () => { on = false; };
+  }, [need, h.rev, h.script]); // eslint-disable-line
+  useEffect(() => { h.view?.showPiece(h.on && chosen ? chosen.i : -1, !!chosen?.placed.cut); }, [h.view, chosen, h.on]);
+
+  const setAim = (a: Exclude<Aim, "place">) => { setAimState(a); setSpots([]); setBit(null); if (a !== "part") h.setSel([]); };
+  const pickPiece = (i: number) => { const p = placed[i]; setBit(p ? { id: p.id, nth: placed.slice(0, i).filter((q) => q.id === p.id).length } : null); };
+  const onPiece = (list: number[]) => {
+    const old = chosen ? list.indexOf(chosen.i) : -1;
+    // The same place again goes on to what the piece is part of.
+    hits.current = list;
+    pickPiece(list.length ? list[(old + 1) % list.length] : -1);
+    h.setSel([]);
+  };
+  const cycle = () => { const l = hits.current; if (l.length > 1 && chosen) pickPiece(l[(l.indexOf(chosen.i) + 1) % l.length]); };
+  const onSpot = (s: Spot | null, add: boolean) => {
+    if (!s) return void (tool || add || setSpots([]));
+    // A tool on edges or faces collects them; clicking one again lets it go.
+    const many = add || (!!tool && tool.id !== "SHELL");
+    setSpots((l) => (l.some((x) => x.key === s.key) ? l.filter((x) => x.key !== s.key) : many ? [...l.filter((x) => x.kind === s.kind), s] : [s]));
+  };
+
+  const ctx = (): T.Ctx => {
+    const m = h.model, box = m && names.length ? { lo: m.min, hi: m.max, mid: m.min.map((v, k) => (v + m.max[k]) / 2) as V3 } : null;
+    return { src: h.script, names, sel: h.sel, spots, at, piece: chosen, all: box, boxOf: (i) => h.view?.boxOf(i) ?? null };
+  };
+  const missing = (t: T.Tool): string | null =>
+    t.need === "face" && t.id !== "SHELL" && !spots.length ? "Click a face" : t.need === "edge" && !spots.length ? "Click one or more edges"
+      : t.id === "SHELL" && !spots.length && !h.sel.length && names.length > 1 ? "Click a face to leave open" : t.need === "part" && !h.sel.length && !chosen && names.length > 1 ? "Choose a part"
+        : t.need === "parts" && h.sel.length < 2 ? "Choose two or more parts" : null;
+
+  // Every change of a value or a pick shows at once, and is only kept with Enter.
+  useEffect(() => {
+    if (!tool || !tool.fields.length) return;
+    const t = setTimeout(() => {
+      if (missing(tool)) { setState(null); if (tried.current) { tried.current = false; h.restore(); } return; }
+      try {
+        const r = tool.run(ctx(), values);
+        tried.current = true;
+        h.trial(r.src, (e) => setState(e ? { ok: false, text: plainly(e) } : { ok: true, text: "" }));
+      } catch (e) { setState({ ok: false, text: (e as Error).message }); }
+    }, 60);
+    return () => clearTimeout(t);
+  }, [id, values, spots, at, h.sel, chosen, h.script]); // eslint-disable-line
+
+  const close = (kept = false) => { if (tried.current && !kept) h.restore(); tried.current = false; held.current = null; setId(null); setSpots([]); setAt(null); setState(null); };
+  const commit = (t: T.Tool, v: T.Values) => {
+    if (busy()) return;
+    const why = missing(t);
+    if (why) return h.say(`${why}.`, true);
+    try {
+      const r = t.run(ctx(), v);
+      last.current = { id: t.id, values: v };
+      close(true);
+      h.change(r.src, r.label, r.pick);
+      if (t.group !== "Shape" && !chosen) setAimState("part");
+    } catch (e) { h.say((e as Error).message, true); }
+  };
+  const apply = () => { if (tool) commit(tool, values); };
+  const start = (name: string, given: T.Values = {}, typed = false) => {
+    const t = T.toolOf(name);
+    if (!t) return h.act(name);
+    if (busy() || !h.model) return;
+    if (tried.current) { h.restore(); tried.current = false; }
+    const v = { ...T.defaults(t), ...recallValues(t), ...given };
+    if (!t.fields.length) { setId(null); return commit(t, v); }
+    const kind = t.need === "face" || t.need === "edge" ? t.need : null, fits = kind ? spots.every((s) => s.kind === kind) : false;
+    if (!fits) setSpots([]);
+    if (t.need !== "place") setAt(null);
+    if (t.group === "Shape" || t.need === "place") setBit(null);
+    setState(null);
+    // Typed with its values and nothing left to choose, it is done at once.
+    if (typed && Object.keys(given).length && !kind && !missing(t)) { setId(null); return commit(t, v); }
+    setValues(v);
+    setId(t.id);
+  };
+  const recallValues = (t: T.Tool): T.Values => (last.current?.id === t.id ? { ...last.current.values, ...(t.id === "TEXT" ? {} : { t: undefined }) } as T.Values : {});
+  const repeat = () => { if (last.current) start(last.current.id); };
+  /** A line from the command box: a command, or numbers for the one in hand. */
+  const typed = (line: string): string | null => {
+    const s = line.trim();
+    if (!s) { if (tool) apply(); else repeat(); return null; }
+    if (tool && /^[-+.\d]/.test(s)) {
+      const p = T.parse(`${tool.id} ${s}`, h.unit === "in" ? 25.4 : 1);
+      if (!p) return "That does not fit this command.";
+      setValues((v) => ({ ...v, ...p.values }));
+      return null;
+    }
+    const p = T.parse(s, h.unit === "in" ? 25.4 : 1);
+    if (!p) return T.parse(s.split(/\s/)[0]) ? "Those values do not fit that command." : `There is no command "${s.split(/\s/)[0]}". Type a few letters to see what there is.`;
+    if (tool) close();
+    start(p.id, p.values, p.given);
+    return null;
+  };
+
+  // ---- A piece, changed where it is written ----
+
+  const write = (src: string, label: string, keepBit = true) => { if (busy()) return; if (!keepBit) setBit(null); h.change(src, label, []); };
+  const carry = (how: Parameters<typeof P.carried>[3], word: string) => { if (chosen) write(P.carried(h.script, chosen.mark, chosen.placed, how), `${word} ${chosen.mark.label.toLowerCase()}`); };
+  const pieceItems = (): DropdownMenuItem[] => {
+    if (!chosen) return [];
+    const m = chosen.mark, name = m.label.toLowerCase(), many = placed.filter((p) => p.id === m.id).length;
+    const up = marks.filter((x) => x.start <= m.start && x.end >= m.end && x.id !== m.id).sort((a, b) => b.start - a.start)[0];
+    return [
+      ...(up ? [{ label: `What it is part of: ${up.label.toLowerCase()}`, icon: Icons.pieces, shortcut: "V", onSelect: () => setBit({ id: up.id, nth: 0 }) }] : []),
+      { label: "Copy", icon: Icons.copy, disabled: h.locked, onSelect: () => start("COPY") },
+      { label: "Rows", icon: Icons.pattern, disabled: h.locked, onSelect: () => start("ARRAY") },
+      ...(m.op ? (["add", "cut", "keep"] as const).filter((r) => r !== m.role).map((r, i) => ({ label: { add: "Join it instead", cut: "Cut it out instead", keep: "Keep only the overlap" }[r], icon: { add: Icons.join, cut: Icons.subtract, keep: Icons.overlap }[r], divider: i === 0, disabled: h.locked, onSelect: () => write(P.setRole(h.script, m, r)!, `Changed how ${name} goes in`) })) : []),
+      { label: "Delete", icon: Icons.trash, shortcut: "⌫", danger: true, divider: true, disabled: h.locked, description: many > 1 ? `All ${many} of it` : undefined, onSelect: removePiece },
+    ];
+  };
+  const removePiece = () => { if (chosen) write(P.without(h.script, chosen.mark), `Deleted ${chosen.mark.label.toLowerCase()}`, false); };
+
+  // The arrow that pulls a face, or the handles on a piece.
+  const face = tool?.id === "PRESSPULL" ? spots.at(-1) : null, d = Number(values.d ?? 0);
+  useEffect(() => {
+    const v = h.view;
+    if (!v || !h.on || h.locked) return;
+    if (face) { if (held.current === null) v.setPull(face.p.map((x, k) => x + face.n[k] * d) as V3, face.n, h.snap); }
+    else if (tool) v.setHandles(null, null, h.snap);
+    else if (chosen) v.setHandles(h.handle, chosen.placed.min.map((x, k) => (x + chosen.placed.max[k]) / 2) as V3, h.snap);
+    else if (aim !== "part") v.setHandles(null, null, h.snap);
+  }, [h.view, h.on, h.locked, h.rev, h.snap, h.handle, face, d, chosen, tool, aim, grip]); // eslint-disable-line
+  /** A handle was dragged. False when it is not one of ours. */
+  const onHandle = (kind: Handle, v: V3, done: boolean): boolean => {
+    if (kind === "pull") {
+      held.current ??= d;
+      const to = Math.round((held.current + v[2]) * 100) / 100;
+      if (done) { held.current = null; regrip((n) => n + 1); }
+      setValues((o) => ({ ...o, d: to }));
+      return true;
+    }
+    if (!chosen) return false;
+    if (!done) return true;
+    const still = kind === "scale" ? v.every((x) => Math.abs(x - 1) < 1e-4) : v.every((x) => Math.abs(x) < 1e-4);
+    if (still) setBit({ ...bit! });
+    else if (kind === "move") carry({ move: v }, "Moved");
+    else if (kind === "turn") carry({ turn: v }, "Turned");
+    else carry({ scale: v.every((x) => Math.abs(x - v[0]) < 1e-6) ? v[0] : v }, "Scaled");
+    return true;
+  };
+  /** Escape goes one step back. False when there is nothing left to leave. */
+  const escape = () => { if (tool) { close(); return true; } if (spots.length) { setSpots([]); return true; } if (bit) { setBit(null); return true; } if (aim !== "part") { setAim("part"); return true; } return false; };
+
+  // Another tab, or an agent at work, puts the tool down.
+  useEffect(() => { if ((!h.on || h.locked) && tool) close(); }, [h.on, h.locked]); // eslint-disable-line
+
+  /** What is chosen, in words an agent can act on. */
+  const tell = (): string | null => {
+    const line = (i: number) => h.script.slice(0, i).split("\n").length, p3 = (v: V3) => `[${v.map((n) => +n.toFixed(2)).join(", ")}]`;
+    if (chosen) return `the piece \`${P.textOf(h.script, chosen.mark).replace(/\s+/g, " ").slice(0, 300)}\` on line ${line(chosen.mark.start)} of the script${chosen.placed.cut ? ", which is cut away" : ""}, in part "${names[chosen.placed.part]}"; it stands from ${p3(chosen.placed.min)} to ${p3(chosen.placed.max)}`;
+    if (spots.length) return spots.map((s) => `${s.kind === "face" ? `the ${s.flat ? "flat" : "curved"} face looking to ${p3(s.n)}` : "the edge"} at ${p3(s.p)} of part "${names[s.part]}" (${facts([s]).map((f) => `${f.label.toLowerCase()} ${+f.value.toFixed(2)} ${f.unit}`).join(", ")})`).join("; ");
+    if (h.sel.length) return h.sel.map((i) => { const b = h.view?.boxOf(i); return `the part "${names[i]}"${b ? `, from ${p3(b.lo)} to ${p3(b.hi)}` : ""}`; }).join("; ");
+    return null;
+  };
+  const label = chosen ? chosen.mark.label : spots.length ? `${spots.length > 1 ? `${spots.length} ` : ""}${spots[0].kind}${spots.length > 1 ? "s" : ""}` : h.sel.length === 1 ? names[h.sel[0]] : h.sel.length ? `${h.sel.length} parts` : null;
+
+  return { aim, setAim, tool, values, setValues, spots, at, setAt, state, missing, start, apply, close, typed, repeat, escape, onSpot, onPiece, onHandle, cycle, carry, chosen, marks, placed, pickPiece, pick: (m: P.Mark | null) => { setBit(m && { id: m.id, nth: 0 }); if (m) { h.setSel([]); hits.current = []; } }, pieceItems, removePiece, write, setWanted, tell, label, names,
+    /** Tools, pieces, faces and edges have handles of their own. */
+    owns: !!tool || aim !== "part" || !!chosen };
+}
+export type Tools = ReturnType<typeof useTools>;
+/** An error from the script, without where in the script it came from. */
+const plainly = (e: string) => cap(e.replace(/^Runtime error: /, "").replace(/ \(line \d+, position \d+\)$/, "").replace(/in call to function .*$/, "").trim());
+
+// ---- The ribbon ----
+
+export function Ribbon({ t, locked }: { t: Tools; locked: boolean }) {
+  const groups: T.Group[] = ["Create", "Shape", "Combine", "Arrange"];
+  return (
+    <RibbonBar label="Tools" counts={[AIMS.length, ...groups.map((g) => T.TOOLS.filter((x) => x.group === g).length)]}>
+      <div role="group" aria-label="Choose"><div>{AIMS.map(([a, name, icon, about]) => <Tooltip key={a} content={`Choose ${name.toLowerCase()}: ${about.toLowerCase()}`} shortcut={{ part: undefined, piece: "C", face: undefined, edge: "E" }[a]}><IconButton icon={Icons[icon as "cube"]} label={`Choose ${name.toLowerCase()}`} size="sm" pressed={!t.tool && t.aim === a} disabled={locked} onClick={() => { if (t.tool) t.close(); t.setAim(a); }} /></Tooltip>)}</div><span>Choose</span></div>
+      {groups.map((g) => (
+        <div key={g} role="group" aria-label={g}><div>{T.TOOLS.filter((x) => x.group === g).map((x) => (
+          <Tooltip key={x.id} content={`${x.label}: ${x.about.charAt(0).toLowerCase()}${x.about.slice(1)}`} shortcut={x.short[0] ?? x.id}><IconButton icon={Icons[x.icon as "cube"]} label={x.label} size="sm" pressed={t.tool?.id === x.id} disabled={locked} onClick={() => (t.tool?.id === x.id ? t.close() : t.start(x.id))} /></Tooltip>
+        ))}</div><span>{g}</span></div>
+      ))}
+    </RibbonBar>
+  );
+}
+
+// ---- What the tool in hand wants to know ----
+
+/** A value that applies as it is typed. */
+function Value({ f, value, unit, onSet, onEnter, first }: { f: Exclude<T.Field, { kind: "choice" }>; value: number | string; unit: Unit; onSet: (v: number | string) => void; onEnter: () => void; first: boolean }) {
+  const len = f.kind === "len", show = (v: number | string) => (typeof v === "string" ? v : String(+(len ? toUnit(v, unit) : v).toFixed(3)));
+  const [text, setText] = useState(show(value)), input = useRef<HTMLInputElement>(null), own = useRef(value);
+  useEffect(() => { if (own.current !== value) { own.current = value; setText(show(value)); } }, [value]); // eslint-disable-line
+  useEffect(() => setText(show(value)), [unit]); // eslint-disable-line
+  useEffect(() => { if (first) requestAnimationFrame(() => { input.current?.focus(); input.current?.select(); }); }, []); // eslint-disable-line
+  const put = (s: string) => {
+    setText(s);
+    if (f.kind === "text") { own.current = s; return onSet(s); }
+    const n = Number(s.replace(",", "."));
+    if (s.trim() && Number.isFinite(n)) { own.current = len ? fromUnit(n, unit) : n; onSet(own.current); }
+  };
+  const nudge = (d: number) => { if (f.kind === "text") return; const n = +((Number(text) || 0) + d).toFixed(3); put(String(f.min !== undefined ? Math.max(f.min, n) : n)); };
+  return (
+    <label className="axis-field tool-field" data-text={f.kind === "text" || undefined}>
+      <b>{f.label}</b>
+      <input ref={input} value={text} inputMode={f.kind === "text" ? "text" : "decimal"} spellCheck={false} aria-label={f.label} onFocus={(e) => e.target.select()} onChange={(e) => put(e.target.value)}
+        onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); onEnter(); } if (f.kind !== "text" && (e.key === "ArrowUp" || e.key === "ArrowDown")) { e.preventDefault(); nudge((e.key === "ArrowUp" ? 1 : -1) * (e.shiftKey ? 10 : e.altKey ? 0.1 : unit === "in" && len ? 0.05 : 1)); } }} />
+      <i>{f.kind === "text" ? "" : "hint" in f && f.hint && Number(value) === 0 ? f.hint : len ? unit : f.kind === "angle" ? "°" : f.kind === "percent" ? "%" : ""}</i>
+    </label>
+  );
+}
+
+export function ToolBar({ t, unit }: { t: Tools; unit: Unit }) {
+  const x = t.tool!;
+  const show = x.show?.(t.values) ?? x.fields.map((f) => f.key), list = show.map((k) => x.fields.find((f) => f.key === k)!).filter(Boolean), why = t.missing(x);
+  const firstNumber = list.find((f) => f.kind !== "choice")?.key;
+  const set = (k: string, v: number | string) => t.setValues((o) => ({ ...o, [k]: v }));
+  const note = why ?? (t.state && !t.state.ok ? t.state.text : x.need === "place" ? (t.at ? "Click elsewhere to move it" : "Click where it goes, or press Enter") : x.need === "edge" ? `${t.spots.length} edge${t.spots.length === 1 ? "" : "s"}. Click more, or one again to let it go` : x.id === "PRESSPULL" ? "Drag the arrow, or type how far" : x.id === "HOLE" ? `${t.spots.length} hole${t.spots.length === 1 ? "" : "s"}. Click more places for more` : x.about);
+  return (
+    <div className="float tool-bar" role="dialog" aria-label={x.label} onKeyDown={(e) => { if (e.key === "Escape") { e.stopPropagation(); t.close(); } }}>
+      <header><span className="tool-icon">{Icons[x.icon as "cube"]}</span><b>{x.label}</b><p data-bad={(!why && t.state && !t.state.ok) || undefined} role="status">{note}</p>
+        <Button size="sm" variant="secondary" onClick={() => t.close()}>Cancel</Button><Button size="sm" disabled={!!why || (!!t.state && !t.state.ok)} onClick={t.apply}>Done</Button></header>
+      <div className="tool-fields">
+        {list.map((f) => f.kind === "choice" ? (
+          f.options.length > 4
+            ? <Select key={f.key} aria-label={f.label} size="sm" value={String(t.values[f.key])} options={f.options.map(([value, label]) => ({ value, label }))} onChange={(v) => set(f.key, v)} />
+            : <SegmentedControl key={f.key} aria-label={f.label} size="sm" value={String(t.values[f.key])} onChange={(v) => set(f.key, v)} options={f.options.map(([value, label]) => ({ value, label }))} />
+        ) : <Value key={`${x.id}${f.key}`} f={f} value={t.values[f.key]} unit={unit} first={f.key === firstNumber && x.need !== "face" && x.need !== "edge"} onSet={(v) => set(f.key, v)} onEnter={t.apply} />)}
+      </div>
+    </div>
+  );
+}
+
+/** What is chosen when it is a face, an edge or a piece, and what can be done with it. */
+export function ChosenBar({ t, unit, handle, setHandle, onAsk, drag }: { t: Tools; unit: Unit; handle: Handle; setHandle: (h: Handle) => void; onAsk: () => void; drag: V3 | null }) {
+  if (t.chosen) {
+    const { mark, placed } = t.chosen, many = t.placed.filter((p) => p.id === mark.id).length, k = handle === "pull" ? "move" : handle;
+    const mid = placed.min.map((v, i) => (v + placed.max[i]) / 2);
+    return (
+      <div className="float part-bar" role="toolbar" aria-label="Chosen piece">
+        <div className="part-bar-top">
+          <DropdownMenu aria-label="Piece" side="top" width={250} items={t.pieceItems()} trigger={({ toggle, triggerProps }) => <button className="part-name" {...triggerProps} onClick={toggle}><i className="swatch" data-cut={placed.cut || undefined} /><span>{cap(mark.label)}</span>{Icons.down}</button>} />
+          <SegmentedControl aria-label="Handles" size="sm" value={k} onChange={setHandle} options={[{ value: "move", label: "Move", icon: Icons.move }, { value: "turn", label: "Turn", icon: Icons.turn }, { value: "scale", label: "Scale", icon: Icons.scale }]} />
+          <Tooltip content="Ask the agent about it"><IconButton icon={Icons.spark} label="Ask the agent about it" size="sm" onClick={onAsk} /></Tooltip>
+        </div>
+        <p className="part-bar-note">{cap([placed.cut ? "Cut away" : null, many > 1 ? `used ${many} times, and a change reaches all of them` : null, `${placed.max.map((v, i) => +toUnit(v - placed.min[i], unit).toFixed(2)).join(" × ")} ${unit}`, `centre ${mid.map((v, i) => +toUnit(v + (k === "move" ? drag?.[i] ?? 0 : 0), unit).toFixed(1)).join(", ")}`].filter(Boolean).join(" · "))}</p>
+      </div>
+    );
+  }
+  const s = t.spots, face = s[0].kind === "face", say = (f: ReturnType<typeof facts>[number]) => (f.unit === "°" ? `${f.value.toFixed(1)}°` : f.unit === "mm²" ? (unit === "in" ? `${(f.value / 645.16).toFixed(3)} in²` : `${f.value.toFixed(1)} mm²`) : length(f.value, unit));
+  return (
+    <div className="float part-bar" role="toolbar" aria-label={face ? "Chosen face" : "Chosen edge"}>
+      <div className="part-bar-top"><dl className="spot-facts">{facts(s).map((f) => <div key={f.label}><dt>{f.label}</dt><dd>{say(f)}</dd></div>)}</dl>
+        {(face ? ["PRESSPULL", "HOLE", "SHELL"] : ["FILLET", "CHAMFER"]).map((id) => { const x = T.toolOf(id)!; return <Button key={id} size="sm" variant="secondary" icon={Icons[x.icon as "cube"]} onClick={() => t.start(id)}>{x.label}</Button>; })}
+        <Tooltip content="Ask the agent about it"><IconButton icon={Icons.spark} label="Ask the agent about it" size="sm" onClick={onAsk} /></Tooltip>
+      </div>
+      {s.length === 1 && <p className="part-bar-note">⇧‑click another {s[0].kind} to {face ? "see how far apart they are" : "choose both"}.</p>}
+    </div>
+  );
+}
+
+// ---- The command line ----
+
+export function CommandLine({ t, locked, children }: { t: Tools; locked: boolean; children: ReactNode }) {
+  const [text, setText] = useState(""), [on, setOn] = useState(false), [pick, setPick] = useState(0), [why, setWhy] = useState<string | null>(null), back = useRef<string[]>([]), at = useRef(-1);
+  const found = useMemo(() => (on ? T.suggest(text) : []), [text, on]);
+  const send = (s: string) => { const e = t.typed(s); setWhy(e); if (s.trim()) back.current = [...back.current.filter((x) => x !== s.trim()), s.trim()].slice(-40); at.current = -1; if (!e) setText(""); setPick(0); };
+  return (
+    <div className="command">
+      {found.length > 0 && <ul className="suggest float" role="listbox" aria-label="Commands">{found.map((f, i) => <li key={f.id} role="option" aria-selected={i === pick} onPointerDown={(e) => { e.preventDefault(); setText(""); t.start(f.id); }}><b>{f.label}</b><span>{f.about}</span><kbd>{f.short || f.id}</kbd></li>)}</ul>}
+      {why && <div className="float hint" role="alert">{why}</div>}
+      <div className="float tools-row">
+        <form className="command-box" onSubmit={(e) => { e.preventDefault(); if (found.length && !T.parse(text) && !/\s/.test(text.trim())) { setText(""); setWhy(null); t.start(found[pick].id); } else send(text); }}>
+          <Tooltip content="Type a command: BOX 40,30,10, or F for round edges" shortcut="/">
+            <input id="command3d" value={text} disabled={locked} placeholder={t.tool ? t.tool.label : "Command"} aria-label="Command" autoComplete="off" autoCorrect="off" autoCapitalize="off" spellCheck={false}
+              onFocus={() => setOn(true)} onBlur={() => { setOn(false); setWhy(null); }} onChange={(e) => { setText(e.target.value); setPick(0); setWhy(null); }}
+              onKeyDown={(e) => {
+                if (e.key === "Escape") { e.stopPropagation(); if (text) setText(""); else { t.escape(); e.currentTarget.blur(); } }
+                else if (e.key === "Tab" && found.length) { e.preventDefault(); setText(`${found[pick].id} `); }
+                else if (e.key === "ArrowUp" || e.key === "ArrowDown") {
+                  e.preventDefault();
+                  const d = e.key === "ArrowUp" ? -1 : 1;
+                  if (found.length) return setPick((pick + d + found.length) % found.length);
+                  const l = back.current, n = at.current < 0 ? l.length : at.current;
+                  at.current = Math.max(0, Math.min(l.length, n + d));
+                  setText(l[at.current] ?? "");
+                }
+              }} />
+          </Tooltip>
+        </form>
+        <s />
+        {children}
+      </div>
+    </div>
+  );
+}

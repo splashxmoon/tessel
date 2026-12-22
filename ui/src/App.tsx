@@ -1,0 +1,940 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Button } from "@/components/ui/button";
+import { Dialog } from "@/components/ui/dialog";
+import { DropdownMenu } from "@/components/ui/dropdown-menu";
+import { EmptyState } from "@/components/ui/empty-state";
+import { IconButton } from "@/components/ui/icon-button";
+import { SegmentedControl } from "@/components/ui/segmented-control";
+import { Spinner } from "@/components/ui/spinner";
+import { Tooltip } from "@/components/ui/tooltip";
+import { Chat, type Idea, type Queued } from "@/components/Chat";
+import { useDrafts } from "@/components/Chats";
+import { attach, attachPicture, MOST } from "@/lib/attach";
+import { cap, DesignPanel, type Tab, type Version } from "@/components/DesignPanel";
+import { FlowPanel, type Flags, type Run } from "@/components/FlowPanel";
+import { Icons } from "@/components/icons";
+import { MenuAt, PartBar, PartDialogs, useParts } from "@/components/Parts";
+import { PrintPanel } from "@/components/PrintPanel";
+import { Edge, Palette, Shortcuts, type Action } from "@/components/Shell";
+import { ChosenBar, CommandLine, Ribbon, ToolBar, useTools, type Tools } from "@/components/Tools";
+import { TOOLS } from "@/lib/tools";
+import { LayerBar, LiveBar, LOOKS, ViewBar, type Eyes } from "@/components/ViewBar";
+import { pivot } from "@/lib/edits";
+import { usePlate } from "@/lib/plate";
+import { bin, call, DEFAULTS, inApp, keep, openUrl, recall, pickOpen, pickSave, reveal, tone, type Account, type Attached, type ChatItem, type Check, type ModelInfo, type Param, type Poll, type Prefs, type Skill, type Start } from "@/lib/api";
+import { Viewport, type Camera, type From, type Handle, type Mode, type Unit } from "@/lib/viewport";
+import type { DropdownMenuItem } from "@/components/ui/dropdown-menu";
+import { blank, COMMANDS, Engine, type Doc } from "@/draft/commands.ts";
+import { DraftView } from "@/draft/DraftView";
+import { readDxf, toSolid, views, writeDxf } from "@/draft/files.ts";
+
+const NEW = `// A new part. Sizes in millimetres.
+let width = param("width", 40.0, 10.0, 120.0);
+let depth = param("depth", 30.0, 10.0, 120.0);
+let height = param("height", 12.0, 2.0, 80.0);
+let hole = param("hole", 6.0, 0.0, 20.0);
+
+let body = rounded_box(width, depth, height, 4);
+if hole > 0.0 { body -= cylinder(hole / 2, height + 2).move(0, 0, -1); }
+body
+`;
+const PANELS = { left: 346, right: 326, wide: 460, showLeft: true, showRight: true };
+const EYES: Eyes = { look: "edges", flat: false, sizes: false, measure: false, cut: 1, axis: "y", cutting: false };
+const plain = (p: string | null) => p?.split("/").pop()?.replace(/\.(rhai|dxf)$/, "");
+const text = (e: unknown) => (e instanceof Error ? e.message : String(e));
+
+/** What the drawing looks like, for an agent to see. */
+function picture() {
+  const from = document.querySelector<HTMLCanvasElement>(".draft-canvas");
+  if (!from) return "";
+  const k = Math.min(1, 1600 / from.width), to = document.createElement("canvas");
+  to.width = from.width * k;
+  to.height = from.height * k;
+  const g = to.getContext("2d")!;
+  g.fillStyle = document.documentElement.classList.contains("dark") ? "#17181c" : "#f4f5f8";
+  g.fillRect(0, 0, to.width, to.height);
+  g.drawImage(from, 0, 0, to.width, to.height);
+  return to.toDataURL("image/png");
+}
+
+export function App() {
+  const [boot, setBoot] = useState<Start | null>(null);
+  /** Why Tessel did not start. */
+  const [down, setDown] = useState<string | null>(null);
+  const [mode, setMode] = useState<Mode>("design");
+  const [script, setScript] = useState("");
+  const [model, setModel] = useState<ModelInfo | null>(null);
+  const [rev, setRev] = useState(0);
+  const [error, setError] = useState<string | null>(null);
+  const [check, setCheck] = useState<Check | null>(null);
+  const [prefs, setPrefsState] = useState<Prefs>(DEFAULTS);
+  const [accounts, setAccounts] = useState<Account[] | null>(null);
+  const [showAccounts, setShowAccounts] = useState(false);
+  const [poll, setPoll] = useState<Poll | null>(null);
+  const [items, setItems] = useState<ChatItem[]>([]);
+  const [draft, setDraft] = useState("");
+  const [toast, setToast] = useState<{ text: string; bad?: boolean; path?: string; id: number } | null>(null);
+  const [layers, setLayers] = useState(0);
+  const [layer, setLayerState] = useState(0);
+  const [flags, setFlagsState] = useState<Flags>({ streams: true, plane: true, pressure: true });
+  const [plane, setPlaneState] = useState(0.5);
+  const [eyes, setEyesState] = useState<Eyes>(EYES);
+  const [tab, setTab] = useState<Tab>("sizes");
+  /** The line of the script being pointed out. */
+  const [row, setRow] = useState<number | null>(null);
+  useEffect(() => setRow(null), [script]);
+  const [panels, setPanelsState] = useState(() => ({ ...PANELS, ...recall<Partial<typeof PANELS>>("panels", {}) }));
+  const [vw, setVw] = useState(innerWidth);
+  useEffect(() => { const f = () => setVw(innerWidth); addEventListener("resize", f); return () => removeEventListener("resize", f); }, []);
+  const [sizing, setSizing] = useState(false);
+  const [sel, setSelState] = useState<number[]>([]);
+  const part = sel.at(-1) ?? -1;
+  const setSel = (l: number[]) => setSelState(l);
+  const setPart = (i: number) => setSelState(i < 0 ? [] : [i]);
+  /** Parts to choose by name once the next build is in. */
+  const want = useRef<string[] | null>(null);
+  const [handle, setHandle] = useState<Handle>("move");
+  const [snap, setSnapState] = useState(() => recall("snap", true));
+  const [unit, setUnitState] = useState<Unit>(() => recall("unit", "mm"));
+  const [cams, setCams] = useState<{ name: string; cam: Camera }[]>(() => recall("views", []));
+  const [menu, setMenu] = useState<{ x: number; y: number; items: DropdownMenuItem[]; label: string } | null>(null);
+  const [grab, setGrab] = useState<[number, number, number] | null>(null);
+  const [hidden, setHiddenState] = useState<number[]>([]);
+  const [base, setBase] = useState<Record<string, number>>({});
+  const [saved, setSaved] = useState<string | null>(null);
+  const [recent, setRecent] = useState<string[]>(() => recall("recent", []));
+  const [runs, setRuns] = useState<Run[]>([]);
+  const [queued, setQueued] = useState<Queued[]>([]);
+  const [files, setFiles] = useState<Attached[]>([]);
+  const [adding, setAdding] = useState(0);
+  const [skills, setSkills] = useState<Skill[]>([]);
+  const [asking, setAsking] = useState(false);
+  const [keys, setKeys] = useState(false);
+  const [dropping, setDropping] = useState(false);
+  const [ghost, setGhost] = useState<{ engine: Engine; line: string } | null>(null);
+  const [theme, setTheme] = useState<string>(() => localStorage.getItem("theme") ?? "system");
+  const [work, setWork] = useState<Poll["chat"]["live"]>(null);
+  const [grid, setGrid] = useState(() => recall("grid", true));
+  const [flowRev, setFlowRev] = useState(-1);
+  const [dark, setDark] = useState(document.documentElement.classList.contains("dark"));
+  const [path, setPath] = useState<string | null>(null);
+  const [past, setPast] = useState<{ list: Version[]; at: number }>({ list: [], at: -1 });
+  const [engine] = useState(() => new Engine());
+  const [, sketched] = useState(0);
+  const [plan, setPlan] = useState<string | null>(null);
+  const host = useRef<HTMLDivElement>(null);
+  const view = useRef<Viewport | null>(null);
+  const live = useRef({ mode: "design" as Mode, tools: null as Tools | null, menu: (_i: number, _x: number, _y: number) => {}, handle: (_k: Handle, _v: [number, number, number], _d: boolean) => {}, script: "", prefs: DEFAULTS, rev: 0, items: 0, chatRev: 0, field: 0, flowing: false, slicing: false, polling: false, drawn: 0, frame: 0, shown: false, phase: "", name: "Claude", asked: "", line: "", version: "", tested: "", chat: "", newBed: () => {} });
+  /** The agent's drawing as it grows, one command at a time. */
+  const sketch = useRef<{ engine: Engine; text: string; at: number; whole: boolean } | null>(null);
+  live.current.script = script;
+  live.current.mode = mode;
+  live.current.prefs = prefs;
+  live.current.version = past.list[past.at]?.label ?? "";
+
+  const say = useCallback((t: string, bad = false, at?: string) => setToast({ text: t, bad, path: at, id: Date.now() }), []);
+  useEffect(() => {
+    if (!toast) return;
+    const t = setTimeout(() => setToast(null), toast.bad ? 9000 : 4500);
+    return () => clearTimeout(t);
+  }, [toast]);
+
+  const bed = usePlate({ rev, on: mode === "print", prefs, machine: boot?.machines.find((m) => m.name === prefs.machine), view, say });
+  const [each, setEach] = useState<[number, number][]>([]);
+  live.current.newBed = bed.reset;
+  // Slicing something that has since been moved shows the wrong thing.
+  useEffect(() => { if (bed.moved && layers) { setLayers(0); view.current?.setPaths(null); } }, [bed.moved]); // eslint-disable-line
+
+  // ---- Building ----
+
+  const [tick, setTick] = useState(0);
+  const building = useRef<{ busy: boolean; next: (() => void) | null }>({ busy: false, next: null });
+  /** One build at a time; only the latest request waits its turn. */
+  const build = useCallback((src: string, opts: { set?: Record<string, number>; fit?: boolean; keep?: string; fresh?: boolean; back?: string } = {}) => {
+    trying.current.id++;
+    trying.current.next = null;
+    const run = async () => {
+      building.current.busy = true;
+      try {
+        const r = await call<{ rev: number; model: ModelInfo }>("build", { script: src, set: opts.set ?? {} });
+        const data = await bin("mesh");
+        view.current?.setModel(data, r.model.parts.map((p) => p.color), r.model.min, r.model.max, !!opts.fit);
+        live.current.rev = r.rev;
+        live.current.shown = false;
+        if (opts.fresh) { setBase(Object.fromEntries(r.model.params.map((p) => [p.name, p.value]))); setHiddenState([]); setSelState([]); }
+        // Parts are known by their place, so a different set starts visible.
+        else setHiddenState((h) => { const l = h.filter((i) => i < r.model.parts.length); view.current?.setHidden(l); return l; });
+        // After an edit, the parts it made or changed stay chosen.
+        const names = r.model.parts.map((p) => p.name.toLowerCase());
+        if (want.current) { const w = want.current.map((n) => n.toLowerCase()); setSelState(names.flatMap((n, i) => (w.includes(n) ? [i] : []))); want.current = null; }
+        else if (!opts.fresh) setSelState((l) => l.filter((i) => i < names.length));
+        setGrab(null);
+        // A drag in progress must not reset the slider under the pointer.
+        if (!opts.set) setModel(r.model);
+        setRev(r.rev);
+        setError(null);
+        setLayers(0);
+        view.current?.setPaths(null);
+        if (opts.keep) {
+          const v: Version = { src, label: opts.keep, at: Date.now() };
+          setPast((p) => {
+            const now = p.list[p.at];
+            if (now?.src === src) return p;
+            // A minute of typing is one version, not forty.
+            const same = now && now.label === v.label && (v.label === "Edited the script" || v.label.startsWith("Nudged ")) && v.at - now.at < 60_000;
+            const list = [...p.list.slice(0, p.at + (same ? 0 : 1)), v].slice(-100);
+            return { list, at: list.length - 1 };
+          });
+          // A picture, once the camera has come to rest.
+          setTimeout(() => { if (live.current.rev === r.rev && view.current) { const thumb = view.current.snap(); setPast((p) => ({ ...p, list: p.list.map((x) => (x.at === v.at ? { ...x, thumb } : x)) })); } }, 750);
+        }
+      } catch (e) {
+        if (text(e) === "superseded") return;
+        // A change made by hand that cannot be built is taken back.
+        if (opts.back !== undefined && live.current.script === src) { want.current = null; view.current?.endTrial(); setScript(opts.back); setTick((t) => t + 1); say(`That cannot be done here: ${text(e)}`, true); }
+        else setError(text(e));
+      } finally {
+        building.current.busy = false;
+        const n = building.current.next;
+        building.current.next = null;
+        n?.();
+      }
+    };
+    if (building.current.busy) building.current.next = run;
+    else void run();
+  }, [say]);
+  /** What a tool in hand would make, on screen only. */
+  const trying = useRef<{ id: number; busy: boolean; next: (() => void) | null }>({ id: 0, busy: false, next: null });
+  const trial = (src: string, done: (error: string | null) => void) => {
+    const id = ++trying.current.id;
+    const run = async () => {
+      trying.current.busy = true;
+      try {
+        const m = await call<ModelInfo>("try", { script: src }), data = await bin("try");
+        if (id === trying.current.id) { view.current?.setModel(data, m.parts.map((p) => p.color), m.min, m.max, false, true); done(null); }
+      } catch (e) {
+        if (id === trying.current.id && text(e) !== "superseded") { view.current?.endTrial(); done(text(e)); }
+      } finally {
+        trying.current.busy = false;
+        const n = trying.current.next;
+        trying.current.next = null;
+        n?.();
+      }
+    };
+    if (trying.current.busy) trying.current.next = run; else void run();
+  };
+  const restore = () => { trying.current.id++; trying.current.next = null; view.current?.endTrial(); };
+  const load = useCallback((src: string, label: string) => {
+    setScript(src);
+    live.current.newBed();
+    build(src, { fit: true, keep: label, fresh: true });
+  }, [build]);
+  const typing = useRef(0);
+  const edit = (src: string) => {
+    setScript(src);
+    clearTimeout(typing.current);
+    typing.current = window.setTimeout(() => build(src, { keep: "Edited the script" }), 450);
+  };
+  const commit = async (p: Param, value: number) => {
+    const baked = await call<string | null>("bake", { script, name: p.name, value, whole: p.whole });
+    if (baked === null) return say(`"${p.name}" is worked out in the script, so change it there.`, true);
+    setScript(baked);
+    const n = (v: number) => +v.toFixed(3);
+    build(baked, { keep: `${cap(p.name)} ${n(p.value)} → ${n(value)}` });
+  };
+  const reset = async () => {
+    let src = script;
+    for (const p of model?.params ?? []) if (base[p.name] !== undefined && base[p.name] !== p.value) src = (await call<string | null>("bake", { script: src, name: p.name, value: base[p.name], whole: p.whole })) ?? src;
+    setScript(src);
+    build(src, { keep: "Sizes reset" });
+  };
+  /** A control's change: into the script, built, and kept as a version. */
+  const change = (src: string, label: string, pick?: string[]) => {
+    if (src === script) return;
+    want.current = pick ?? null;
+    setScript(src);
+    build(src, { keep: label, back: error ? undefined : script });
+  };
+  const goTo = (at: number) => {
+    const v = past.list[at];
+    if (!v || at === past.at) return;
+    setPast({ ...past, at });
+    setScript(v.src);
+    build(v.src);
+  };
+  const travel = (d: number) => goTo(past.at + d);
+
+  // ---- Start ----
+
+  const setPrefs = useCallback((p: Partial<Prefs>) => {
+    setPrefsState((old) => {
+      const next = { ...old, ...p };
+      void call("prefs", { prefs: next });
+      return next;
+    });
+  }, []);
+  const findAccounts = useCallback(async () => {
+    const list = await call<Account[]>("accounts").catch(() => [] as Account[]);
+    setAccounts(list);
+    const now = live.current.prefs.account;
+    if (!list.some((a) => a.id === now && a.ready)) {
+      const first = list.find((a) => a.ready);
+      if (first) setPrefs({ account: first.id, model: "" });
+    }
+  }, [setPrefs]);
+  useEffect(() => {
+    const v = (view.current = new Viewport(host.current!));
+    // Development only: checks drive the view the way a pointer would.
+    if (import.meta.env.DEV) Object.assign(window, { tessel: { view: v, script: () => live.current.script, load: (src: string) => load(src, "Opened for a check") } });
+    v.onPick = (i, add) => {
+      if (live.current.mode !== "design") return;
+      setSelState((l) => (i < 0 ? (add ? l : []) : !add ? [i] : l.includes(i) ? l.filter((j) => j !== i) : [...l, i]));
+    };
+    v.onMenu = (i, x, y) => live.current.menu(i, x, y);
+    v.onSpot = (s, add) => live.current.tools?.onSpot(s, add);
+    v.onPiece = (list) => live.current.tools?.onPiece(list);
+    v.onPlace = (at) => live.current.tools?.setAt(at);
+    v.onHandle = (kind, value, done) => live.current.handle(kind, value, done);
+    void call<Start>("start").then((s) => {
+      setBoot(s);
+      const kept = s.drawing as Doc | null;
+      if (kept && Array.isArray(kept.ents) && Array.isArray(kept.layers)) engine.load({ ...blank(), ...kept });
+      let doc = engine.doc, wait = 0;
+      engine.listen(() => {
+        sketched(engine.version);
+        if (engine.doc === doc) return;
+        doc = engine.doc;
+        clearTimeout(wait);
+        wait = window.setTimeout(() => void call("keep_drawing", { doc }).catch(() => {}), 800);
+      });
+      if (s.prefs) setPrefsState({ ...DEFAULTS, ...s.prefs, slice: { ...DEFAULTS.slice, ...s.prefs.slice }, flow: { ...DEFAULTS.flow, ...s.prefs.flow } });
+      load(s.script ?? s.examples[0].script, s.script ? "Where you left off" : s.examples[0].name);
+      void findAccounts();
+      if (s.printer.printer?.has_code) void call("printer_connect", { printer: null }).catch(() => {});
+    }).catch((e) => setDown(text(e)));
+    return () => { v.dispose(); view.current = null; };
+  }, []); // eslint-disable-line
+
+  // ---- Panels and looking ----
+
+  const wide = mode === "design" && (tab === "script" || tab === "help");
+  // The model always keeps some room: panels give way in a small window.
+  const room = vw - 484 - 52, left = panels.showRight ? Math.max(290, Math.min(panels.left, room - 298)) : panels.left;
+  const right = Math.max(298, Math.min(wide ? panels.wide : panels.right, room - (panels.showLeft ? left : 0)));
+  const space = { left: panels.showLeft ? left + 26 : 0, right: panels.showRight ? right + 26 : 0 };
+  const setPanels = (p: Partial<typeof PANELS>, done = true) => setPanelsState((o) => { const n = { ...o, ...p }; if (done) keep("panels", n); return n; });
+  useEffect(() => { view.current?.setInset(space.left, space.right); }, [space.left, space.right]);
+  const setEyes = (e: Partial<Eyes>) => setEyesState((o) => ({ ...o, ...(e.cutting !== undefined && { cut: e.cutting ? 0.5 : 1 }), ...e }));
+  useEffect(() => { view.current?.setLook(eyes.look); }, [eyes.look]);
+  useEffect(() => { view.current?.setFlat(eyes.flat); }, [eyes.flat]);
+  useEffect(() => { view.current?.setSizes(eyes.sizes); }, [eyes.sizes]);
+  useEffect(() => { view.current?.setMeasure(eyes.measure); }, [eyes.measure]);
+  useEffect(() => { view.current?.setSection(eyes.cut, eyes.axis); }, [eyes.cut, eyes.axis]);
+  useEffect(() => { view.current?.setGrid(grid); keep("grid", grid); }, [grid]);
+  useEffect(() => { view.current?.choose(mode === "design" ? sel : []); }, [sel, mode, rev]);
+  useEffect(() => { view.current?.setUnit(unit); keep("unit", unit); }, [unit]);
+  useEffect(() => { keep("snap", snap); }, [snap]);
+  const setHidden = (l: number[]) => { setHiddenState(l); view.current?.setHidden(l); };
+  const remember = useCallback((p: string) => setRecent((o) => { const n = [p, ...o.filter((x) => x !== p)].slice(0, 8); keep("recent", n); return n; }), []);
+
+  useEffect(() => { view.current?.setMode(mode); }, [mode]);
+  useEffect(() => {
+    const m = boot?.machines.find((x) => x.name === prefs.machine);
+    if (m) view.current?.setBed(m.bed);
+  }, [prefs.machine, boot]);
+  useEffect(() => {
+    if (!rev) return;
+    let on = true;
+    const t = setTimeout(() => call<Check>("check", { machine: prefs.machine, material: prefs.material }).then((c) => on && setCheck(c)).catch(() => {}), 150);
+    return () => { on = false; clearTimeout(t); };
+  }, [rev, prefs.machine, prefs.material]);
+  useEffect(() => {
+    if (theme === "system") localStorage.removeItem("theme"); else localStorage.setItem("theme", theme);
+    const m = matchMedia("(prefers-color-scheme: dark)"), set = () => setDark(theme === "system" ? m.matches : theme === "dark");
+    set();
+    m.addEventListener("change", set);
+    return () => m.removeEventListener("change", set);
+  }, [theme]);
+  useEffect(() => {
+    document.documentElement.classList.toggle("dark", dark);
+    view.current?.setDark(dark);
+    tone(dark);
+  }, [dark]);
+
+  // ---- Watching the work ----
+
+  const scribble = useCallback((t: string, whole: boolean) => {
+    const s = sketch.current;
+    if (s && t.startsWith(s.text)) { s.text = t; s.whole = whole; return; }
+    if (s && s.text.startsWith(t)) { s.whole = whole; return; }
+    const e = new Engine();
+    e.load(engine.doc);
+    e.modes = { ...e.modes, ortho: false, snap: false };
+    sketch.current = { engine: e, text: t, at: 0, whole };
+    setGhost({ engine: e, line: "" });
+  }, [engine]);
+  const sketching = !!ghost;
+  useEffect(() => {
+    if (!sketching) return;
+    const t = setInterval(() => {
+      const s = sketch.current;
+      if (!s) return;
+      const lines = s.text.split("\n"), ready = s.whole ? lines.length : lines.length - 1;
+      let line = "";
+      for (let n = Math.ceil((ready - s.at) / 25); n > 0; n--) { line = lines[s.at++].replace(/^\s*(#|\/\/).*$/, "").trim(); s.engine.script(line); }
+      if (line) setGhost({ engine: s.engine, line: line.slice(0, 90) });
+    }, 90);
+    return () => clearInterval(t);
+  }, [sketching]);
+
+  const look = useCallback(async () => {
+    const l = live.current;
+    if (l.polling) return;
+    l.polling = true;
+    try {
+      const p = await call<Poll>("poll", { chat: l.items, of: l.chat });
+      l.chat = p.chat.id;
+      setPoll(p);
+      const c = p.chat;
+      if (c.running) {
+        // Go where the work is when it moves, and otherwise leave the person be.
+        const phase = p.flow.running ? "flow" : c.kind === "rhai" ? "design" : c.kind === "draft" ? "draft" : "";
+        if (phase && phase !== l.phase) { l.phase = phase; setMode(phase as Mode); }
+        if (c.live) setWork(c.live);
+        if (c.live && c.live.rev && c.live.rev !== l.frame) {
+          const v = view.current, data = await bin("live").catch(() => null);
+          if (v && data) { l.frame = v.setLive(data); l.shown = true; l.line = c.live.line; v.setHand(l.name, c.live.line); setLayers(0); setError(null); setSelState([]); }
+        } else if (c.live && l.shown && c.live.line !== l.line) { l.line = c.live.line; view.current?.setHand(l.name, c.live.line); }
+        else if (!c.live && l.shown) view.current?.setHand(null);
+        if (c.kind === "draft" && c.sketching) scribble(c.sketching, false);
+      } else {
+        l.phase = "";
+        l.frame = 0;
+        setWork(null);
+        // Stopped half way: back to the last model that was whole.
+        if (l.shown && c.rev === l.chatRev) { l.shown = false; build(l.script, { fit: true }); }
+        if (sketch.current) { sketch.current = null; setGhost(null); }
+      }
+      if (p.chat.items.length || p.chat.from < l.items) {
+        setItems((old) => [...old.slice(0, p.chat.from), ...p.chat.items]);
+        // Ask again from the first step still running, so it updates.
+        const run = p.chat.items.findIndex((i) => i.state === "running");
+        l.items = p.chat.from + (run < 0 ? p.chat.items.length : run);
+      }
+      if (p.chat.rev !== l.chatRev) {
+        l.chatRev = p.chat.rev;
+        if (p.chat.script) load(p.chat.script, `${l.name}: ${l.asked || "a new version"}`);
+      }
+      // An agent draws with the same commands, here, and hears what happened.
+      if (p.chat.draw && p.chat.draw.id !== l.drawn) {
+        l.drawn = p.chat.draw.id;
+        setMode("draft");
+        // Let the last lines go down before the finished drawing takes over.
+        scribble(p.chat.draw.script, true);
+        for (let i = 0; i < 60 && sketch.current && sketch.current.at < sketch.current.text.split("\n").length; i++) await new Promise((done) => setTimeout(done, 100));
+        sketch.current = null;
+        setGhost(null);
+        const r = engine.batch(p.chat.draw.script);
+        engine.shell.zoom?.("extents");
+        await new Promise((done) => setTimeout(done, 250));
+        await call("drawn", { id: l.drawn, ok: r.ok, text: r.ok ? `${r.said}\n${engine.describe()}` : r.said, picture: picture() });
+      }
+      if (p.flow.field !== l.field) {
+        l.field = p.flow.field;
+        const f = await bin("field");
+        view.current?.setField(f, p.flow.direction);
+        view.current?.setStreams(await bin("streamlines"));
+        setFlowRev(l.rev);
+      }
+      if (p.flow.running && !l.flowing && !l.field) view.current?.setField(null);
+      if (p.flow.running && !l.flowing) l.tested = l.version === "Where you left off" ? "As opened" : l.version;
+      if (l.flowing && !p.flow.running && p.flow.report) {
+        const r = p.flow.report, f = l.prefs.flow;
+        setRuns((o) => [...o, { cd: r.cd, drag: r.drag_n, lift: r.lift_n, what: `${f.fluid}, ${p.flow.direction}, ${f.speed} m/s`, at: Date.now(), label: l.tested || undefined, area: r.frontal_area_mm2 }].slice(-8));
+      }
+      l.flowing = p.flow.running;
+      if (l.slicing && !p.slice.running) {
+        l.slicing = false;
+        if (p.slice.error) say(p.slice.error, p.slice.error !== "Stopped.");
+        else if (p.slice.summary) {
+          const n = view.current?.setPaths(await bin("toolpaths")) ?? 0;
+          setEach((await call<[number, number][] | null>("layers")) ?? []);
+          setLayers(n);
+          setLayerState(n);
+        }
+      }
+    } catch { /* the next look tries again */ } finally { l.polling = false; }
+  }, [load, build, say, engine]);
+  /** Another chat is on show: fetch it now, not at the next look. */
+  const turned = useCallback(async () => { while (live.current.polling) await new Promise((r) => setTimeout(r, 20)); await look(); }, [look]);
+  const active = !!(poll?.chat.running || poll?.flow.running || poll?.slice.running || poll?.printer.busy);
+  useEffect(() => { void look(); }, [look]);
+  useEffect(() => {
+    const t = setInterval(look, poll?.chat.kind ? 110 : active ? 220 : 1500);
+    return () => clearInterval(t);
+  }, [look, active, poll?.chat.kind]);
+
+  // ---- Doing things ----
+
+  const attempt = async (f: () => Promise<unknown>) => { try { await f(); } catch (e) { say(text(e), true); } };
+  const save = (kind: "script" | "stl" | "3mf" | "png" | "gcode", as = false) => attempt(async () => {
+    const ext = { script: "rhai", stl: "stl", "3mf": "3mf", png: "png", gcode: "gcode" }[kind];
+    const name = path?.split("/").pop()?.replace(/\.\w+$/, "") ?? "model";
+    const to = kind === "script" && path && !as ? path : await pickSave(`${name}.${ext}`);
+    if (!to) return;
+    await call("save", { path: to, kind, script, ...(mode === "print" && { plan: bed.plan, machine: prefs.machine }) });
+    if (kind === "script") { setPath(to); setSaved(script); remember(to); }
+    say(`Saved ${to.split("/").pop()}`, false, to);
+  });
+  const openScript = (src: string, name: string, at: string | null) => { load(src, `Opened ${name}`); setPath(at); setSaved(at ? src : null); if (mode === "draft") setMode("design"); };
+  const openDxf = (src: string, at: string | null) => {
+    const { doc, skipped } = readDxf(src);
+    engine.load(doc);
+    setMode("draft");
+    requestAnimationFrame(() => engine.shell.zoom?.("extents"));
+    setPlan(at);
+    if (skipped.length) say(`Opened. Left out what Tessel cannot draw: ${skipped.join(", ")}.`, true);
+  };
+  const openAt = (p: string) => attempt(async () => {
+    try {
+      const src = await call<string>("open", { path: p });
+      if (/\.dxf$/i.test(p)) openDxf(src, p); else openScript(src, plain(p)!, p);
+      remember(p);
+    } catch (e) { setRecent((o) => { const n = o.filter((x) => x !== p); keep("recent", n); return n; }); throw e; }
+  });
+  const open = () => attempt(async () => { const p = await pickOpen(); if (p) await openAt(p); });
+  const saveDrawing = (as = false) => attempt(async () => {
+    const to = plan && !as ? plan : await pickSave(`${plan?.split("/").pop()?.replace(/\.\w+$/, "") ?? "drawing"}.dxf`);
+    if (!to) return;
+    await call("save", { path: to, kind: "text", text: writeDxf(engine.doc) });
+    setPlan(to);
+    remember(to);
+    say(`Saved ${to.split("/").pop()}`, false, to);
+  });
+  const openDrawing = () => attempt(async () => { const p = await pickOpen("dxf"); if (p) await openAt(p); });
+  const newDrawing = () => { engine.load(blank()); setPlan(null); engine.shell.zoom?.("extents"); say("New drawing. Undo brings the last one back."); };
+  const newPart = () => { setPath(null); setSaved(null); load(NEW, "New part"); setMode("design"); };
+  const example = (x: { name: string; script: string }) => { setPath(null); setSaved(null); load(x.script, x.name); };
+  const copy = (t: string, what: string) => void navigator.clipboard.writeText(t).then(() => say(`${what} copied`), () => say("Could not copy that.", true));
+  const slice = () => attempt(async () => {
+    await call("slice", bed.ask);
+    live.current.slicing = true;
+    bed.began();
+    await look();
+  });
+  const flow = (over: Partial<Prefs["flow"]> = {}) => attempt(async () => { await call("flow", { settings: { ...prefs.flow, ...over } }); await look(); });
+  const ask = (t: string, files: Attached[] = [], chat = live.current.chat, about = mode === "design" ? tools.tell() : null) => attempt(async () => {
+    const drawing = mode === "draft" ? engine.describe() : null;
+    Object.assign(live.current, { frame: 0, phase: "", asked: t.split("\n")[0].slice(0, 60) });
+    const account = accounts?.find((a) => a.id === prefs.account);
+    await call("ask", { chat, text: t, about, script, drawing, account, model: prefs.model, effort: prefs.effort, review: prefs.review, web: prefs.web, skillsOff: prefs.skillsOff, files, machine: prefs.machine, material: prefs.material });
+    await look();
+  });
+  const locked = !!poll?.chat.running;
+  const drafts = useDrafts(poll?.chat.id ?? "", draft, setDraft, files, setFiles);
+  const account = accounts?.find((a) => a.id === prefs.account);
+  live.current.name = account?.tool === "codex" ? "Codex" : "Claude";
+  useEffect(() => { if (!locked && queued.length) { const [q, ...rest] = queued; setQueued(rest); void ask(q.text, q.files, q.chat, null); } }, [locked, queued]); // eslint-disable-line
+  /** Stop means stop: what was waiting goes back in the box. */
+  const stop = () => { queued.forEach(drafts.back); setQueued([]); void call("ask_stop"); };
+  useEffect(() => { if (account) void call<Skill[]>("skills", { dir: account.dir }).then(setSkills, () => {}); }, [account?.id]); // eslint-disable-line
+  /** Read files one after another; each shows as soon as it is in. */
+  const gather = async (jobs: (() => Promise<Attached>)[]) => {
+    const room = MOST - files.length - adding;
+    if (jobs.length > room) { say(`Up to ${MOST} files go with a message.`, true); jobs = jobs.slice(0, Math.max(0, room)); }
+    if (!jobs.length) return;
+    setPanels({ showLeft: true });
+    setAdding((n) => n + jobs.length);
+    for (const j of jobs) {
+      try { const f = await j(); setFiles((l) => [...l, f]); } catch (e) { say((e as Error).message, true); }
+      setAdding((n) => n - 1);
+    }
+    document.getElementById("ask")?.focus();
+  };
+  const addFiles = (l: File[]) => void gather(l.map((f) => () => attach(f)));
+  const shoot = () => void gather([() => attachPicture(flat ? "Drawing.png" : "View.png", flat ? document.querySelector<HTMLCanvasElement>(".draft-canvas")!.toDataURL() : view.current!.snap(720, 480), true)]);
+  const fix = () => { if (error) void ask(`The script does not build. It says: ${error}\nFix it and keep the design as it is.`); };
+  const flat = mode === "draft";
+
+  // ---- Changing parts by hand ----
+
+  const edited = useRef(false);
+  const parts = useParts({ script, model, sel, hidden, locked, view: view.current, unit, say, setSel, setHidden: (l) => setHidden(l), setHandle, start: (id) => live.current.tools?.start(id),
+    change: (src, label, pick) => { edited.current = true; change(src, label, pick); } });
+  const tools = useTools({ script, model, rev, sel, hidden, locked, on: mode === "design", view: view.current, unit, snap, handle, change, trial, restore, setSel, say, act: (id) => acts[id]?.() });
+  live.current.tools = tools;
+  const setSnap = (on: boolean) => setSnapState(on);
+  // The handles stand on the chosen parts; a part turns and scales about where it was last moved to.
+  useEffect(() => {
+    const v = view.current;
+    // A tool, a piece, or a face has handles of its own.
+    if (!v || (mode === "design" && tools.owns)) return;
+    const ok = mode === "design" && !locked && sel.length > 0 && sel.every((i) => !hidden.includes(i) && parts.target(i));
+    if (!ok) return v.setHandles(null, null, snap);
+    const kind: Handle = sel.length === 1 ? handle : "move", boxes = sel.map((i) => v.boxOf(i)!).filter(Boolean);
+    const mid = [0, 1, 2].map((k) => (Math.min(...boxes.map((b) => b.lo[k])) + Math.max(...boxes.map((b) => b.hi[k]))) / 2) as [number, number, number];
+    v.setHandles(kind, kind === "move" ? mid : pivot(parts.target(sel[0])!, mid), snap);
+  }, [sel, handle, snap, mode, locked, rev, script, hidden, tick, tools.owns]); // eslint-disable-line
+  live.current.handle = (kind, v, done) => {
+    setGrab(done ? null : v);
+    if (tools.onHandle(kind, v, done) || !done) return;
+    const still = kind === "scale" ? v.every((n) => Math.abs(n - 1) < 1e-4) : v.every((n) => Math.abs(n) < 1e-4);
+    edited.current = false;
+    if (!still) {
+      if (kind === "move") parts.move(sel, v);
+      else if (kind === "turn") parts.turn(sel[0], v);
+      else parts.scale(sel[0], v);
+    }
+    // Nothing was written: the part goes back where it was.
+    if (!edited.current) setTick((t) => t + 1);
+  };
+  const saveView = () => {
+    const cam = view.current?.getCamera();
+    if (!cam) return;
+    const name = `View ${(cams.length ? Math.max(...cams.map((c) => +c.name.replace(/\D/g, "") || 0)) : 0) + 1}`, n = [...cams, { name, cam }].slice(-9);
+    setCams(n);
+    keep("views", n);
+    say(`Saved ${name}. It is under Views, and ⌥${n.length} goes back to it.`);
+  };
+  const viewItems = (): DropdownMenuItem[] => [
+    ...([["back", "Back", "4"], ["left", "Left", "5"], ["bottom", "From below", "6"]] as const).map(([from, label, shortcut]) => ({ label, shortcut, onSelect: side(from) })),
+    { label: "Save this view", icon: Icons.camera, divider: true, onSelect: saveView },
+    ...cams.map((c, i) => ({ label: c.name, shortcut: `⌥${i + 1}`, divider: i === 0, onSelect: () => view.current?.goTo(c.cam) })),
+    ...(cams.length ? [{ label: "Forget saved views", divider: true, onSelect: () => { setCams([]); keep("views", []); } }] : []),
+  ];
+  const spaceItems = (): DropdownMenuItem[] => [
+    ...(mode === "design" ? [{ label: "Add a shape", icon: Icons.plus, disabled: locked || !model, submenu: parts.adds() }] : []),
+    ...(mode === "design" && (model?.parts.length ?? 0) > 1 ? [{ label: "Choose all parts", shortcut: "⌘A", onSelect: () => setSel(model!.parts.map((_, i) => i).filter((i) => !hidden.includes(i))) }] : []),
+    ...(hidden.length ? [{ label: "Show all parts", icon: Icons.eye, shortcut: "⇧H", onSelect: () => setHidden([]) }] : []),
+    { label: "Fit in view", icon: Icons.home, shortcut: "F", divider: mode === "design", onSelect: () => view.current?.view("iso") },
+    { label: "Views", icon: Icons.camera, submenu: viewItems() },
+    { label: "Measure", icon: Icons.ruler, shortcut: "M", divider: true, onSelect: () => setEyes({ measure: true }) },
+    { label: eyes.sizes ? "Hide overall sizes" : "Show overall sizes", icon: Icons.sizes, shortcut: "D", onSelect: () => setEyes({ sizes: !eyes.sizes }) },
+    { label: eyes.cutting ? "Stop looking inside" : "Look inside", icon: Icons.cut, shortcut: "X", onSelect: () => setEyes({ cutting: !eyes.cutting }) },
+  ];
+  live.current.menu = (i, x, y) => {
+    if (mode === "design" && tools.chosen) return setMenu({ x, y, items: tools.pieceItems(), label: "Piece" });
+    if (i >= 0 && mode === "design") {
+      const list = sel.includes(i) ? sel : [i];
+      if (!sel.includes(i)) setSel([i]);
+      setMenu({ x, y, items: parts.menu(list), label: list.length > 1 ? "Parts" : "Part" });
+    } else setMenu({ x, y, items: spaceItems(), label: "View" });
+  };
+  const showAll = () => setSel(model?.parts.map((_, i) => i).filter((i) => !hidden.includes(i)) ?? []);
+  const side = (from: From) => () => view.current?.view(from);
+  /** What the commands that change nothing in the model do. */
+  const acts: Record<string, () => void> = {
+    UNDO: () => !locked && travel(-1), REDO: () => !locked && travel(1), ERASE: () => (tools.chosen ? tools.removePiece() : parts.remove(sel)),
+    RENAME: () => (sel.length === 1 ? parts.setAsk({ kind: "rename", list: sel }) : say("Choose one part to rename.", true)), COLOR: () => (sel.length ? parts.setAsk({ kind: "colour", list: sel }) : say("Choose the parts to colour.", true)),
+    ALL: showAll, HIDE: () => { setHidden([...new Set([...hidden, ...sel])]); setPart(-1); }, ISOLATE: () => sel.length && setHidden((model?.parts ?? []).map((_, i) => i).filter((i) => !sel.includes(i))), SHOW: () => setHidden([]),
+    DIST: () => setEyes({ measure: true }), SECTION: () => setEyes({ cutting: !eyes.cutting }), SIZES: () => setEyes({ sizes: !eyes.sizes }),
+    ZOOM: side("iso"), TOP: side("top"), BOTTOM: side("bottom"), FRONT: side("front"), BACK: side("back"), LEFT: side("left"), RIGHT: side("right"), PERSPECTIVE: () => setEyes({ flat: !eyes.flat }),
+    FACES: () => tools.setAim("face"), EDGES: () => tools.setAim("edge"), PIECES: () => tools.setAim("piece"), PARTS: () => tools.setAim("part"),
+    SAVE: () => void save("script"), OPEN: () => void open(), NEW: newPart, EXPORT: () => void save("3mf"), STL: () => void save("stl"), PRINT: () => setMode("print"),
+  };
+  // Next things to ask for: only what fits the workspace on screen.
+  const ideas: Idea[] = error || (flat ? !engine.doc.ents.length : !model?.parts.length) ? [] : flat ? [
+    { label: "Add the dimensions", ask: "Add the missing dimensions" }, { label: "Make it a solid", ask: "Make it a solid" },
+  ] : mode === "print" ? [
+    ...(check?.issues.filter((i) => i.level !== "ok").slice(0, 2).map((i) => ({ label: `Fix: ${i.title.toLowerCase()}`, ask: `Fix this for printing: ${i.title}. ${i.detail}` })) ?? []),
+    { label: "Use less plastic", ask: "Use less plastic without making it weaker where it matters" },
+  ] : mode === "flow" ? [
+    { label: "Lower the drag", ask: "Lower the drag of this shape, keep its size and purpose, and measure the result" },
+  ] : [
+    { label: "Make it lighter", ask: "Make it lighter but as strong" }, { label: "Round the edges", ask: "Round the sharp edges" },
+    ...(model?.params.length ? [] : [{ label: "Add a size", ask: "Add a size I can adjust" }]),
+  ];
+
+  // A model or drawing dropped on the window opens; anything else, or anything dropped on the chat, goes to the agent.
+  useEffect(() => {
+    const over = (e: DragEvent) => { if (e.dataTransfer?.types.includes("Files")) { e.preventDefault(); setDropping(true); } };
+    const leave = (e: DragEvent) => { if (!e.relatedTarget) setDropping(false); };
+    const drop = (e: DragEvent) => {
+      const l = [...(e.dataTransfer?.files ?? [])], f = l[0];
+      if (!f) return;
+      e.preventDefault();
+      setDropping(false);
+      if (l.length > 1 || !/\.(rhai|dxf)$/i.test(f.name) || (e.target as HTMLElement).closest?.(".chat")) return addFiles(l);
+      if (locked) return say("The agent is working. Open the file when it is done.", true);
+      void attempt(async () => { const t = await f.text(); if (/\.dxf$/i.test(f.name)) openDxf(t, null); else openScript(t, plain(f.name)!, null); });
+    };
+    addEventListener("dragover", over); addEventListener("dragleave", leave); addEventListener("drop", drop);
+    return () => { removeEventListener("dragover", over); removeEventListener("dragleave", leave); removeEventListener("drop", drop); };
+  });
+
+  // Development only: #print&slice or #flow&run opens a workspace at work.
+  const jumped = useRef(false);
+  useEffect(() => {
+    if (!import.meta.env.DEV || !rev || jumped.current) return;
+    jumped.current = true;
+    const h = location.hash;
+    if (h.includes("light")) setTheme("light");
+    if (h.includes("dark")) setTheme("dark");
+    if (h.includes("draft")) setMode("draft");
+    if (h.includes("print")) setMode("print");
+    if (h.includes("flow")) setMode("flow");
+    if (h.includes("slice")) void slice();
+    if (h.includes("run")) void flow();
+  });
+
+  const focus = () => { const both = panels.showLeft || panels.showRight; setPanels({ showLeft: !both, showRight: !both }); };
+  const write = () => { setPanels({ showLeft: true }); requestAnimationFrame(() => document.getElementById("ask")?.focus()); };
+  useEffect(() => {
+    const key = (e: KeyboardEvent) => {
+      const el = e.target as HTMLElement, typing = /TEXTAREA|INPUT|SELECT/.test(el.tagName) && (el as HTMLInputElement).type !== "range";
+      const k = e.key.toLowerCase(), box = document.querySelector("dialog[open], .ui-dm__panel");
+      const go = (f: () => void) => { e.preventDefault(); f(); };
+      if (e.metaKey || e.ctrlKey) {
+        const spaces = ["draft", "design", "print", "flow"] as const;
+        if (k === "k") return go(() => setAsking((o) => !o));
+        if (box) return;
+        if (spaces[+k - 1]) return go(() => setMode(spaces[+k - 1]));
+        if (e.code === "KeyB") return go(() => setPanels(e.altKey ? { showRight: !panels.showRight } : { showLeft: !panels.showLeft }));
+        if (k === ".") return go(focus);
+        if (k === "j") return go(write);
+        if (mode === "draft") return; // the drawing has its own keys
+        if (mode === "design" && !typing && model) {
+          if (k === "d" && sel.length) return go(() => parts.copies(sel, "copy"));
+          if (k === "a") return go(() => setSel(model.parts.map((_, i) => i).filter((i) => !hidden.includes(i))));
+        }
+        if (k === "s") go(() => void save("script", e.shiftKey));
+        else if (k === "o") go(() => void open());
+        else if (k === "z" && !typing && !locked) go(() => travel(e.shiftKey ? 1 : -1));
+        return;
+      }
+      // ⌥1 to ⌥9: back to a saved view.
+      const n = e.altKey && !box && !typing && mode !== "draft" ? +(e.code.match(/^Digit([1-9])$/)?.[1] ?? 0) : 0;
+      if (n && cams[n - 1]) return go(() => view.current?.goTo(cams[n - 1].cam));
+      if (box || typing || mode === "draft") return;
+      if (mode === "design" && k === "/") return go(() => document.getElementById("command3d")?.focus());
+      if (mode === "design" && !e.altKey && !locked && !(el.closest?.("button, a, [role=menu]") && k === "enter")) {
+        const t: Record<string, () => void> = {
+          enter: () => (tools.tool ? tools.apply() : tools.repeat()), p: () => tools.start("PRESSPULL"), c: () => tools.setAim("piece"), e: () => tools.setAim("edge"), v: tools.cycle,
+          ...(tools.chosen && { backspace: tools.removePiece, delete: tools.removePiece, g: () => setHandle("move"), r: () => setHandle("turn"), s: () => setHandle("scale") }),
+        };
+        if (t[k]) return go(t[k]);
+      }
+      if (mode === "design" && sel.length && !e.altKey && !tools.tool) {
+        const d: Record<string, [number, number, number]> = { arrowleft: [-1, 0, 0], arrowright: [1, 0, 0], arrowup: [0, 1, 0], arrowdown: [0, -1, 0], pageup: [0, 0, 1], pagedown: [0, 0, -1] };
+        const step = (snap ? 1 : 0.1) * (e.shiftKey ? 10 : 1);
+        if (d[k]) return go(() => parts.nudge(sel, d[k].map((x) => x * step) as [number, number, number]));
+        if (k === "backspace" || k === "delete") return go(() => parts.remove(sel));
+        if ((k === "contextmenu" || (k === "f10" && e.shiftKey))) {
+          const r = host.current!.getBoundingClientRect();
+          return go(() => live.current.menu(part, r.left + space.left + (r.width - space.left - space.right) / 2, r.top + r.height / 2));
+        }
+        const h = ({ g: "move", r: "turn", s: "scale" } as const)[k];
+        if (h && !e.metaKey) return go(() => { if (locked) say("The agent is working on the model. Change it when it is done, or stop it first.", true); else setHandle(h); });
+      }
+      if (e.altKey) return;
+      if (k === "?") return go(() => setKeys(true));
+      if (k === "escape") { if (eyes.measure) setEyes({ measure: false }); else if (mode !== "design" || !tools.escape()) setPart(-1); return; }
+      const v = view.current, solo: Record<string, () => void> = {
+        f: () => v?.view("iso", false, part), 1: () => v?.view("front"), 2: () => v?.view("right"), 3: () => v?.view("top"), 4: () => v?.view("back"), 5: () => v?.view("left"), 6: () => v?.view("bottom"),
+        m: () => setEyes({ measure: !eyes.measure }), d: () => setEyes({ sizes: !eyes.sizes }), x: () => setEyes({ cutting: !eyes.cutting }), o: () => setEyes({ flat: !eyes.flat }),
+        h: () => { if (e.shiftKey) setHidden([]); else if (sel.length) { setHidden([...new Set([...hidden, ...sel])]); setPart(-1); } },
+      };
+      if (solo[k]) go(solo[k]);
+    };
+    addEventListener("keydown", key);
+    return () => removeEventListener("keydown", key);
+  });
+
+  const actions = useMemo<Action[]>(() => !asking ? [] : [
+    { group: "Do", label: "Ask the agent", icon: Icons.spark, keys: "⌘J", words: "chat claude codex", run: write },
+    { group: "Do", label: "New chat", icon: Icons.plus, words: "agent conversation", run: () => void attempt(async () => { await call("chat_new"); await turned(); write(); }) },
+    { group: "Do", label: "Past chats", icon: Icons.search, words: "agent conversation history find", run: () => { setPanels({ showLeft: true }); setTimeout(() => document.getElementById("past-chats")?.click(), 80); } },
+    { group: "Do", label: "Slice for printing", icon: Icons.layers, off: !model || locked, run: () => { setMode("print"); void slice(); } },
+    { group: "Do", label: "Run the wind tunnel", icon: Icons.wind, words: "airflow cfd drag", off: !model || locked, run: () => { setMode("flow"); void flow(); } },
+    { group: "Do", label: "Measure", icon: Icons.ruler, keys: "M", words: "distance", off: mode === "draft", run: () => setEyes({ measure: true }) },
+    { group: "Do", label: "Look inside", icon: Icons.cut, keys: "X", words: "section cut", off: mode === "draft", run: () => setEyes({ cutting: !eyes.cutting }) },
+    ...TOOLS.map((t) => ({ group: "Design tools", label: t.label, about: t.id, icon: Icons[t.icon as "cube"], words: `${t.about} ${t.short.join(" ")} shape part`, off: !model || locked, run: () => { setMode("design"); setTimeout(() => live.current.tools?.start(t.id)); } })),
+    ...([["face", "Choose faces"], ["edge", "Choose edges"], ["piece", "Choose the pieces a part is made of"]] as const).map(([a, label]) => ({ group: "Design tools", label, icon: Icons[a === "piece" ? "pieces" : a], off: !model || locked, run: () => { setMode("design"); tools.setAim(a); } })),
+    ...(sel.length && mode === "design" ? [
+      { group: "Chosen part", label: "Duplicate", icon: Icons.copy, keys: "⌘D", off: locked, run: () => parts.copies(sel, "copy") },
+      { group: "Chosen part", label: "Rename", icon: Icons.pen, off: locked || sel.length > 1, run: () => parts.setAsk({ kind: "rename", list: sel }) },
+      { group: "Chosen part", label: "Pattern", icon: Icons.pattern, off: locked || sel.length > 1, run: () => parts.setAsk({ kind: "pattern", list: sel }) },
+      { group: "Chosen part", label: "Join the chosen parts", icon: Icons.join, words: "union combine", off: locked || sel.length < 2, run: () => parts.combine(sel, "join") },
+      { group: "Chosen part", label: "Cut the others from the first", icon: Icons.subtract, words: "subtract difference combine", off: locked || sel.length < 2, run: () => parts.combine(sel, "cut") },
+      { group: "Chosen part", label: "Keep only the overlap", icon: Icons.overlap, words: "intersect combine", off: locked || sel.length < 2, run: () => parts.combine(sel, "overlap") },
+      { group: "Chosen part", label: "Delete", icon: Icons.trash, keys: "⌫", off: locked, run: () => parts.remove(sel) },
+    ] : []),
+    { group: "View", label: "Save this view", icon: Icons.camera, words: "camera bookmark", off: mode === "draft", run: saveView },
+    ...cams.map((c, i) => ({ group: "View", label: `Go to ${c.name}`, icon: Icons.camera, keys: `⌥${i + 1}`, run: () => view.current?.goTo(c.cam) })),
+    { group: "View", label: unit === "mm" ? "Show sizes in inches" : "Show sizes in millimetres", icon: Icons.sizes, words: "units imperial metric", run: () => setUnitState(unit === "mm" ? "in" : "mm") },
+    { group: "Go to", label: "Draft", icon: Icons.pen, keys: "⌘1", words: "drawing 2d", run: () => setMode("draft") },
+    { group: "Go to", label: "Design", icon: Icons.cube, keys: "⌘2", words: "model 3d", run: () => setMode("design") },
+    { group: "Go to", label: "Print", icon: Icons.layers, keys: "⌘3", words: "bambu slicer", run: () => setMode("print") },
+    { group: "Go to", label: "Airflow", icon: Icons.wind, keys: "⌘4", words: "cfd", run: () => setMode("flow") },
+    ...([["script", "Script"], ["versions", "Versions"], ["help", "Help with the script language"]] as const).map(([t, label]) => ({ group: "Go to", label, icon: Icons.file, run: () => { setMode("design"); setTab(t); setPanels({ showRight: true }); } })),
+    ...(model?.params ?? []).map((p) => ({ group: "Sizes", label: cap(p.name), about: String(+p.value.toFixed(3)), icon: Icons.sizes, words: "size parameter", off: locked, run: () => { setMode("design"); setTab("sizes"); setPanels({ showRight: true }); keep("section:sizes", true); setTimeout(() => document.getElementById(`size-${p.name}`)?.focus(), 80); } })),
+    ...(mode === "draft" ? Object.entries(COMMANDS).map(([n, c]) => ({ group: "Drawing commands", label: c[0], about: n, icon: Icons.pen, run: () => engine.start(n) })) : []),
+    { group: "File", label: "New part", icon: Icons.cube, off: locked, run: newPart },
+    { group: "File", label: "New drawing", icon: Icons.pen, off: locked, run: () => { setMode("draft"); newDrawing(); } },
+    { group: "File", label: "Open a model", icon: Icons.open, off: locked, run: () => void open() },
+    { group: "File", label: "Open a DXF drawing", icon: Icons.open, off: locked, run: () => void openDrawing() },
+    { group: "File", label: "Save the model", icon: Icons.save, run: () => void save("script") },
+    { group: "File", label: "Export 3MF", icon: Icons.save, off: !model, run: () => void save("3mf") },
+    { group: "File", label: "Export STL", icon: Icons.save, off: !model, run: () => void save("stl") },
+    { group: "File", label: "Export picture", icon: Icons.save, words: "png image", off: !model, run: () => void save("png") },
+    ...recent.map((p) => ({ group: "Recent", label: plain(p)!, about: p.split("/").slice(-2, -1)[0], icon: Icons.file, off: locked, run: () => void openAt(p) })),
+    ...(boot?.examples ?? []).map((x) => ({ group: "Examples", label: x.name, icon: Icons.cube, off: locked, run: () => { example(x); setMode("design"); } })),
+    ...LOOKS.map(([look, label]) => ({ group: "View", label, icon: Icons.look, words: "style", off: mode === "draft", run: () => setEyes({ look }) })),
+    { group: "View", label: eyes.flat ? "Turn perspective on" : "Turn perspective off", icon: Icons.look, keys: "O", words: "orthographic parallel", run: () => setEyes({ flat: !eyes.flat }) },
+    { group: "View", label: "Show only the model", icon: Icons.eye, keys: "⌘.", words: "hide panels focus", run: focus },
+    { group: "View", label: "Light theme", icon: Icons.sun, run: () => setTheme("light") },
+    { group: "View", label: "Dark theme", icon: Icons.moon, run: () => setTheme("dark") },
+    { group: "View", label: "Match the Mac's theme", icon: Icons.sun, words: "system auto", run: () => setTheme("system") },
+    { group: "Tessel", label: "Accounts and sign-in", icon: Icons.person, run: () => setShowAccounts(true) },
+    { group: "Tessel", label: "Keyboard shortcuts", icon: Icons.keys, keys: "?", run: () => setKeys(true) },
+  ], [asking]); // eslint-disable-line
+
+  const drag = useRef(0);
+  const examples = useMemo(() => boot?.examples.map((x) => ({ label: x.name, onSelect: () => example(x) })) ?? [], [boot, load]);
+  const mainAccount = accounts?.find((a) => a.id === "claude:");
+
+  return (
+    <div className="app" data-mac={inApp || undefined} data-sizing={sizing || undefined} data-left={panels.showLeft || undefined} data-right={panels.showRight || undefined}
+      style={{ "--left": `${space.left}px`, "--right": `${space.right}px`, "--chat": `${left}px`, "--side": `${right}px` } as React.CSSProperties}>
+      <div className="stage" ref={host} style={flat ? { visibility: "hidden" } : undefined} />
+      {flat && (
+        <DraftView engine={engine} ghost={ghost && { ...ghost, name: live.current.name }} dark={dark} inset={space} say={say} onSave={() => void saveDrawing()} onOpen={() => void openDrawing()} onNew={newDrawing}
+          onPdf={(pdf) => void attempt(async () => { const to = await pickSave(`${plan?.split("/").pop()?.replace(/\.\w+$/, "") ?? "drawing"}.pdf`); if (!to) return; await call("save", { path: to, kind: "bytes", text: pdf }); say(`Saved ${to.split("/").pop()}`, false, to); })}
+          onSolid={(kind, ents, value, axis) => { const src = toSolid(kind, ents, value, axis); setPath(null); setSaved(null); load(src, "Made from a drawing"); setMode("design"); return "Made a solid. It is in Design."; }}
+          onViews={() => void attempt(async () => {
+            if (!model) throw new Error("There is no model yet. Make one in Design.");
+            const data = await bin("mesh"), n = new Uint32Array(data), f = new Float32Array(data), edges: number[] = [];
+            for (let p = 0, at = 1; p < n[0]; p++) { const c = n[at], e = n[at + 1]; at += 2 + c * 6; for (let i = 0; i < e * 6; i++) edges.push(f[at + i]); at += e * 7 + c / 3; }
+            engine.change(() => views(new Float32Array(edges), model.min, model.max, engine.doc.units.unit).forEach((v) => engine.add(v)));
+            engine.shell.zoom?.("extents");
+            say("Added front, top and right views. Edges behind the part show too.");
+          })} />
+      )}
+      <div className="drag" data-tauri-drag-region />
+      <nav className="top" data-tauri-drag-region="deep">
+        <div className="top-start">
+        {!panels.showLeft && <Tooltip content="Show the agent" shortcut="⌘B"><IconButton icon={Icons.left} label="Show the agent" size="sm" onClick={() => setPanels({ showLeft: true })} /></Tooltip>}
+        <DropdownMenu aria-label="File" width={230}
+          trigger={({ toggle, triggerProps }) => <Button variant="secondary" size="sm" icon={Icons.file} title="New, open, save and export" {...triggerProps} onClick={toggle}><span className="file-name">{plain(flat ? plan : path) ?? "Untitled"}</span>{!flat && path && saved !== script && <i className="unsaved" title="Changed since you saved it" />}</Button>}
+          items={flat ? [
+            { label: "New drawing", icon: Icons.file, disabled: locked, onSelect: newDrawing },
+            { label: "Open DXF", icon: Icons.open, shortcut: "⌘O", disabled: locked, onSelect: openDrawing },
+            ...(recent.length ? [{ label: "Open recent", disabled: locked, submenu: recent.map((p) => ({ label: plain(p)!, onSelect: () => void openAt(p) })) }] : []),
+            { label: "Save", icon: Icons.save, shortcut: "⌘S", divider: true, onSelect: () => saveDrawing() },
+            { label: "Save as", onSelect: () => saveDrawing(true) },
+            { label: "Print to PDF", icon: Icons.printer, shortcut: "⌘P", divider: true, onSelect: () => engine.start("PLOT") },
+          ] : [
+            { label: "New part", icon: Icons.cube, disabled: locked, onSelect: newPart },
+            { label: "Open", icon: Icons.open, shortcut: "⌘O", disabled: locked, onSelect: open },
+            ...(recent.length ? [{ label: "Open recent", disabled: locked, submenu: recent.map((p) => ({ label: plain(p)!, onSelect: () => void openAt(p) })) }] : []),
+            { label: "Examples", icon: Icons.layers, submenu: examples, disabled: locked },
+            { label: "Save", icon: Icons.save, shortcut: "⌘S", divider: true, onSelect: () => save("script") },
+            { label: "Save as", shortcut: "⇧⌘S", onSelect: () => save("script", true) },
+            { label: "Export 3MF", description: "For slicers, keeps parts and colours", divider: true, disabled: !model, onSelect: () => save("3mf") },
+            { label: "Export STL", disabled: !model, onSelect: () => save("stl") },
+            { label: "Export picture", disabled: !model, onSelect: () => save("png") },
+          ]} />
+        </div>
+        <SegmentedControl aria-label="Workspace" value={mode} onChange={setMode}
+          options={[{ value: "draft", label: "Draft", ariaLabel: "Draft", hint: "Draft", shortcut: "⌘1", icon: Icons.pen }, { value: "design", label: "Design", ariaLabel: "Design", hint: "Design", shortcut: "⌘2", icon: Icons.cube }, { value: "print", label: "Print", ariaLabel: "Print", hint: "Print", shortcut: "⌘3", icon: Icons.layers }, { value: "flow", label: "Airflow", ariaLabel: "Airflow", hint: "Airflow", shortcut: "⌘4", icon: Icons.wind }]} />
+        <div className="top-end">
+          <Tooltip content="Undo" shortcut="⌘Z"><IconButton icon={Icons.undo} label="Undo" size="sm" disabled={locked || (flat ? !engine.canUndo : past.at < 1)} onClick={() => (flat ? engine.undo() : travel(-1))} /></Tooltip>
+          <Tooltip content="Redo" shortcut="⇧⌘Z"><IconButton icon={Icons.redo} label="Redo" size="sm" disabled={locked || (flat ? !engine.canRedo : past.at >= past.list.length - 1)} onClick={() => (flat ? engine.redo() : travel(1))} /></Tooltip>
+          <Tooltip content="Search everything" shortcut="⌘K"><IconButton icon={Icons.search} label="Search everything" size="sm" onClick={() => setAsking(true)} /></Tooltip>
+          <DropdownMenu aria-label="Settings" align="end" width={220} trigger={({ toggle, triggerProps }) => <Tooltip content="Settings"><IconButton icon={Icons.gear} label="Settings" size="sm" {...triggerProps} onClick={toggle} /></Tooltip>}
+            items={[
+              ...([["system", "Match the Mac"], ["light", "Light"], ["dark", "Dark"]] as const).map(([v, label]) => ({ label, type: "radio" as const, checked: theme === v, onSelect: () => setTheme(v) })),
+              { label: "Grid on the bed", type: "checkbox", checked: grid, divider: true, onSelect: () => setGrid(!grid) },
+              { label: "Sizes in", submenu: ([["mm", "Millimetres"], ["in", "Inches"]] as const).map(([v, label]) => ({ label, type: "radio" as const, checked: unit === v, onSelect: () => setUnitState(v) })) },
+              { label: "Usual panel widths", onSelect: () => setPanels(PANELS) },
+              { label: "Keyboard shortcuts", icon: Icons.keys, shortcut: "?", divider: true, onSelect: () => setKeys(true) },
+              { label: "Accounts and sign-in", icon: Icons.person, onSelect: () => setShowAccounts(true) },
+            ]} />
+          <Tooltip content={panels.showRight ? "Hide the side panel" : "Show the side panel"} shortcut="⌥⌘B"><IconButton icon={Icons.rightSide} label="Side panel" size="sm" pressed={panels.showRight} onClick={() => setPanels({ showRight: !panels.showRight })} /></Tooltip>
+        </div>
+      </nav>
+
+      {panels.showLeft && <><Chat items={items} chat={poll?.chat ?? null} accounts={accounts} prefs={prefs} setPrefs={setPrefs} flat={flat} draft={draft} setDraft={setDraft}
+        onAsk={ask} files={files} setFiles={setFiles} adding={adding} about={mode === "design" && !locked ? tools.label : null} onForget={() => { tools.close(); tools.setAim("part"); setPart(-1); }} onAttach={addFiles} onShot={shoot} skills={skills} onStop={stop} onAccounts={() => setShowAccounts(true)} queued={queued} setQueued={setQueued} script={script} onTurn={turned} say={say} onModel={(src, title) => { example({ name: `From the chat "${title}"`, script: src }); setMode("design"); say("The model from that chat is back. Undo returns to the one you had."); }} ideas={ideas} onCopy={(t) => copy(t, "Message")} onHide={() => setPanels({ showLeft: false })} />
+        <Edge side="left" width={left} min={290} max={Math.min(560, vw - space.right - 460)} usual={PANELS.left} onWidth={(left, done) => { setSizing(!done); setPanels({ left }, done); }} /></>}
+      {panels.showRight && <Edge side="right" width={right} min={wide ? 340 : 298} max={Math.min(760, vw - space.left - 460)} usual={wide ? PANELS.wide : PANELS.right} onWidth={(w, done) => { setSizing(!done); setPanels(wide ? { wide: w } : { right: w }, done); }} />}
+
+      {panels.showRight && mode === "design" && (model || error) && (
+        <DesignPanel tab={tab} setTab={setTab} model={model} check={check} material={prefs.material} density={boot?.materials.find((m) => m.name === prefs.material)?.density ?? 1.24} script={script} error={error} locked={locked} language={boot?.language ?? ""} base={base}
+          sel={sel} hidden={hidden} onPick={(i, add) => setSelState((l) => (!add ? (l.length === 1 && l[0] === i ? [] : [i]) : l.includes(i) ? l.filter((j) => j !== i) : [...l, i]))} onHidden={setHidden} onHover={(i) => view.current?.light(i)}
+          partMenu={(list) => parts.menu(list)} onRename={(i) => parts.setAsk({ kind: "rename", list: [i] })} adds={parts.adds()} onRowMenu={(i, x, y) => live.current.menu(i, x, y)} unit={unit}
+          versions={past.list} at={past.at} onVersion={goTo} live={locked ? poll?.chat.live ?? null : null} work={work} agent={live.current.name} tools={tools} row={row} onRow={(n) => { setRow(n); setTab("script"); }}
+          onReset={() => void attempt(reset)} onFix={fix} onCopy={copy} onScript={edit} onCommit={commit}
+          onLive={(p, v) => { cancelAnimationFrame(drag.current); drag.current = requestAnimationFrame(() => build(script, { set: { [p.name]: v } })); }} />
+      )}
+      {panels.showRight && mode === "print" && boot && (
+        <PrintPanel bed={bed} prefs={prefs} setPrefs={setPrefs} machines={boot.machines} materials={boot.materials} poll={poll} printer={poll?.printer ?? boot.printer}
+          slicer={boot.slicer} layers={layers} locked={locked} light={(l) => view.current?.plate.light(l)} onSlice={slice} onStop={() => void call("slice_stop")} onExport={save} say={say}
+          onAsk={(t) => { setDraft(t); write(); }} onOpenInSlicer={() => attempt(() => call("handoff", bed.ask))} />
+      )}
+      {panels.showRight && mode === "flow" && (
+        <FlowPanel runs={runs} onForget={() => setRuns([])} prefs={prefs} setPrefs={setPrefs} flow={poll?.flow ?? null} stale={flowRev >= 0 && flowRev !== rev} busy={locked || !model} flags={flags} plane={plane}
+          setFlags={(f) => { setFlagsState(f); view.current?.setFlags(f); }} setPlane={(k) => { setPlaneState(k); view.current?.setPlane(k); }}
+          onRun={flow} onStop={() => void call("flow_stop")}
+          onImprove={() => {
+            const f = prefs.flow;
+            setDraft(`Lower the drag of this shape with ${f.fluid} going ${f.direction} at ${f.speed} m/s${f.ground ? " over moving ground" : ""}. It is ${poll?.flow.report?.cd.toFixed(2)} Cd now. Keep its size and purpose, and measure the result.`);
+          }} />
+      )}
+
+      {mode === "design" && <Ribbon t={tools} locked={locked || !model} />}
+      <div className="tools" data-flat={flat || undefined}>
+        {locked && poll && <LiveBar poll={poll} name={live.current.name} items={poll.chat.work?.id === poll.chat.id ? items : []} onStop={stop} />}
+        {mode === "print" && layers > 0 && !locked && <LayerBar layers={layers} layer={layer} height={poll?.slice.summary?.height ?? prefs.slice.layer} each={each[layer - 1]} setLayer={(n) => { setLayerState(n); view.current?.setLayer(n); }} />}
+        {mode === "design" && !locked && model && (tools.tool ? <ToolBar key={tools.tool.id} t={tools} unit={unit} /> : (tools.chosen || tools.spots.length > 0) && <ChosenBar t={tools} unit={unit} handle={handle} setHandle={setHandle} drag={grab} onAsk={write} />)}
+        {mode === "design" && sel.length > 0 && !tools.owns && !locked && model && <PartBar parts={parts} sel={sel} handle={handle} setHandle={setHandle} snap={snap} setSnap={setSnap} unit={unit} drag={grab} view={view.current} locked={locked} color={sel.length === 1 ? model.parts[sel[0]]?.color ?? null : null} />}
+        {!flat && <ViewBar eyes={eyes} set={setEyes} onView={(v) => view.current?.view(v, false, v === "iso" && mode === "design" && sel.length === 1 ? sel[0] : -1)} views={viewItems()} adds={null} frame={mode === "design" ? (bar) => <CommandLine t={tools} locked={locked || !model}>{bar}</CommandLine> : undefined} />}
+      </div>
+      {mode === "flow" && !!poll?.flow.field && (
+        <div className="scale">
+          <div><i className="ramp" /><span>0</span><b>Air speed</b><span>1.4 × wind</span></div>
+          {flags.pressure && <div><i className="ramp ramp-p" /><span>Suction</span><b>Surface</b><span>Pressure</span></div>}
+        </div>
+      )}
+
+      {down ? (
+        <div className="starting"><EmptyState bare icon={Icons.warn} title="Tessel did not start" text={down} action={<Button variant="secondary" icon={Icons.refresh} onClick={() => location.reload()}>Try again</Button>} /></div>
+      ) : !model && !error && !flat && <div className="starting" role="status"><Spinner size={18} /><p>{boot ? "Building the model" : "Starting"}</p></div>}
+
+      {error && !locked && !flat && <div className="toast toast-bad" role="alert"><span>{Icons.warn}</span><p><strong>The script does not build yet.</strong> {error}</p><span className="row"><Button size="sm" variant="ghost" onClick={() => { setTab("script"); setMode("design"); setPanels({ showRight: true }); }}>Show</Button>{account?.ready && <Button size="sm" variant="secondary" icon={Icons.spark} onClick={fix}>Fix it</Button>}</span></div>}
+      {toast && !(error && !locked && !flat) && (
+        <div className={`toast ${toast.bad ? "toast-bad" : ""}`} role="status" key={toast.id}>
+          <span>{toast.bad ? Icons.warn : Icons.check}</span><p>{toast.text}</p>
+          {toast.path && <button className="link" onClick={() => void reveal(toast.path!)}>Show</button>}
+        </div>
+      )}
+
+      {dropping && <div className="dropping"><p>Drop to give it to the agent<small>A .rhai model or .dxf drawing opens, unless you drop it on the chat</small></p></div>}
+      <Palette open={asking} onClose={() => setAsking(false)} actions={actions} />
+      <MenuAt at={menu} items={menu?.items ?? []} label={menu?.label ?? ""} onClose={() => setMenu(null)} />
+      <PartDialogs parts={parts} />
+      <Shortcuts open={keys} onOpenChange={setKeys} />
+
+      <Dialog open={showAccounts} onOpenChange={setShowAccounts} title="Work with your own agent" size="md"
+        description="Tessel uses the Claude Code or Codex sign-in on this Mac, so agents run on the plan you already pay for. Tessel never sees your password."
+        footer={<Button onClick={() => setShowAccounts(false)}>Done</Button>}>
+        {!accounts && <p className="looking" role="status"><Spinner />Looking for your accounts</p>}
+        <ul className="accounts">
+          {(accounts ?? []).map((a) => (
+            <li key={a.id}>
+              <span className="dot" data-on={a.ready || undefined} />
+              <div><strong>{a.label}</strong><span>{a.detail}</span></div>
+              {a.ready
+                ? a.id === prefs.account ? <span className="using">In use</span> : <Button size="sm" variant="secondary" onClick={() => setPrefs({ account: a.id, model: "" })}>Use</Button>
+                : <Button size="sm" onClick={() => attempt(() => call("sign_in", { tool: a.tool, dir: a.dir }))}>Sign in</Button>}
+            </li>
+          ))}
+        </ul>
+        <div className="row">
+          <Button size="sm" variant="ghost" icon={Icons.refresh} onClick={() => { setAccounts(null); void findAccounts(); }}>Check again</Button>
+          {mainAccount && !mainAccount.ready && mainAccount.detail.includes("not installed") && <Button size="sm" variant="ghost" onClick={() => openUrl("https://claude.com/claude-code")}>Get Claude Code</Button>}
+        </div>
+      </Dialog>
+    </div>
+  );
+}

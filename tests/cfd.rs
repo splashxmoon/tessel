@@ -8,11 +8,20 @@ use tessel::script::build_simple;
 const WING: &str = r#"naca("2412", 80).extrude(120).rotate(90, 0, 0).rotate(0, 8, 0)"#;
 
 fn mesh(src: &str) -> Mesh {
-    build_simple(src).unwrap_or_else(|e| panic!("{src}: {e}")).mesh
+    build_simple(src)
+        .unwrap_or_else(|e| panic!("{src}: {e}"))
+        .mesh
 }
 
 fn settings(direction: &str, speed: f64, cells: u32, passes: f64) -> Settings {
-    Settings { direction: direction.into(), speed, fluid: "air".into(), cells, ground: false, passes }
+    Settings {
+        direction: direction.into(),
+        speed,
+        fluid: "air".into(),
+        cells,
+        ground: false,
+        passes,
+    }
 }
 
 /// The solver uses every core, so run one tunnel at a time.
@@ -22,7 +31,15 @@ fn blow(src: &str, s: &Settings) -> (Report, Field) {
     let (r, f) = run(&mesh(src), s, &AtomicBool::new(false), &|_, _, _| {}).unwrap();
     println!(
         "{src} {}: cd {:.3} cl {:.3} side {:.3}, Re {:.0} of {:.0}, unsteady {:.3}, {:?}, {:.1} s",
-        s.direction, r.cd, r.cl, r.side_n / r.drag_n * r.cd, r.reynolds_simulated, r.reynolds, r.unsteadiness, r.grid, r.seconds
+        s.direction,
+        r.cd,
+        r.cl,
+        r.side_n / r.drag_n * r.cd,
+        r.reynolds_simulated,
+        r.reynolds,
+        r.unsteadiness,
+        r.grid,
+        r.seconds
     );
     assert_eq!(f.data.len(), f.dims.iter().product::<usize>());
     assert_eq!(f.dims, r.grid);
@@ -41,10 +58,18 @@ fn sphere_drag_matches_experiment_at_re_100() {
     assert!((r.reynolds - 100.0).abs() < 1.0 && r.reynolds_simulated == r.reynolds);
     // The tunnel is wide enough to leave the sphere alone, which the first
     // version of this engine, at 12%, was not.
-    assert!(r.notes.iter().any(|n| n.contains("grids inside each other")));
+    assert!(
+        r.notes
+            .iter()
+            .any(|n| n.contains("grids inside each other"))
+    );
     assert!((r.cd / schiller_naumann - 1.0).abs() < 0.05, "cd {}", r.cd);
     // A sphere is the same from above, below and either side.
-    assert!(r.cl.abs() < 0.01 && (r.side_n / r.drag_n).abs() < 0.01, "cl {}", r.cl);
+    assert!(
+        r.cl.abs() < 0.01 && (r.side_n / r.drag_n).abs() < 0.01,
+        "cl {}",
+        r.cl
+    );
     assert!((r.frontal_area_mm2 / 78.54 - 1.0).abs() < 0.02);
     // Newtons follow from the coefficient.
     let q = 0.5 * 1.204 * RE100 * RE100 * r.frontal_area_mm2 * 1e-6;
@@ -59,7 +84,12 @@ fn cambered_wing_lifts() {
     assert!(r.reynolds_simulated == r.reynolds && r.reynolds > 1e5);
     // Lift over drag is about 7 in a real tunnel. Cells of 2 mm on a wing
     // 10 mm thick cannot give that, but must give a wing and not a brick.
-    assert!(r.lift_n > 0.0 && r.cl > 1.0 && r.cl / r.cd > 2.0, "cl {} cd {}", r.cl, r.cd);
+    assert!(
+        r.lift_n > 0.0 && r.cl > 1.0 && r.cl / r.cd > 2.0,
+        "cl {} cd {}",
+        r.cl,
+        r.cd
+    );
     // The wing is the same on both halves of its span.
     assert!(r.side_n.abs() < 0.05 * r.lift_n);
 }
@@ -73,7 +103,11 @@ fn creeping_flow_runs_and_is_owned_up_to() {
     assert!(r.notes.iter().any(|n| n.contains("sticky")));
     // Stokes: 24 / Re, and a tunnel this tight adds to it.
     let stokes = 24.0 / r.reynolds_simulated;
-    assert!(r.cd > 0.8 * stokes && r.cd < 3.0 * stokes, "cd {} against {stokes}", r.cd);
+    assert!(
+        r.cd > 0.8 * stokes && r.cd < 3.0 * stokes,
+        "cd {} against {stokes}",
+        r.cd
+    );
 }
 
 #[test]
@@ -82,7 +116,11 @@ fn results_come_back_in_model_axes_for_every_direction() {
     let body = "box(20, 10, 8) + box(4, 4, 8).move(8, 3, 6)";
     for d in ["+x", "-x", "+y", "-y", "+z", "-z"] {
         let (r, f) = blow(body, &settings(d, 1.0, 16, 1.0));
-        assert!(r.drag_n > 0.0 && r.cd > 0.4 && r.cd < 3.0, "{d}: cd {}", r.cd);
+        assert!(
+            r.drag_n > 0.0 && r.cd > 0.4 && r.cd < 3.0,
+            "{d}: cd {}",
+            r.cd
+        );
         let axis = "xyz".find(&d[1..]).unwrap();
         let sign = if d.starts_with('-') { -1.0 } else { 1.0 };
         let at = |p: [f32; 3]| {
@@ -93,7 +131,10 @@ fn results_come_back_in_model_axes_for_every_direction() {
         // mirror images would be.
         let still = |p| at(p)[..3] == [0.0; 3];
         assert!(still([0.0, 0.0, 4.0]) && still([8.0, 3.0, 12.0]), "{d}");
-        assert!(!still([-8.0, 3.0, 12.0]) && !still([8.0, -3.0, 12.0]), "{d}");
+        assert!(
+            !still([-8.0, 3.0, 12.0]) && !still([8.0, -3.0, 12.0]),
+            "{d}"
+        );
         // Wind along the axis asked for, pressure ahead, a slow wake behind.
         let mut ahead = [0.0, 0.0, 4.0];
         let mut behind = ahead;
@@ -107,7 +148,10 @@ fn results_come_back_in_model_axes_for_every_direction() {
 
         let lines = streamlines(&f, d, 40);
         assert!(lines.len() > 30, "{d}: {} trails", lines.len());
-        let far = lines.iter().filter(|l| (l[l.len() - 1][axis] - l[0][axis]) * sign > 20.0).count();
+        let far = lines
+            .iter()
+            .filter(|l| (l[l.len() - 1][axis] - l[0][axis]) * sign > 20.0)
+            .count();
         assert!(far > 20, "{d}: only {far} trails cross the tunnel");
     }
 }
@@ -142,18 +186,27 @@ fn cancel_stops_promptly_and_progress_is_reported() {
     let cancel = AtomicBool::new(false);
     let (calls, pictures) = (AtomicU32::new(0), AtomicU32::new(0));
     let asked = Mutex::new(None);
-    let r = run(&mesh("sphere(20)"), &settings("+x", 5.0, 40, 50.0), &cancel, &|p, f, _| {
-        assert!((0.0..=1.0).contains(&p));
-        if let Some(f) = f {
-            assert!(f.data.len() <= 700_000);
-            pictures.fetch_add(1, Ordering::Relaxed);
-        }
-        if calls.fetch_add(1, Ordering::Relaxed) == 4 {
-            cancel.store(true, Ordering::Relaxed);
-            *asked.lock().unwrap() = Some(Instant::now());
-        }
-    });
-    let waited = asked.lock().unwrap().expect("progress was never reported").elapsed();
+    let r = run(
+        &mesh("sphere(20)"),
+        &settings("+x", 5.0, 40, 50.0),
+        &cancel,
+        &|p, f, _| {
+            assert!((0.0..=1.0).contains(&p));
+            if let Some(f) = f {
+                assert!(f.data.len() <= 700_000);
+                pictures.fetch_add(1, Ordering::Relaxed);
+            }
+            if calls.fetch_add(1, Ordering::Relaxed) == 4 {
+                cancel.store(true, Ordering::Relaxed);
+                *asked.lock().unwrap() = Some(Instant::now());
+            }
+        },
+    );
+    let waited = asked
+        .lock()
+        .unwrap()
+        .expect("progress was never reported")
+        .elapsed();
     assert!(r.err().unwrap().contains("stopped"));
     assert!(waited.as_secs_f64() < 1.0, "took {waited:?} to stop");
     assert!(pictures.load(Ordering::Relaxed) > 0);
@@ -161,13 +214,23 @@ fn cancel_stops_promptly_and_progress_is_reported() {
 
 #[test]
 fn bad_input_is_explained() {
-    let try_it = |m: &Mesh, s: &Settings| run(m, s, &AtomicBool::new(false), &|_, _, _| {}).err().unwrap();
+    let try_it = |m: &Mesh, s: &Settings| {
+        run(m, s, &AtomicBool::new(false), &|_, _, _| {})
+            .err()
+            .unwrap()
+    };
     let ball = mesh("sphere(5)");
     assert!(try_it(&ball, &settings("up", 1.0, 16, 1.0)).contains("direction"));
     assert!(try_it(&ball, &settings("+x", 0.0, 16, 1.0)).contains("above zero"));
     assert!(try_it(&ball, &settings("+x", 1.0, 16, f64::NAN)).contains("above zero"));
     assert!(try_it(&Mesh::default(), &settings("+x", 1.0, 16, 1.0)).contains("no solid"));
-    assert!(try_it(&mesh("box(100, 100, 0.01).rotate(20, 35, 0)"), &settings("+x", 1.0, 16, 1.0)).contains("thinner"));
+    assert!(
+        try_it(
+            &mesh("box(100, 100, 0.01).rotate(20, 35, 0)"),
+            &settings("+x", 1.0, 16, 1.0)
+        )
+        .contains("thinner")
+    );
 }
 
 #[test]
