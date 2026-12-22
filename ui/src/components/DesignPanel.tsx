@@ -78,7 +78,7 @@ export function DesignPanel(p: Props) {
                   return (
                     <li key={i} data-on={on || undefined} data-off={off || undefined} onPointerEnter={() => p.onHover(i)}
                       onContextMenu={(e) => { e.preventDefault(); p.onRowMenu(i, e.clientX, e.clientY); }}>
-                      <button className="layer-name" aria-pressed={on} title="Click to choose, ⇧-click to choose more, double-click to rename" onClick={(e) => p.onPick(i, e.shiftKey || e.metaKey)} onDoubleClick={() => !locked && p.onRename(i)}><i className="swatch" style={{ background: `rgb(${x.color.join(" ")})` }} />{cap(x.name)}</button>
+                      <button className="layer-name" aria-pressed={on} title="Click to choose, ⇧-click to choose more, double-click to rename" onClick={(e) => p.onPick(i, e.shiftKey || e.metaKey)} onDoubleClick={() => !locked && p.onRename(i)}><i className="swatch" style={{ background: `rgb(${x.color.join(" ")})` }} />{cap(x.name)}{x.aid && <small title="Only there to check the fit. It is left out of prints and exports.">not printed</small>}</button>
                       <DropdownMenu aria-label={`${cap(x.name)} actions`} align="end" width={236} items={p.partMenu(on ? p.sel : [i])}
                         trigger={({ toggle, triggerProps }) => <IconButton className="on-hover" icon={Icons.more} label={`More for ${x.name}`} size="sm" {...triggerProps} onClick={toggle} />} />
                       <IconButton icon={off ? Icons.eyeOff : Icons.eye} label={`${off ? "Show" : "Hide"} ${x.name}`} size="sm" onClick={() => p.onHidden(off ? p.hidden.filter((j) => j !== i) : [...p.hidden, i])} />

@@ -440,8 +440,8 @@ impl App {
                     // From the Print tab: as it lies on the bed.
                     "stl" if a["plan"].is_object() => self.ready(a)?.stl(),
                     "3mf" if a["plan"].is_object() => self.ready(a)?.threemf(),
-                    "stl" => export::stl(&self.model()?.mesh),
-                    "3mf" => export::threemf(&self.model()?.parts),
+                    "stl" => export::stl(&self.model()?.printed().mesh),
+                    "3mf" => export::threemf(&self.model()?.printed().parts),
                     "png" => {
                         let m = self.model()?;
                         raster::sheet(&m.parts, &m.mesh, 700).png()
@@ -1173,7 +1173,7 @@ fn live_json(live: &Live) -> Value {
 fn model_json(m: &Model) -> Value {
     let (lo, hi) = m.mesh.bounds();
     json!({
-        "parts": m.parts.iter().map(|p| json!({"name": p.name, "color": p.color, "triangles": p.mesh.tris.len()})).collect::<Vec<_>>(),
+        "parts": m.parts.iter().map(|p| json!({"name": p.name, "color": p.color, "aid": p.aid, "triangles": p.mesh.tris.len()})).collect::<Vec<_>>(),
         "params": m.params.iter().map(|p| json!({"name": p.name, "value": p.value, "min": p.min, "max": p.max, "whole": p.whole})).collect::<Vec<_>>(),
         "log": m.log, "min": lo, "max": hi, "volume": m.solid.volume(),
     })

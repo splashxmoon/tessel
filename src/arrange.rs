@@ -97,6 +97,7 @@ fn touching(a: &(Mesh, Manifold), b: &(Mesh, Manifold)) -> bool {
 
 /// The pieces of a model. Parts that touch come out as one, unless `apart`.
 pub fn bodies(model: &Model, apart: bool) -> Result<Vec<Body>, String> {
+    let model = &*model.printed();
     let n = model.parts.len();
     if n == 1 {
         return Ok(vec![body(

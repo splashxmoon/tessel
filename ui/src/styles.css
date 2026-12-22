@@ -132,6 +132,7 @@ code { font: var(--t-2) var(--mono); background: var(--soft); border-radius: var
 .parts li:hover { background: var(--hover); }
 .parts li[data-on] { background: var(--soft); }
 .parts li[data-off] .layer-name { opacity: 0.45; }
+.parts .layer-name small { margin-left: auto; color: var(--aui-muted); font-weight: 400; }
 .parts .layer-name { display: flex; align-items: center; gap: var(--s-4); }
 .on-hover { opacity: 0; }
 li:hover .on-hover, li:focus-within .on-hover, .on-hover[aria-expanded="true"] { opacity: 1; }

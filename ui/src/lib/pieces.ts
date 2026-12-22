@@ -49,7 +49,7 @@ export const STEPS: Record<string, string> = {
   round_edges: "Round edges", bevel_edges: "Bevel edges", push_face: "Press or pull", hole: "Hole", counterbore: "Counterbore", countersink: "Countersink", keep_side: "Slice", add: "Join", cut: "Cut", intersect: "Overlap",
 };
 /** Calls that never give a solid, or whose own statement is not a piece. */
-const NOT = new Set(["param", "count", "part", "redo", "drop_part", "made", "print", "sin", "cos", "tan", "sind", "cosd", "tand", "min", "max", "abs", "sqrt", "floor", "ceil", "round", "atan", "atan2", "asin", "acos", "debug", "range"]);
+const NOT = new Set(["param", "count", "part", "not_printed", "check", "redo", "drop_part", "made", "print", "sin", "cos", "tan", "sind", "cosd", "tand", "min", "max", "abs", "sqrt", "floor", "ceil", "round", "atan", "atan2", "asin", "acos", "debug", "range"]);
 
 const word = /[A-Za-z_]\w*/y;
 const at = (re: RegExp, s: string, i: number) => { re.lastIndex = i; return re.exec(s)?.[0] ?? null; };

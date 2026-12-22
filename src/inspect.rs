@@ -674,6 +674,7 @@ fn view(
                 parts.push(Part {
                     name: p.name.clone(),
                     color: p.color,
+                    aid: p.aid,
                     mesh: Mesh::from_solid(&half),
                 });
             }

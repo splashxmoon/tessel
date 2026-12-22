@@ -77,6 +77,7 @@ pub fn keep(dir: &Path, name: &str, data: &[u8]) -> Result<Attachment, String> {
             mesh.tris.len()
         );
         let part = Part {
+            aid: false,
             name: String::new(),
             color: [150, 165, 190],
             mesh: mesh.clone(),

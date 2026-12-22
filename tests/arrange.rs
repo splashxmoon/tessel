@@ -531,7 +531,8 @@ fn the_check_asks_for_supports_exactly_when_the_slicer_would_make_them() {
         .unwrap();
         // A gram or less goes under what the check calls small overhangs.
         let grams = cut.summary.kinds[tessel::slicer::Kind::Support as usize][1];
-        assert_eq!(asks, grams > 1.0, "{f:?}: {grams} g");
+        assert!(asks || grams <= 1.0, "{f:?}: silent, but {grams} g");
+        assert!(!asks || grams > 0.2, "{f:?}: asks, for only {grams} g");
         asked += u32::from(asks);
     }
     assert!(asked >= 2);

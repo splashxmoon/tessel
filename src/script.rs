@@ -9,6 +9,7 @@ use manifold_rust::manifold::Manifold;
 use manifold_rust::polygon::triangulate;
 use manifold_rust::types::{Box as Bounds, Error, MeshGL, OpType};
 use rhai::{Array, Dynamic, Engine, EvalAltResult, Position, Scope};
+use std::borrow::Cow;
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::f64::consts::PI;
@@ -130,6 +131,8 @@ pub struct Param {
 pub struct Part {
     pub name: String,
     pub color: [u8; 3],
+    /// Bought or only there to check a fit: seen and measured, never printed.
+    pub aid: bool,
     pub mesh: Mesh,
 }
 
@@ -1034,6 +1037,8 @@ struct State {
     params: Vec<Param>,
     parts: Vec<(String, [u8; 3], Solid)>,
     log: Vec<String>,
+    /// Names of parts that are not printed.
+    aids: Vec<String>,
 }
 
 fn engine(state: Arc<Mutex<State>>, set: HashMap<String, f64>, cancel: Arc<AtomicBool>) -> Engine {
@@ -1166,9 +1171,16 @@ fn engine(state: Arc<Mutex<State>>, set: HashMap<String, f64>, cancel: Arc<Atomi
             let mut st = st.lock().unwrap();
             let i = nth_part(&st, name, nth)?;
             st.parts[i].0 = to.into();
+            if st.aids.iter().any(|a| a == name) {
+                st.aids.push(to.into());
+            }
             Ok(())
         },
     );
+    let st = state.clone();
+    e.register_fn("not_printed", move |name: &str| {
+        st.lock().unwrap().aids.push(name.into());
+    });
     // A mark the app puts around a piece to find it in the model again.
     e.register_fn("keep__", |id: i64, d: Dynamic| -> Dynamic {
         let Some(s) = d.clone().try_cast::<Solid>() else {
@@ -1800,6 +1812,16 @@ fn run(src: &str, set: &HashMap<String, f64>, cancel: Arc<AtomicBool>) -> Result
     .map_err(|e| explained(&e))?;
     drop(e);
     let mut st = std::mem::take(&mut *state.lock().unwrap());
+    if let Some(a) = st
+        .aids
+        .iter()
+        .find(|a| !st.parts.iter().any(|p| p.0 == **a))
+    {
+        // A renamed part leaves its old name behind.
+        if !src.contains("rename_part") {
+            note(format!("not_printed(\"{a}\") names no part"));
+        }
+    }
     st.log.extend(NOTES.take());
     if let Some(s) = last.try_cast::<Solid>() {
         let name = if st.parts.is_empty() {
@@ -1846,10 +1868,12 @@ pub fn build(
         Arc::new(Manifold::batch_boolean(&all, OpType::Add))
     };
     let solids = st.parts.iter().map(|p| p.2.0.clone()).collect();
+    let aids = st.aids;
     let parts = st
         .parts
         .into_iter()
         .map(|(name, color, s)| Part {
+            aid: aids.contains(&name),
             name,
             color,
             mesh: Mesh::from_solid(&s.0),
@@ -1863,6 +1887,30 @@ pub fn build(
         params: st.params,
         log: st.log,
     })
+}
+
+impl Model {
+    /// Without what is only there to look at. When nothing is meant to be
+    /// printed, everything counts.
+    pub fn printed(&self) -> Cow<'_, Model> {
+        let keep: Vec<usize> = (0..self.parts.len())
+            .filter(|i| !self.parts[*i].aid)
+            .collect();
+        if keep.is_empty() || keep.len() == self.parts.len() {
+            return Cow::Borrowed(self);
+        }
+        let solids: Vec<_> = keep.iter().map(|i| self.solids[*i].clone()).collect();
+        let all: Vec<_> = solids.iter().map(|s| (**s).clone()).collect();
+        let whole = Arc::new(Manifold::batch_boolean(&all, OpType::Add));
+        Cow::Owned(Model {
+            parts: keep.iter().map(|i| self.parts[*i].clone()).collect(),
+            solids,
+            mesh: Mesh::from_solid(&whole),
+            solid: whole,
+            params: self.params.clone(),
+            log: self.log.clone(),
+        })
+    }
 }
 
 /// Told apart while they are being made; the finished model has its own colours.
@@ -1937,6 +1985,7 @@ pub fn preview(src: &str, cancel: Arc<AtomicBool>) -> Result<(Vec<Part>, Option<
         .map(|(name, color, s)| Part {
             name,
             color,
+            aid: false,
             mesh: Mesh::from_solid(&s.0),
         })
         .collect();

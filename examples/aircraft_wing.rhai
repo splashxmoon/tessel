@@ -1,11 +1,11 @@
 // Both halves of a model aircraft wing with a tube for a carbon spar, and its figures.
-let half = param("half span", 300.0, 150.0, 500.0);
-let root = param("root chord", 120.0, 80.0, 180.0);
-let tip = param("tip chord", 70.0, 50.0, 80.0);
-let sweep = param("sweep back", 30.0, 0.0, 80.0);
-let rise = param("dihedral", 15.0, 0.0, 40.0);
+let half = param("half span", 118.0, 80.0, 500.0);
+let root = param("root chord", 70.0, 60.0, 180.0);
+let tip = param("tip chord", 45.0, 40.0, 60.0);
+let sweep = param("sweep back", 12.0, 0.0, 80.0);
+let rise = param("dihedral", 6.0, 0.0, 40.0);
 let washout = param("washout", 3.0, 0.0, 6.0);
-let spar = param("spar", 6.0, 4.0, 8.0);
+let spar = param("spar", 3.0, 2.0, 4.0);
 
 let plan = [[0, root, 0, 0, 0, "2412"], [half, tip, sweep, rise, -washout, "2410"]];
 let size = wing_size(plan);

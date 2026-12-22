@@ -51,7 +51,7 @@ async function shell<T>(name: string, args: Record<string, unknown>): Promise<T>
 export type Vec3 = [number, number, number];
 export type Param = { name: string; value: number; min: number; max: number; whole: boolean };
 export type ModelInfo = {
-  parts: { name: string; color: Vec3; triangles: number }[];
+  parts: { name: string; color: Vec3; triangles: number; /** Seen, not printed. */ aid?: boolean }[];
   params: Param[];
   log: string[];
   min: Vec3;

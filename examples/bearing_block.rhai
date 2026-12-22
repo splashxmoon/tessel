@@ -12,3 +12,4 @@ let race = bearing("608").at([0, -deep / 2 + b.width, axis], [0, -1, 0]);
 check(clash(block, race) < 0.01, "the bearing does not fit its seat");
 part("block", block, "#7aa2d6");
 part("608 bearing", race, "#c9ccd1");
+not_printed("608 bearing");

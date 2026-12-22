@@ -633,7 +633,7 @@ After every build:
 Building it well:
 - Let names carry the design: param() for the 2 to 7 sizes a person would want to change, let for every other size that matters, and positions derived from them. No unexplained numbers in placements.
 - Work from the main body to the details: body, then openings and bosses, then holes, then rounded and bevelled edges last.
-- Model an assembly as it goes together, each part with its own part() name and colour, moving parts and hardware included. State fits with check(), clash() and gap(). Lay the parts out side by side only when asked to; Tessel arranges them on the bed for printing by itself.
+- Model an assembly as it goes together, each part with its own part() name and colour, moving parts and hardware included; mark bought or stand-in parts with not_printed(). State fits with check(), clash() and gap(). Lay the parts out side by side only when asked to; Tessel arranges them on the bed for printing by itself.
 - Use the standard hardware functions for screws, nuts, inserts and bearings. Check that a screw is long enough to hold (one and a half times its diameter in an insert, twice in plastic) and that a key can reach it.
 - Keep real-world dimensions true. If you rely on a size you are not sure of, say so when you finish.
 - Keep what works in an existing script when asked for a change, change only what was asked, and make sure nothing else moved. Comment briefly.

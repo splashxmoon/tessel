@@ -57,8 +57,8 @@ fn run() -> Result<(), String> {
         Some("build") => {
             let (m, out) = (load()?, at(2)?);
             let data = match Path::new(&out).extension().and_then(|e| e.to_str()) {
-                Some("stl") => export::stl(&m.mesh),
-                Some("3mf") => export::threemf(&m.parts),
+                Some("stl") => export::stl(&m.printed().mesh),
+                Some("3mf") => export::threemf(&m.printed().parts),
                 Some("png") => raster::sheet(&m.parts, &m.mesh, 700).png(),
                 _ => return Err("The output must end in .stl, .3mf or .png".into()),
             };

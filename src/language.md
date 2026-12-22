@@ -67,7 +67,7 @@ STANDARD HARDWARE (sizes "M2" "M2.5" "M3" "M4" "M5" "M6" "M8" "M10" "M12"; use t
       pocket, going down      bearing_seat("608")   a pocket with a shoulder for a bearing, going down
   boss("M3", height, kind)        a post with its hole at the top, for "insert", "tap" or "clear"
   screw("M4", length)  screw("M4", length, "countersunk")  or "hex": head up, underside at z = 0      nut("M4")   washer("M4")
-  bearing("608")   623 624 625 608 6000-6004 6200-6203. Show hardware as parts of their own to check it fits; it is not printed
+  bearing("608")   623 624 625 608 6000-6004 6200-6203. Show hardware as parts of their own to check it fits, and mark them not_printed()
   metric("M4")  gives .d .pitch .close .clear .tap .head_d .head_h .key .nut .nut_h .washer_d .washer_h .sunk_d .insert_d
   bearing_size("608")  gives .bore .od .width
   metric_thread("M8", length)     a real outside thread; metric_thread(d, pitch, length) for any size
@@ -91,6 +91,7 @@ AIR (noses point to -x, the air goes to +x)
 
 PARTS, CHECKS AND MESSAGES
   part("lid", solid)   part("lid", solid, "#e08a3c")   print("text")
+  not_printed("motor")        parts of that name are only there to see and to check fits: bought hardware, stand-ins. Left out of prints and exports
   check(condition, "message")   stops the build with your message when it is not so. Use it for what must hold at every slider setting:
                               check(clash(lid, base) < 0.01, "the lid runs into the base")
   clash(a, b)  shared volume    gap(a, b)  smallest distance    solid.bodies  separate pieces
@@ -119,3 +120,4 @@ EXAMPLE: a bearing block, bolted down, with its bearing shown in place
   check(clash(block, race) < 0.01, "the bearing does not fit its seat");
   part("block", block, "#7aa2d6");
   part("608 bearing", race, "#c9ccd1");
+  not_printed("608 bearing");

@@ -92,7 +92,7 @@ fn a_face_is_pulled_and_pressed() {
     );
     fails(
         &format!("{b}.push_face([0, 0, 90], [0, 0, 1], 1)"),
-        "pick it again",
+        "there is no face at [0, 0, 90]",
     );
 }
 

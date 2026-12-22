@@ -397,6 +397,7 @@ fn fine_print(p: &Placed, b: &Body, scale: f64) -> [Option<V3>; 2] {
 
 /// Checks a model the way it would be printed if nothing were changed.
 pub fn check(model: &Model, m: &Machine, mat: &Material) -> Check {
+    let model = &*model.printed();
     let (lo, hi) = model.mesh.bounds();
     let mut c = match arrange::bodies(model, false) {
         Ok(b) => {

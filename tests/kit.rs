@@ -331,6 +331,27 @@ fn a_script_can_check_itself() {
 }
 
 #[test]
+fn hardware_is_seen_but_not_printed() {
+    let m = build(
+        "part(\"plate\", box(20, 20, 5)); part(\"pin\", cylinder(3, 90)); not_printed(\"pin\")",
+    );
+    assert_eq!(m.parts.len(), 2);
+    let p = m.printed();
+    assert_eq!(p.parts.len(), 1);
+    near(p.solid.volume(), 2000.0, 1e-6);
+    let bodies = tessel::arrange::bodies(&m, false).unwrap();
+    assert_eq!(bodies.len(), 1);
+    // Named again by hand, it still is not.
+    let m = build(
+        "part(\"a\", box(5, 5, 5)); part(\"b\", box(9, 9, 9)); not_printed(\"b\"); rename_part(\"b\", 1, \"c\")",
+    );
+    assert_eq!(m.printed().parts.len(), 1);
+    // With nothing else to print, it is what gets printed.
+    let m = build("part(\"a\", box(5, 5, 5)); not_printed(\"a\")");
+    assert_eq!(m.printed().parts.len(), 1);
+}
+
+#[test]
 fn what_goes_quietly_wrong_is_said() {
     let hears = |s: &str, what: &str| {
         let m = build(s);
