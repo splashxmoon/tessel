@@ -282,9 +282,149 @@ fn cells_are_suggested_by_shape() {
     assert_eq!(suggested_cells(&Mesh::default(), "+x"), 32);
 }
 
+/// Published figures the engine is held to. Coefficients on the frontal
+/// area. Slow, so run them on their own:
+/// cargo test --release --test cfd -- --ignored --nocapture --test-threads 1 validate
+struct Case {
+    name: &'static str,
+    src: &'static str,
+    speed: f64,
+    cells: u32,
+    passes: f64,
+}
+
+const SPHERE: Case = Case {
+    name: "Sphere, Re 100,000",
+    src: "sphere(25)",
+    speed: 30.0,
+    cells: 30,
+    passes: 3.0,
+};
+const CUBE: Case = Case {
+    name: "Cube, face on",
+    src: "box(50, 50, 50)",
+    speed: 30.0,
+    cells: 30,
+    passes: 3.0,
+};
+const PLATE: Case = Case {
+    name: "Square plate, face on",
+    src: "box(4, 60, 60)",
+    speed: 30.0,
+    cells: 30,
+    passes: 3.0,
+};
+const WING_120: Case = Case {
+    name: "Wing NACA 2412, 8 degrees",
+    src: WING,
+    speed: 30.0,
+    cells: 120,
+    passes: 2.0,
+};
+const SPHEROID: Case = Case {
+    name: "Spheroid 4 to 1, nose on",
+    src: "sphere(12.5).scale(4, 1, 1)",
+    speed: 30.0,
+    cells: 96,
+    passes: 2.0,
+};
+
+fn measure(c: &Case) -> Report {
+    let cells = std::env::var("TESSEL_CFD_CELLS")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(c.cells);
+    let (r, _) = blow(c.src, &settings("+x", c.speed, cells, c.passes));
+    println!(
+        "| {} | {} | cd {:.3} | cl {:.3} | settled {} |",
+        c.name, cells, r.cd, r.cl, r.settled
+    );
+    for n in &r.notes {
+        println!("    {n}");
+    }
+    r
+}
+
+#[test]
+#[ignore = "slow"]
+fn validate_sphere_at_re_100000() {
+    // Achenbach 1972: 0.47 below the drag crisis.
+    let r = measure(&SPHERE);
+    assert!((r.cd / 0.47 - 1.0).abs() < 0.12, "cd {}", r.cd);
+}
+
+#[test]
+#[ignore = "slow"]
+fn validate_cube() {
+    // Hoerner: 1.05.
+    let r = measure(&CUBE);
+    assert!((r.cd / 1.05 - 1.0).abs() < 0.1, "cd {}", r.cd);
+}
+
+#[test]
+#[ignore = "slow"]
+fn validate_square_plate() {
+    // Hoerner: 1.17.
+    let r = measure(&PLATE);
+    assert!((r.cd / 1.17 - 1.0).abs() < 0.12, "cd {}", r.cd);
+}
+
+#[test]
+#[ignore = "slow"]
+fn validate_wing() {
+    let r = measure(&WING_120);
+    assert!((r.cl / 2.0 - 1.0).abs() < 0.12, "cl {}", r.cl);
+}
+
+#[test]
+#[ignore = "slow"]
+fn validate_spheroid() {
+    let r = measure(&SPHEROID);
+    assert!(r.cd < 0.15, "cd {}", r.cd);
+}
+
 /// TESSEL_CFD_SPEED=1 cargo test --release --test cfd -- --ignored --nocapture
 #[test]
 #[ignore = "a speed measurement, not a check"]
 fn speed() {
     blow("sphere(20)", &settings("+x", 5.0, 64, 0.5));
+}
+
+#[test]
+#[ignore = "diagnostic"]
+fn probe_spheroid() {
+    let cells = std::env::var("TESSEL_CFD_CELLS").ok().and_then(|v| v.parse().ok()).unwrap_or(96);
+    let (r, f) = blow(SPHEROID.src, &settings("+x", 30.0, cells, 2.0));
+    for n in &r.notes {
+        println!("    {n}");
+    }
+    let at = |p: [f32; 3]| {
+        let i = [0, 1, 2].map(|k| (((p[k] - f.origin[k]) / f.cell).round().max(0.0) as usize).min(f.dims[k] - 1));
+        f.data[(i[2] * f.dims[1] + i[1]) * f.dims[0] + i[0]]
+    };
+    println!("field cell {} dims {:?}", f.cell, f.dims);
+    for x in [-25.0f32, 0.0, 25.0, 40.0] {
+        let rad = 12.5 * (1.0 - (x / 50.0).powi(2)).sqrt();
+        print!("x {x:5.1} r {rad:5.2}: ");
+        for k in 0..10 {
+            let z = rad + (k as f32 - 1.0) * f.cell;
+            let v = at([x, 0.0, z]);
+            print!("{:.2}/{:.2} ", v[0], v[3]);
+        }
+        println!();
+    }
+    print!("axis behind: ");
+    for k in 0..16 {
+        let x = 50.0 + k as f32 * 2.0 * f.cell;
+        let v = at([x, 0.0, 0.0]);
+        print!("{:.2}/{:.2} ", v[0], v[3]);
+    }
+    println!();
+    print!("surface cp along top: ");
+    for k in -10..=10 {
+        let x = k as f32 * 4.9;
+        let rad = 12.5 * (1.0 - (x / 50.0).powi(2)).sqrt();
+        print!("{:.2} ", at([x, 0.0, rad + 1.5 * f.cell])[3]);
+    }
+    println!();
 }
