@@ -289,6 +289,7 @@ function Files({ polar }: { polar: boolean }) {
 
 /** What the 3D view shows of the air. */
 function View({ look }: { look: Look }) {
+  const cut = useSyncExternalStore(flowStore.subscribe, () => flowStore.get().cut);
   const set = flowStore.look, rake = look.rake;
   return (
     <>
@@ -309,7 +310,12 @@ function View({ look }: { look: Look }) {
       {look.slice !== "off" && (
         <>
           <Field label="Cut across"><SegmentedControl aria-label="Cut across" size="sm" fullWidth value={look.axis} onChange={(v) => set({ axis: v as Look["axis"] })} options={[{ value: "x", label: "X" }, { value: "y", label: "Y" }, { value: "z", label: "Z" }]} /></Field>
-          <Slider label="Slice position" unit="%" value={Math.round(look.at * 100)} min={0} max={100} step={1} origin={50} onLive={(v) => set({ at: v / 100 })} onCommit={(v) => set({ at: v / 100 })} />
+          {cut && cut.to > cut.from ? (() => {
+            // In millimetres over the body, so the ends of the slider are its bottom and top (or its sides).
+            const step = (cut.to - cut.from) > 200 ? 1 : (cut.to - cut.from) > 20 ? 0.5 : 0.1, to = (v: number) => set({ at: (v - cut.from) / (cut.to - cut.from) });
+            const label = cut.way === "up" ? "Height" : cut.way === "along" ? "Along the wind" : "Across";
+            return <Slider label={label} unit="mm" value={Math.round(cut.at / step) * step} min={Math.round(cut.from / step) * step} max={Math.round(cut.to / step) * step} step={step} origin={Math.round((cut.from + cut.to) / 2 / step) * step} onLive={to} onCommit={to} />;
+          })() : <Slider label="Slice position" unit="%" value={Math.round(look.at * 100)} min={0} max={100} step={1} origin={50} onLive={(v) => set({ at: v / 100 })} onCommit={(v) => set({ at: v / 100 })} />}
           <Switch size="sm" placement="end" label="Contour bands" description="Even steps with lines between them" checked={look.bands} onChange={(e) => set({ bands: e.target.checked })} />
         </>
       )}

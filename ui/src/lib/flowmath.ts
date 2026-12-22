@@ -42,16 +42,112 @@ export function velocity(g: Grid, x: number, y: number, z: number, out: Float32A
 /** Slower than this the air is the body, or a place a line would never leave. */
 const STILL = 0.02;
 
+/** The real surface of the body, as triangles filed by the boxes of a grid
+ *  they come near, so a line can keep outside it. The tunnel sees the body as
+ *  cubes of its grid, and a line traced in that flow alone runs along the
+ *  cubes and cuts into the smooth surface wherever it is rounder. */
+export class Wall {
+  private boxes = new Map<number, number[]>();
+  private lo: V3 = [Infinity, Infinity, Infinity];
+  private n: V3 = [1, 1, 1];
+  /** `tris` is nine numbers per triangle, corners counter-clockwise seen from outside. */
+  private tris: Float32Array;
+  private size: number;
+  constructor(tris: Float32Array, size: number) {
+    this.tris = tris;
+    this.size = size;
+    const hi: V3 = [-Infinity, -Infinity, -Infinity];
+    for (let i = 0; i < tris.length; i += 3) for (let k = 0; k < 3; k++) { this.lo[k] = Math.min(this.lo[k], tris[i + k] - size); hi[k] = Math.max(hi[k], tris[i + k] + size); }
+    if (!(this.lo[0] < Infinity)) return;
+    this.n = hi.map((v, k) => Math.ceil((v - this.lo[k]) / size) + 1) as V3;
+    for (let t = 0; t < tris.length / 9; t++) {
+      const a = [0, 1, 2].map((k) => Math.min(tris[t * 9 + k], tris[t * 9 + 3 + k], tris[t * 9 + 6 + k]));
+      const b = [0, 1, 2].map((k) => Math.max(tris[t * 9 + k], tris[t * 9 + 3 + k], tris[t * 9 + 6 + k]));
+      const c0 = a.map((v, k) => Math.floor((v - size - this.lo[k]) / size)), c1 = b.map((v, k) => Math.floor((v + size - this.lo[k]) / size));
+      for (let z = c0[2]; z <= c1[2]; z++) for (let y = c0[1]; y <= c1[1]; y++) for (let x = c0[0]; x <= c1[0]; x++) {
+        const key = (z * this.n[1] + y) * this.n[0] + x, l = this.boxes.get(key);
+        if (l) l.push(t); else this.boxes.set(key, [t]);
+      }
+    }
+  }
+
+  /** Signed distance to the surface (negative inside), the nearest point on it
+   *  and the way out there, for a point within reach; null further away. */
+  near(p: V3): { dist: number; at: V3; out: V3 } | null {
+    const c = p.map((v, k) => Math.floor((v - this.lo[k]) / this.size));
+    if (c.some((v, k) => v < 0 || v >= this.n[k])) return null;
+    const list = this.boxes.get((c[2] * this.n[1] + c[1]) * this.n[0] + c[0]);
+    if (!list) return null;
+    let best = Infinity, square = -1, side = 1, at: V3 = [0, 0, 0], face: V3 = [0, 0, 1];
+    for (const t of list) {
+      const T = this.tris, o = t * 9;
+      const q = nearest(p, [T[o], T[o + 1], T[o + 2]], [T[o + 3], T[o + 4], T[o + 5]], [T[o + 6], T[o + 7], T[o + 8]]);
+      const u = [T[o + 3] - T[o], T[o + 4] - T[o + 1], T[o + 5] - T[o + 2]], v = [T[o + 6] - T[o], T[o + 7] - T[o + 1], T[o + 8] - T[o + 2]];
+      const n = [u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0]], nl = Math.hypot(n[0], n[1], n[2]) || 1;
+      const d = [p[0] - q[0], p[1] - q[1], p[2] - q[2]], dd = d[0] * d[0] + d[1] * d[1] + d[2] * d[2];
+      const f = (d[0] * n[0] + d[1] * n[1] + d[2] * n[2]) / nl, sq = dd > 0 ? Math.abs(f) / Math.sqrt(dd) : 1;
+      // Ties are corners and edges several triangles share: the one facing the point most squarely tells the side.
+      if (dd < best * (1 - 1e-5) || (dd <= best * (1 + 1e-5) && sq > square)) {
+        best = dd; square = sq; at = q; side = f < 0 ? -1 : 1; face = [n[0] / nl, n[1] / nl, n[2] / nl];
+      }
+    }
+    if (best === Infinity) return null;
+    const dist = Math.sqrt(best);
+    const out: V3 = dist > 1e-5 ? [(p[0] - at[0]) * side / dist, (p[1] - at[1]) * side / dist, (p[2] - at[2]) * side / dist] : face;
+    return { dist: dist * side, at, out };
+  }
+}
+
+/** The point of triangle a b c nearest to p (Ericson, 5.1.5). */
+function nearest(p: V3, a: V3, b: V3, c: V3): V3 {
+  const sub = (x: V3, y: V3): V3 => [x[0] - y[0], x[1] - y[1], x[2] - y[2]], dot = (x: V3, y: V3) => x[0] * y[0] + x[1] * y[1] + x[2] * y[2];
+  const go = (x: V3, d: V3, t: number): V3 => [x[0] + d[0] * t, x[1] + d[1] * t, x[2] + d[2] * t];
+  const ab = sub(b, a), ac = sub(c, a), ap = sub(p, a), d1 = dot(ab, ap), d2 = dot(ac, ap);
+  if (d1 <= 0 && d2 <= 0) return a;
+  const bp = sub(p, b), d3 = dot(ab, bp), d4 = dot(ac, bp);
+  if (d3 >= 0 && d4 <= d3) return b;
+  const vc = d1 * d4 - d3 * d2;
+  if (vc <= 0 && d1 >= 0 && d3 <= 0) return go(a, ab, d1 / (d1 - d3));
+  const cp = sub(p, c), d5 = dot(ab, cp), d6 = dot(ac, cp);
+  if (d6 >= 0 && d5 <= d6) return c;
+  const vb = d5 * d2 - d1 * d6;
+  if (vb <= 0 && d2 >= 0 && d6 <= 0) return go(a, ac, d2 / (d2 - d6));
+  const va = d3 * d6 - d5 * d4;
+  if (va <= 0 && d4 - d3 >= 0 && d5 - d6 >= 0) return go(b, sub(c, b), (d4 - d3) / (d4 - d3 + (d5 - d6)));
+  const k = 1 / (va + vb + vc);
+  return go(go(a, ab, vb * k), ac, vc * k);
+}
+
 /** One way along the flow from a point, in steps of half a cell, each steered
- *  by the flow at four places (Runge-Kutta 4). x, y, z and speed per point. */
-function march(g: Grid, seed: V3, way: 1 | -1, most: number): number[] {
-  const h = g.cell * 0.5 * way, v = [0, 0, 0], out: number[] = [];
+ *  by the flow at four places (Runge-Kutta 4). x, y, z and speed per point.
+ *  With the body's `wall`, within a cell of the real surface the line goes the
+ *  way the air a cell further out goes, less any part of that into the body,
+ *  and it never ends a step inside, as the core's lines do. */
+function march(g: Grid, seed: V3, way: 1 | -1, most: number, wall?: Wall | null): number[] {
+  const h = g.cell * 0.5 * way, v = [0, 0, 0], out: number[] = [], gap = 0.15 * g.cell;
   let [x, y, z] = seed;
   const dir = (px: number, py: number, pz: number, o: number[]) => {
-    const s = velocity(g, px, py, pz, v);
-    if (s < STILL) return -1;
-    o[0] = v[0] / s; o[1] = v[1] / s; o[2] = v[2] / s;
-    return s;
+    const here = velocity(g, px, py, pz, v), w = wall?.near([px, py, pz]);
+    if (w && w.dist < g.cell) {
+      // The air a cell further out, turned along the surface.
+      if (velocity(g, w.at[0] + w.out[0] * g.cell, w.at[1] + w.out[1] * g.cell, w.at[2] + w.out[2] * g.cell, v) < 0) {
+        if (here < 0) return -1;
+        velocity(g, px, py, pz, v);
+      }
+      const into = Math.min(0, v[0] * w.out[0] + v[1] * w.out[1] + v[2] * w.out[2]);
+      v[0] -= into * w.out[0]; v[1] -= into * w.out[1]; v[2] -= into * w.out[2];
+      const t = Math.hypot(v[0], v[1], v[2]);
+      if (t < STILL) return -1;
+      o[0] = v[0] / t; o[1] = v[1] / t; o[2] = v[2] / t;
+      return here >= STILL ? here : t;
+    }
+    if (here < STILL) return -1;
+    o[0] = v[0] / here; o[1] = v[1] / here; o[2] = v[2] / here;
+    return here;
+  };
+  const off = () => {
+    const w = wall?.near([x, y, z]);
+    if (w && w.dist < gap) { x = w.at[0] + w.out[0] * gap; y = w.at[1] + w.out[1] * gap; z = w.at[2] + w.out[2] * gap; }
   };
   const a = [0, 0, 0], b = [0, 0, 0], c = [0, 0, 0], d = [0, 0, 0];
   for (let n = 0; n < most; n++) {
@@ -64,13 +160,14 @@ function march(g: Grid, seed: V3, way: 1 | -1, most: number): number[] {
     x += (h / 6) * (a[0] + 2 * b[0] + 2 * c[0] + d[0]);
     y += (h / 6) * (a[1] + 2 * b[1] + 2 * c[1] + d[1]);
     z += (h / 6) * (a[2] + 2 * b[2] + 2 * c[2] + d[2]);
+    off();
   }
   return out;
 }
 
 /** The path of the air through a point: where it came from and where it goes. */
-export function trace(g: Grid, seed: V3, most = 3 * (g.dims[0] + g.dims[1] + g.dims[2])): Float32Array {
-  const back = march(g, seed, -1, most), on = march(g, seed, 1, most);
+export function trace(g: Grid, seed: V3, most = 3 * (g.dims[0] + g.dims[1] + g.dims[2]), wall?: Wall | null): Float32Array {
+  const back = march(g, seed, -1, most, wall), on = march(g, seed, 1, most, wall);
   const n = Math.max(0, back.length / 4 - 1), out = new Float32Array(n * 4 + on.length);
   // The way back is laid down in reverse, without the seed it shares.
   for (let i = 0; i < n; i++) for (let k = 0; k < 4; k++) out[i * 4 + k] = back[(n - i) * 4 + k];
@@ -113,11 +210,11 @@ export function rakeEnds(box: Box, direction: string, r: Rake): [V3, V3] {
 }
 
 /** The lines through `count` points evenly along a rake. */
-export function rakeLines(g: Grid, a: V3, b: V3, count: number): Float32Array[] {
+export function rakeLines(g: Grid, a: V3, b: V3, count: number, wall?: Wall | null): Float32Array[] {
   const out: Float32Array[] = [];
   for (let i = 0; i < count; i++) {
     const t = count > 1 ? i / (count - 1) : 0.5;
-    const l = trace(g, [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t]);
+    const l = trace(g, [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t], undefined, wall);
     if (l.length >= 8) out.push(l);
   }
   return out;

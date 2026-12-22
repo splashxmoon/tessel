@@ -65,6 +65,7 @@
 //!   of friction (see `Level::slippery`). The ground a body stands on counts
 //!   as undisturbed pressure underneath it, which adds to the lift.
 use crate::mesh::{Mesh, V3, add, dot, len, mul, sub};
+use crate::wall::Wall;
 use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -1942,15 +1943,45 @@ fn sample(f: &Field, p: [f32; 3]) -> Option<[f32; 4]> {
 /// the path bends smoothly even in a tight eddy. A point is kept wherever the
 /// path has turned by three degrees or run on for a cell and a half: many
 /// points in bends and eddies, few on the straight.
-fn trail(f: &Field, start: [f32; 3], forward: bool, far: f32) -> Vec<[f32; 4]> {
+///
+/// With the body's `wall`, the path also keeps to the real surface rather
+/// than to the cubes the grid makes of it: within a cell of the surface it
+/// goes the way the air a cell further out goes, less any part of that into
+/// the body, and it never ends a step inside.
+fn trail(
+    f: &Field,
+    wall: Option<&Wall>,
+    start: [f32; 3],
+    forward: bool,
+    far: f32,
+) -> Vec<[f32; 4]> {
     let way = if forward { 1.0 } else { -1.0 };
-    // Which way the flow goes at a point, and how fast.
-    let heading =
-        |p: [f32; 3]| sample(f, p).map(|v| ([v[0], v[1], v[2]].map(|c| way * c / v[3]), v[3]));
-    let ahead = |p: [f32; 3], d: [f32; 3], by: f32| -> [f32; 3] {
-        std::array::from_fn(|k| p[k] + d[k] * by * f.cell)
-    };
     let dot = |a: [f32; 3], b: [f32; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+    let gap = 0.15 * f.cell;
+    // The flow at a point and its speed for colour.
+    let flow = |p: [f32; 3]| -> Option<([f32; 3], f32)> {
+        let here = sample(f, p);
+        let Some(n) = wall.and_then(|w| w.near(p)).filter(|n| n.dist < f.cell) else {
+            return here.map(|v| ([v[0], v[1], v[2]], v[3]));
+        };
+        let out: [f32; 3] = std::array::from_fn(|k| n.at[k] + n.out[k] * f.cell);
+        let v = sample(f, out).or(here)?;
+        let into = dot([v[0], v[1], v[2]], n.out).min(0.0);
+        let v: [f32; 3] = std::array::from_fn(|k| v[k] - into * n.out[k]);
+        let speed = dot(v, v).sqrt();
+        (speed > 0.005).then(|| (v, here.map_or(speed, |h| h[3])))
+    };
+    // Which way the flow goes at a point, and how fast.
+    let heading = |p: [f32; 3]| {
+        flow(p).map(|(v, shown)| {
+            let s = dot(v, v).sqrt();
+            (v.map(|c| way * c / s), shown)
+        })
+    };
+    let ahead = |p: [f32; 3], d: [f32; 3], by: f32| -> [f32; 3] {
+        let q = std::array::from_fn(|k| p[k] + d[k] * by * f.cell);
+        wall.map_or(q, |w| w.outside(q, gap))
+    };
     let mut line = Vec::new();
     let mut p = start;
     let mut step = 0.35f32;
@@ -1988,8 +2019,8 @@ fn trail(f: &Field, start: [f32; 3], forward: bool, far: f32) -> Vec<[f32; 4]> {
         }
     }
     // The last point, so that the trail ends where the flow took it.
-    if let (Some(v), true) = (sample(f, p), since > 0.0) {
-        line.push([p[0], p[1], p[2], v[3]]);
+    if let (Some((_, speed)), true) = (flow(p), since > 0.0) {
+        line.push([p[0], p[1], p[2], speed]);
     }
     line
 }
@@ -2000,6 +2031,16 @@ fn trail(f: &Field, start: [f32; 3], forward: bool, far: f32) -> Vec<[f32; 4]> {
 /// from ahead never enters, are drawn too. Each point is x, y, z in mm and
 /// the speed over the wind speed. Unknown directions give no trails.
 pub fn streamlines(f: &Field, direction: &str, count: usize) -> Vec<Vec<[f32; 4]>> {
+    streamlines_along(f, None, direction, count)
+}
+
+/// `streamlines` kept outside the real surface of the body, `wall`.
+pub fn streamlines_along(
+    f: &Field,
+    wall: Option<&Wall>,
+    direction: &str,
+    count: usize,
+) -> Vec<Vec<[f32; 4]>> {
     let Some(fr) = Frame::new(direction) else {
         return Vec::new();
     };
@@ -2063,17 +2104,17 @@ pub fn streamlines(f: &Field, direction: &str, count: usize) -> Vec<Vec<[f32; 4]
                 p[along] = place(along, station(-length));
                 p[u] = window(u, t[0], 0.15);
                 p[v] = window(v, t[1], 0.15);
-                trail(f, p, true, most)
+                trail(f, wall, p, true, most)
             } else {
                 let t = spread(n - ahead, [0.819_172_5, 0.671_043_6, 0.549_700_5]);
                 p[along] = place(along, station(1.0 + t[0] * 1.2 * length));
                 p[u] = window(u, t[1], 0.0);
                 p[v] = window(v, t[2], 0.0);
                 // Back to where this air came from, then on from here.
-                let mut line = trail(f, p, false, most / 2.0);
+                let mut line = trail(f, wall, p, false, most / 2.0);
                 line.reverse();
                 line.pop();
-                line.extend(trail(f, p, true, most / 2.0));
+                line.extend(trail(f, wall, p, true, most / 2.0));
                 line
             };
             (line.len() > 3).then_some(line)

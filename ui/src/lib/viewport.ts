@@ -1060,7 +1060,17 @@ export class Viewport {
 
   // ---- Airflow: drawn by flowview.ts ----
 
-  setField(data: ArrayBuffer | null, direction = "+x") { this.flow.setField(data, direction); this.place(); }
+  setField(data: ArrayBuffer | null, direction = "+x") { this.flow.setField(data, direction, () => this.surface()); this.place(); }
+  /** Every triangle of the model, nine numbers each, in model space. */
+  private surface() {
+    const all: number[] = [];
+    for (const p of this.pieces) {
+      const g = p.mesh.geometry, pos = g.getAttribute("position"), idx = g.getIndex();
+      const n = idx ? idx.count : pos.count;
+      for (let i = 0; i < n; i++) { const j = idx ? idx.getX(i) : i; all.push(pos.getX(j), pos.getY(j), pos.getZ(j)); }
+    }
+    return new Float32Array(all);
+  }
   setStreams(data: ArrayBuffer | null) { this.flow.setLines(data); }
   /** Where the slice stands across the model: 0.5 is the middle. */
   setPlane(k: number) { flowStore.look({ at: k }); }

@@ -21,4 +21,5 @@ pub mod skills;
 pub mod slicer;
 pub mod step;
 pub mod svg;
+pub mod wall;
 pub mod web;

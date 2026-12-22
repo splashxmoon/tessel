@@ -693,14 +693,17 @@ impl App {
             }
             // lines, then per line: point count, x y z speed per point
             "streamlines" => {
-                let (f, dir) = {
+                let (f, dir, mesh) = {
                     let s = lock(&self.flow);
                     (
                         s.field.clone().ok_or("No airflow yet.")?,
                         s.direction.clone(),
+                        s.mesh.clone(),
                     )
                 };
-                let lines = cfd::streamlines(&f, &dir, 150);
+                // Along the real surface, not the grid's cubes of it.
+                let wall = mesh.map(|m| crate::wall::Wall::new(&m, 2.0 * f.cell));
+                let lines = cfd::streamlines_along(&f, wall.as_ref(), &dir, 150);
                 out.extend((lines.len() as u32).to_le_bytes());
                 for l in lines {
                     out.extend((l.len() as u32).to_le_bytes());

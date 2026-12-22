@@ -17,7 +17,8 @@ export type Look = {
   rake: F.Rake;
   slice: "off" | "speed" | "pressure" | "spin";
   axis: "x" | "y" | "z";
-  /** Where the slice stands: 0.5 is the middle of the body. */
+  /** Where the slice stands, from 0 at one end of its reach to 1 at the other: across the wind
+   *  its reach is the body (a little past each side), along the wind it is all that was measured. */
   at: number;
   bands: boolean;
   /** Pressure on the surface. */
@@ -29,10 +30,12 @@ export type Look = {
 export const LOOK: Look = { lines: "tubes", seed: "around", count: 48, rake: F.RAKE, slice: "speed", axis: "y", at: 0.5, bands: true, skin: true, cores: false, core: 0.5 };
 /** The wind of the run on show, for scales in real units. */
 export type Wind = { speed: number; fluid: string; q: number };
-type State = { look: Look; wind: Wind | null; /** The rake's ends in mm, when there is a flow to put it in. */ ends: [V3, V3] | null; /** Frames a second, when asked to measure. */ fps: number | null };
+/** The slice's reach and place in mm along its axis, and which way that is for the wind. */
+export type Cut = { from: number; to: number; at: number; way: "along" | "up" | "across" };
+type State = { look: Look; wind: Wind | null; /** The rake's ends in mm, when there is a flow to put it in. */ ends: [V3, V3] | null; cut: Cut | null; /** Frames a second, when asked to measure. */ fps: number | null };
 
 const kept = recall<Partial<Look>>("flow-look", {});
-let state: State = { look: { ...LOOK, ...kept, rake: { ...F.RAKE, ...kept.rake } }, wind: null, ends: null, fps: null };
+let state: State = { look: { ...LOOK, ...kept, rake: { ...F.RAKE, ...kept.rake } }, wind: null, ends: null, cut: null, fps: null };
 // Development only: #flow&rake&pressure&cores&particles&spin opens the tab with that on show.
 if (import.meta.env.DEV) {
   const h = location.hash, l = state.look;
@@ -72,6 +75,9 @@ type Shader = { uniforms: Record<string, THREE.IUniform>; vertexShader: string; 
 
 export class FlowView {
   private grid: F.Grid | null = null;
+  /** The model's triangles, and the wall made of them once a rake needs it. */
+  private surface: (() => Float32Array) | null = null;
+  private wall: F.Wall | null | undefined;
   private box: F.Box | null = null;
   private direction = "+x";
   private tex: THREE.Data3DTexture | null = null;
@@ -231,7 +237,9 @@ export class FlowView {
   }
 
   /** The measured flow, as the core packs it, or none. */
-  setField(data: ArrayBuffer | null, direction = "+x") {
+  setField(data: ArrayBuffer | null, direction = "+x", surface: (() => Float32Array) | null = null) {
+    this.surface = surface;
+    this.wall = undefined;
     this.tex?.dispose();
     this.tex = null;
     this.grid = null;
@@ -305,9 +313,14 @@ export class FlowView {
     this.u.bands.value = l.bands ? 1 : 0;
     if (g && this.box) {
       const lo = this.u.flowLo.value, span = this.u.flowSpan.value, mid = lo.clone().addScaledVector(span, 0.5);
-      const k = "xyz".indexOf(l.axis), size = this.box.hi[k] - this.box.lo[k];
-      // From half a body before it to half a body after, kept inside what was measured.
-      const at = Math.min(lo.getComponent(k) + span.getComponent(k) - g.cell, Math.max(lo.getComponent(k) + g.cell, this.box.lo[k] - size / 2 + l.at * size * 2));
+      const k = "xyz".indexOf(l.axis), size = this.box.hi[k] - this.box.lo[k], w = F.windAxes(this.direction);
+      const inLo = lo.getComponent(k) + g.cell, inHi = lo.getComponent(k) + span.getComponent(k) - g.cell, pad = Math.max(size * 0.05, g.cell);
+      // Along the wind it reaches through the wake; across it, from one side of the body to the other, so
+      // the whole slider moves through the build rather than through empty air or past what was measured.
+      const from = k === w.along ? inLo : Math.max(inLo, this.box.lo[k] - pad), to = k === w.along ? inHi : Math.min(inHi, this.box.hi[k] + pad);
+      const at = from + Math.min(1, Math.max(0, l.at)) * Math.max(0, to - from);
+      const cut: Cut = { from, to, at, way: k === w.along ? "along" : k === w.up ? "up" : "across" };
+      if (JSON.stringify(cut) !== JSON.stringify(state.cut)) put({ cut });
       this.plane.position.copy(mid).setComponent(k, at);
       this.plane.rotation.set(k === 1 ? Math.PI / 2 : 0, k === 0 ? Math.PI / 2 : 0, 0);
       this.plane.scale.set(k === 0 ? span.z : span.x, k === 1 ? span.z : span.y, 1);
@@ -324,7 +337,11 @@ export class FlowView {
     let lines = this.around, ends: [V3, V3] | null = null;
     if (g && this.box) {
       ends = F.rakeEnds(this.box, this.direction, l.rake);
-      if (l.seed === "rake") lines = F.rakeLines(g, ends[0], ends[1], Math.max(2, Math.min(160, l.count))).map(thin);
+      if (l.seed === "rake") {
+        // Kept to the real surface, as the core keeps its own lines.
+        if (this.wall === undefined) { const t = this.surface?.(); this.wall = t?.length ? new F.Wall(t, 2 * g.cell) : null; }
+        lines = F.rakeLines(g, ends[0], ends[1], Math.max(2, Math.min(160, l.count)), this.wall).map(thin);
+      }
       const p = this.rakeLine.geometry.getAttribute("position") as THREE.BufferAttribute, d = this.rakeDots.geometry.getAttribute("position") as THREE.BufferAttribute;
       p.setXYZ(0, ...ends[0]); p.setXYZ(1, ...ends[1]);
       d.setXYZ(0, ...ends[0]); d.setXYZ(1, (ends[0][0] + ends[1][0]) / 2, (ends[0][1] + ends[1][1]) / 2, (ends[0][2] + ends[1][2]) / 2); d.setXYZ(2, ...ends[1]);
