@@ -700,7 +700,7 @@ impl App {
                         s.direction.clone(),
                     )
                 };
-                let lines = cfd::streamlines(&f, &dir, 220);
+                let lines = cfd::streamlines(&f, &dir, 150);
                 out.extend((lines.len() as u32).to_le_bytes());
                 for l in lines {
                     out.extend((l.len() as u32).to_le_bytes());
@@ -1064,8 +1064,8 @@ impl App {
         let flow = {
             let f = lock(&self.flow);
             // The same figures the agent is told and the files carry.
-            let numbers = (f.report.as_ref().zip(f.settings.as_ref()))
-                .map(|(r, s)| flowdata::numbers(r, s));
+            let numbers =
+                (f.report.as_ref().zip(f.settings.as_ref())).map(|(r, s)| flowdata::numbers(r, s));
             json!({"running": f.running, "progress": f.progress, "history": f.history, "field": f.field_rev,
                    "report": f.report, "error": f.error, "direction": f.direction,
                    "settings": f.settings, "numbers": numbers, "sweep": f.sweep})

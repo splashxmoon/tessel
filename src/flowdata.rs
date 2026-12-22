@@ -237,9 +237,7 @@ impl Sweep {
             "angle" | "yaw" => 90.0,
             "speed" => 400.0,
             k => {
-                return Err(format!(
-                    "Unknown sweep \"{k}\". Use angle, yaw or speed."
-                ));
+                return Err(format!("Unknown sweep \"{k}\". Use angle, yaw or speed."));
             }
         };
         if self.from.abs() > limit || self.to.abs() > limit {
@@ -330,7 +328,11 @@ pub fn shadow_area(mesh: &Mesh, axis: usize) -> f64 {
         for j in span(1) {
             for i in span(0) {
                 let p = [i as f64 + 0.5, j as f64 + 0.5];
-                let e = [edge(c[0], c[1], p), edge(c[1], c[2], p), edge(c[2], c[0], p)];
+                let e = [
+                    edge(c[0], c[1], p),
+                    edge(c[1], c[2], p),
+                    edge(c[2], c[0], p),
+                ];
                 if e.iter().all(|x| *x >= 0.0) || e.iter().all(|x| *x <= 0.0) {
                     hit[j * N + i] = true;
                 }
@@ -367,7 +369,11 @@ pub fn sweep(
         "planform" => true,
         "frontal" => false,
         "" => sw.kind == "angle",
-        r => return Err(format!("Unknown reference \"{r}\". Use planform or frontal.")),
+        r => {
+            return Err(format!(
+                "Unknown reference \"{r}\". Use planform or frontal."
+            ));
+        }
     };
     let (area, length) = if planform {
         let a = shadow_area(mesh, ax.up);
@@ -431,9 +437,9 @@ pub fn sweep(
         progress((i + 1) as f32 / xs.len() as f32, &table);
     }
     if table.rows.iter().any(|r| !r.n.settled) {
-        table.notes.push(
-            "Some runs had not settled: their rows say so. More passes steady them.".into(),
-        );
+        table
+            .notes
+            .push("Some runs had not settled: their rows say so. More passes steady them.".into());
     }
     Ok(table)
 }
@@ -616,6 +622,9 @@ pub struct Wake {
     pub notes: Vec<String>,
 }
 
+/// Air with more than this share of its total pressure left is outside the wake.
+const WAKE_EDGE: f64 = 0.95;
+
 /// Survey the wake `behind` body lengths after the tail.
 pub fn wake(f: &Field, direction: &str, n: &Numbers, behind: f64) -> Result<Wake, String> {
     let ax = axes(direction).ok_or("Unknown wind direction.")?;
@@ -660,6 +669,11 @@ pub fn wake(f: &Field, direction: &str, n: &Numbers, behind: f64) -> Result<Wake
             }
             // Jones: 2 sqrt(g - p) (1 - sqrt(g)), nothing where no energy was lost.
             let g64 = (g as f64).clamp(0.0, 1.0);
+            // The wake ends where the air has all but its full energy; small
+            // losses over the wide space outside it are the grid's, not the body's.
+            if g64 > WAKE_EDGE {
+                continue;
+            }
             sum += 2.0 * ((g - d[3]) as f64).max(0.0).sqrt() * (1.0 - g64.sqrt());
             if (along as f64) < slowest {
                 (slowest, where_) = (along as f64, [i, j]);
@@ -694,7 +708,7 @@ pub fn wake(f: &Field, direction: &str, n: &Numbers, behind: f64) -> Result<Wake
         slowest: if slowest == f64::MAX { 1.0 } else { slowest },
         profile,
         notes: vec![
-            "The wake drag counts the momentum lost in this cut only. It leaves out what the cut does not reach, so read it beside the drag on the body, not instead of it.".into(),
+            "The wake drag is a rough check, not the result: it counts the energy the air has lost by this cut, and on a coarse grid the air loses some to the grid as well as to the body, so it reads high.".into(),
         ],
     })
 }
@@ -1026,7 +1040,11 @@ pub fn vti(f: &Field, n: &Numbers) -> Vec<u8> {
 
 /// The skin as VTK polygons (.vtp) with pressure and friction per triangle.
 pub fn vtp(mesh: &Mesh, s: &Surface, n: &Numbers) -> Vec<u8> {
-    let ints = |v: Vec<i32>| v.into_iter().flat_map(i32::to_le_bytes).collect::<Vec<u8>>();
+    let ints = |v: Vec<i32>| {
+        v.into_iter()
+            .flat_map(i32::to_le_bytes)
+            .collect::<Vec<u8>>()
+    };
     let tris = mesh.tris.len();
     let mut v = Vtk::new(
         "PolyData",
@@ -1136,7 +1154,10 @@ pub fn file(kind: &str, a: &Value, h: &Have) -> Result<(Vec<u8>, &'static str), 
     let none = "Run the wind tunnel first.";
     if kind == "polar" {
         let t = h.table.filter(|t| !t.rows.is_empty());
-        return Ok((table_csv(t.ok_or("Run a sweep first.")?).into_bytes(), "csv"));
+        return Ok((
+            table_csv(t.ok_or("Run a sweep first.")?).into_bytes(),
+            "csv",
+        ));
     }
     let (r, s, f) = (
         h.report.ok_or(none)?,
@@ -1202,15 +1223,12 @@ pub fn call(name: &str, a: &Value, h: &Have) -> Result<Value, String> {
         "flow_wake" => {
             let w = wake(f, &s.direction, &n, a["behind"].as_f64().unwrap_or(1.0))?;
             // The profile and the figures; the whole cut is in the CSV.
-            Ok(json!({"station_mm": w.station_mm, "behind_mm": w.behind_mm, "cd_wake": w.cd_wake,
-                      "slowest": w.slowest, "profile": w.profile, "notes": w.notes}))
+            Ok(
+                json!({"station_mm": w.station_mm, "behind_mm": w.behind_mm, "cd_wake": w.cd_wake,
+                      "slowest": w.slowest, "profile": w.profile, "notes": w.notes}),
+            )
         }
-        "flow_surface" => Ok(json!(surface(
-            h.mesh.ok_or(none)?,
-            f,
-            &n,
-            &s.direction
-        ))),
+        "flow_surface" => Ok(json!(surface(h.mesh.ok_or(none)?, f, &n, &s.direction))),
         _ => Err(format!("unknown call {name}")),
     }
 }

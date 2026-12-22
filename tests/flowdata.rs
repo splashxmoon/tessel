@@ -35,7 +35,13 @@ fn ball() -> &'static (Report, Field, Settings) {
     RUN.get_or_init(|| {
         let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
         let s = settings("+x");
-        let (r, f) = run(&mesh("sphere(10)"), &s, &AtomicBool::new(false), &|_, _, _| {}).unwrap();
+        let (r, f) = run(
+            &mesh("sphere(10)"),
+            &s,
+            &AtomicBool::new(false),
+            &|_, _, _| {},
+        )
+        .unwrap();
         (r, f, s)
     })
 }
@@ -127,10 +133,16 @@ fn another_reference_scales_the_coefficients_and_moves_the_moment() {
 #[test]
 fn axes_follow_the_wind() {
     let a = fd::axes("+x").unwrap();
-    assert_eq!((a.wind, a.lift, a.side), ([1.0, 0.0, 0.0], [0.0, 0.0, 1.0], [0.0, 1.0, 0.0]));
+    assert_eq!(
+        (a.wind, a.lift, a.side),
+        ([1.0, 0.0, 0.0], [0.0, 0.0, 1.0], [0.0, 1.0, 0.0])
+    );
     assert_eq!(a.pitch, [0.0, 1.0, 0.0]);
     let b = fd::axes("-y").unwrap();
-    assert_eq!((b.wind, b.lift, b.side), ([0.0, -1.0, 0.0], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]));
+    assert_eq!(
+        (b.wind, b.lift, b.side),
+        ([0.0, -1.0, 0.0], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0])
+    );
     let c = fd::axes("+z").unwrap();
     assert_eq!((c.lift, c.side), ([0.0, 1.0, 0.0], [1.0, 0.0, 0.0]));
     assert!(fd::axes("up").is_none() && fd::axes("+w").is_none());
@@ -152,7 +164,11 @@ fn axes_follow_the_wind() {
 
 #[test]
 fn a_shadow_has_the_area_of_the_shape() {
-    near(fd::shadow_area(&mesh("sphere(10)"), 0), std::f64::consts::PI * 100.0, 6.0);
+    near(
+        fd::shadow_area(&mesh("sphere(10)"), 0),
+        std::f64::consts::PI * 100.0,
+        6.0,
+    );
     let plate = mesh("box(40, 30, 2)");
     near(fd::shadow_area(&plate, 2), 1200.0, 12.0);
     near(fd::shadow_area(&plate, 0), 60.0, 0.6);
@@ -193,7 +209,10 @@ fn the_wake_gives_back_the_drag_that_was_put_in() {
     let w = fd::wake(&f, "+x", &n, 1.0).unwrap();
     // One body length (6 cells) behind the tail.
     near(w.behind_mm, 14.0, 1e-9);
-    assert_eq!((w.size, w.axes.clone()), ([20, 20], ["y".to_string(), "z".to_string()]));
+    assert_eq!(
+        (w.size, w.axes.clone()),
+        ([20, 20], ["y".to_string(), "z".to_string()])
+    );
     near(w.slowest, 0.5, 1e-6);
     // Half speed over 8 by 8 cells: 2 u (1 - u) = 0.5 of that area.
     near(w.cd_wake, 0.5 * 256.0 / 64.0, 1e-4);
@@ -223,7 +242,10 @@ fn the_skin_feels_pressure_and_rubbing() {
     };
     let body = mesh("box(10, 10, 10)");
     let s = fd::surface(&body, &f, &n, "+x");
-    assert_eq!((s.triangles, s.cp.len(), s.cf.len()), (body.tris.len(), body.tris.len(), body.tris.len()));
+    assert_eq!(
+        (s.triangles, s.cp.len(), s.cf.len()),
+        (body.tris.len(), body.tris.len(), body.tris.len())
+    );
     // Even pressure all round a closed body pushes it nowhere.
     near(s.cp_min as f64, 0.3, 1e-5);
     near(s.cp_max as f64, 0.3, 1e-5);
@@ -234,7 +256,11 @@ fn the_skin_feels_pressure_and_rubbing() {
     let want = 2.0 * n.viscosity_m2_s * n.reynolds / n.reynolds_simulated / (n.speed_m_s * 3.0e-3);
     near(s.cf_max as f64, want, want * 1e-3);
     assert!(s.friction_force_n[0] > 0.0);
-    near(s.friction_force_n[0], want * n.dynamic_pressure_pa * 400.0e-6, 1e-9);
+    near(
+        s.friction_force_n[0],
+        want * n.dynamic_pressure_pa * 400.0e-6,
+        1e-9,
+    );
     near(s.reversed_share, 0.0, 1e-12);
     // With the air running the other way the same skin reads as reversed.
     let back = fd::surface(&body, &f, &n, "-x");
@@ -245,7 +271,10 @@ fn the_skin_feels_pressure_and_rubbing() {
 fn blocks(file: &[u8]) -> Vec<(String, usize)> {
     let mark = b"<AppendedData encoding=\"raw\">\n_";
     let at = file.windows(mark.len()).position(|w| w == mark).unwrap();
-    let (head, data) = (std::str::from_utf8(&file[..at]).unwrap(), &file[at + mark.len()..]);
+    let (head, data) = (
+        std::str::from_utf8(&file[..at]).unwrap(),
+        &file[at + mark.len()..],
+    );
     assert!(head.starts_with("<?xml version=\"1.0\"?>\n<VTKFile type="));
     assert!(file.ends_with(b"\n</AppendedData>\n</VTKFile>\n"));
     head.split("<DataArray ")
@@ -269,16 +298,28 @@ fn the_files_open_elsewhere() {
     let cells = f.data.len();
     let vti = fd::vti(&f, &n);
     let head = String::from_utf8_lossy(&vti[..400]).to_string();
-    assert!(head.contains("WholeExtent=\"0 39 0 19 0 19\" Origin=\"-20 -10 -10\" Spacing=\"2 2 2\""), "{head}");
+    assert!(
+        head.contains("WholeExtent=\"0 39 0 19 0 19\" Origin=\"-20 -10 -10\" Spacing=\"2 2 2\""),
+        "{head}"
+    );
     assert_eq!(
         blocks(&vti),
-        [("velocity_m_s", cells * 12), ("pressure_pa", cells * 4), ("cp", cells * 4), ("solid", cells)]
-            .map(|(a, b)| (a.to_string(), b))
+        [
+            ("velocity_m_s", cells * 12),
+            ("pressure_pa", cells * 4),
+            ("cp", cells * 4),
+            ("solid", cells)
+        ]
+        .map(|(a, b)| (a.to_string(), b))
     );
     // Velocity is in m/s: the first cell moves at the wind's 10.
     let mark = b"encoding=\"raw\">\n_";
     let at = vti.windows(mark.len()).position(|w| w == mark).unwrap() + mark.len() + 8;
-    near(f32::from_le_bytes(vti[at..at + 4].try_into().unwrap()) as f64, 10.0, 1e-5);
+    near(
+        f32::from_le_bytes(vti[at..at + 4].try_into().unwrap()) as f64,
+        10.0,
+        1e-5,
+    );
 
     let body = mesh("box(10, 10, 10)");
     let skin = fd::surface(&body, &f, &n, "+x");
@@ -287,8 +328,16 @@ fn the_files_open_elsewhere() {
     assert!(String::from_utf8_lossy(&vtp[..300]).contains(&format!("NumberOfPoints=\"{v}\"")));
     assert_eq!(
         blocks(&vtp),
-        [("Points", v * 12), ("connectivity", t * 12), ("offsets", t * 4), ("cp", t * 4), ("pressure_pa", t * 4), ("cf", t * 4), ("wall_shear_pa", t * 4)]
-            .map(|(a, b)| (a.to_string(), b))
+        [
+            ("Points", v * 12),
+            ("connectivity", t * 12),
+            ("offsets", t * 4),
+            ("cp", t * 4),
+            ("pressure_pa", t * 4),
+            ("cf", t * 4),
+            ("wall_shear_pa", t * 4)
+        ]
+        .map(|(a, b)| (a.to_string(), b))
     );
 
     let (r, _, _) = ball();
@@ -305,7 +354,10 @@ fn the_window_reads_the_last_run_through_one_door() {
         fd::call("flow_wake", &serde_json::json!({}), &none).unwrap_err(),
         "Run the wind tunnel first."
     );
-    assert_eq!(fd::file("polar", &serde_json::json!({}), &none).unwrap_err(), "Run a sweep first.");
+    assert_eq!(
+        fd::file("polar", &serde_json::json!({}), &none).unwrap_err(),
+        "Run a sweep first."
+    );
     let body = mesh("sphere(10)");
     let have = fd::Have {
         field: Some(f),
@@ -317,11 +369,19 @@ fn the_window_reads_the_last_run_through_one_door() {
     let w = fd::call("flow_wake", &serde_json::json!({"behind": 0.5}), &have).unwrap();
     assert!(w["cd_wake"].as_f64().unwrap() > 0.0, "{w}");
     assert!(w["slowest"].as_f64().unwrap() < 0.9);
-    let p = fd::call("flow_probe", &serde_json::json!({"a": [-18, 0, 0], "b": [-18, 0, 14], "n": 5}), &have).unwrap();
+    let p = fd::call(
+        "flow_probe",
+        &serde_json::json!({"a": [-18, 0, 0], "b": [-18, 0, 14], "n": 5}),
+        &have,
+    )
+    .unwrap();
     assert_eq!(p.as_array().unwrap().len(), 5);
     let skin = fd::call("flow_surface", &serde_json::json!({}), &have).unwrap();
     // The air stops on the nose of a ball and is drawn round its sides.
-    assert!(skin["cp_max"].as_f64().unwrap() > 0.5 && skin["cp_min"].as_f64().unwrap() < -0.2, "{skin}");
+    assert!(
+        skin["cp_max"].as_f64().unwrap() > 0.5 && skin["cp_min"].as_f64().unwrap() < -0.2,
+        "{skin}"
+    );
     // The pressure on the skin pushes it downwind, as the measured drag does.
     assert!(skin["pressure_force_n"][0].as_f64().unwrap() > 0.0);
     for kind in ["report", "history", "wake", "field", "surface"] {
@@ -345,9 +405,15 @@ fn a_sweep_asks_for_something_sensible() {
         steps,
         reference: String::new(),
     };
-    assert_eq!(sw("angle", -4.0, 12.0, 5).values().unwrap(), [-4.0, 0.0, 4.0, 8.0, 12.0]);
+    assert_eq!(
+        sw("angle", -4.0, 12.0, 5).values().unwrap(),
+        [-4.0, 0.0, 4.0, 8.0, 12.0]
+    );
     assert_eq!(sw("speed", 5.0, 5.0, 9).values().unwrap(), [5.0]);
-    assert_eq!(sw("yaw", 0.0, 10.0, 500).values().unwrap().len(), fd::MOST_STEPS);
+    assert_eq!(
+        sw("yaw", 0.0, 10.0, 500).values().unwrap().len(),
+        fd::MOST_STEPS
+    );
     assert!(sw("angle", 0.0, 120.0, 3).values().is_err());
     assert!(sw("speed", 0.0, 10.0, 3).values().is_err());
     assert!(sw("twist", 0.0, 10.0, 3).values().is_err());
@@ -374,13 +440,24 @@ fn a_polar_lifts_one_way_and_then_the_other() {
         seen.lock().unwrap().push((p, t.rows.len()));
     })
     .unwrap();
-    assert_eq!((t.rows.len(), t.unit.as_str(), t.reference.as_str()), (2, "deg", "planform"));
+    assert_eq!(
+        (t.rows.len(), t.unit.as_str(), t.reference.as_str()),
+        (2, "deg", "planform")
+    );
     // The reference is the plate seen from above and its chord, at every angle.
     near(t.reference_area_mm2, 1600.0, 16.0);
     near(t.reference_length_mm, 40.0, 0.4);
     let (down, up) = (&t.rows[0].n, &t.rows[1].n);
-    println!("cl {:.3} and {:.3}, cd {:.3} and {:.3}, cm {:.3} and {:.3}", down.cl, up.cl, down.cd, up.cd, down.cm, up.cm);
-    assert!(down.cl < -0.1 && up.cl > 0.1, "cl {} and {}", down.cl, up.cl);
+    println!(
+        "cl {:.3} and {:.3}, cd {:.3} and {:.3}, cm {:.3} and {:.3}",
+        down.cl, up.cl, down.cd, up.cd, down.cm, up.cm
+    );
+    assert!(
+        down.cl < -0.1 && up.cl > 0.1,
+        "cl {} and {}",
+        down.cl,
+        up.cl
+    );
     near(down.cl, -up.cl, 0.25 * up.cl.abs());
     assert!(down.cd > 0.0 && up.cd > 0.0);
     near(up.lift_over_drag, up.cl / up.cd, 1e-12);
@@ -394,7 +471,10 @@ fn a_polar_lifts_one_way_and_then_the_other() {
     assert_eq!(csv.lines().count(), 3);
     assert!(csv.lines().nth(1).unwrap().starts_with("-12,"));
     let told = fd::describe_table(&t);
-    assert!(told.contains(&format!("12.00 | {:.3} | {:.3}", up.cl, up.cd)), "{told}");
+    assert!(
+        told.contains(&format!("12.00 | {:.3} | {:.3}", up.cl, up.cd)),
+        "{told}"
+    );
     // A stop before the first run gives nothing rather than half a table.
     let stopped = fd::sweep(&plate, &base, &sw, &AtomicBool::new(true), &|_, _| {});
     assert_eq!(stopped.err().as_deref(), Some("Stopped."));

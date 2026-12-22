@@ -33,6 +33,11 @@ type State = { look: Look; wind: Wind | null; /** The rake's ends in mm, when th
 
 const kept = recall<Partial<Look>>("flow-look", {});
 let state: State = { look: { ...LOOK, ...kept, rake: { ...F.RAKE, ...kept.rake } }, wind: null, ends: null, fps: null };
+// Development only: #flow&rake&pressure&cores&particles&spin opens the tab with that on show.
+if (import.meta.env.DEV) {
+  const h = location.hash, l = state.look;
+  if (h.includes("flow")) state.look = { ...LOOK, seed: h.includes("rake") ? "rake" : "around", lines: h.includes("particles") ? "particles" : h.includes("nolines") ? "off" : "tubes", cores: h.includes("cores"), slice: h.includes("pressure") ? "pressure" : h.includes("spin") ? "spin" : h.includes("noslice") ? "off" : "speed", axis: h.includes("cutz") ? "z" : h.includes("cutx") ? "x" : "y", at: h.includes("cutx") ? 0.8 : h.includes("cutz") ? 0.45 : 0.5, rake: h.includes("rake") ? { ...F.RAKE, along: -0.3 } : l.rake };
+}
 const watchers = new Set<() => void>();
 const put = (s: Partial<State>) => { state = { ...state, ...s }; watchers.forEach((f) => f()); };
 /** Shared by the panel and the view. */
@@ -103,7 +108,7 @@ export class FlowView {
         vec2 d = (q.xy / q.w - p.xy / p.w) * res; float l = length(d); d = l > 1e-4 ? d / l : vec2(1.0, 0.0);
         vec4 o = mix(p, q, position.x);
         // As thick as a tube of that radius looks from here, but never too thin to see.
-        float px = clamp(radius * projectionMatrix[1][1] * res.y * 0.5 / max(o.w, 1e-4), 1.15, 9.0);
+        float px = clamp(radius * projectionMatrix[1][1] * res.y * 0.5 / max(o.w, 1e-4), 0.85, 9.0);
         o.xy += (vec2(-d.y, d.x) * position.y + d * (position.x * 2.0 - 1.0) * 0.3) * px * 2.0 / res * o.w;
         v = mix(a.w, b.w, position.x); s = mix(t.x, t.y, position.x); e = position.y; gl_Position = o;
       }`;
@@ -156,7 +161,9 @@ export class FlowView {
             c = mix(c, vec3(0.5), body);
             vec3 q = abs((w - flowLo) / flowSpan - 0.5) * 2.0;
             float edge = 1.0 - smoothstep(0.9, 1.0, max(q.x, max(q.y, q.z)));
-            gl_FragColor = vec4(c, edge * mix(0.92, 0.3, body));
+            // Undisturbed air is left clear, so the slice shows what the body does to it.
+            float stir = mode == 0 ? abs(v - 1.0) : mode == 1 ? abs(d.w) : t * 0.6;
+            gl_FragColor = vec4(c, edge * mix(0.92 * smoothstep(0.02, 0.16, stir), 0.3, body));
           }`,
       }),
     );
@@ -250,7 +257,7 @@ export class FlowView {
       this.box = F.bodyBox(g) ?? { lo: g.origin, hi: g.origin.map((o, k) => o + (g.dims[k] - 1) * g.cell) as V3 };
       const size = Math.hypot(...this.box.hi.map((v, k) => v - this.box!.lo[k]));
       this.lineU.period.value = size * 0.55;
-      this.lineU.radius.value = size * 0.0028;
+      this.lineU.radius.value = size * 0.0015;
     } else this.around = [];
     this.all();
   }
@@ -426,8 +433,8 @@ export class FlowView {
     const g = this.grid;
     if (!g || !this.look.cores) return this.setCores(null);
     if (this.spin?.of !== g) { const q = F.qCriterion(g); this.spin = { of: g, q, order: F.positives(q) }; }
-    // From the strongest tenth of a percent down to a quarter of the spinning air.
-    this.level = F.quantile(this.spin.order, 0.999 - 0.25 * this.look.core ** 1.5);
+    // From the strongest few cells down to the strongest few in a hundred of the spinning air.
+    this.level = F.quantile(this.spin.order, 0.9998 - 0.03 * this.look.core ** 1.5);
     const s = this.level > 0 ? F.isosurface(this.spin.q, this.level) : null;
     if (!s || !s.positions.length) return this.setCores(null);
     const colour = new Float32Array(s.positions.length), v = [0, 0, 0], c = new THREE.Color();

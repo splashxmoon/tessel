@@ -142,7 +142,9 @@ export function qCriterion(g: Grid, most = 900_000): Volume {
   const values = new Float32Array(dims[0] * dims[1] * dims[2]), h = 1 / (2 * s * g.cell);
   const solid = (a: number) => d[a] === 0 && d[a + 1] === 0 && d[a + 2] === 0;
   const sx = 4 * s, sy = 4 * nx * s, sz = 4 * nx * ny * s;
-  for (let k = 1; k < dims[2] - 1; k++) for (let j = 1; j < dims[1] - 1; j++) for (let i = 1; i < dims[0] - 1; i++) {
+  // The outermost cells are where the measured space ends, not where the air spins.
+  const e = Math.min(3, Math.floor((Math.min(...dims) - 1) / 4)) || 1;
+  for (let k = e; k < dims[2] - e; k++) for (let j = e; j < dims[1] - e; j++) for (let i = e; i < dims[0] - e; i++) {
     const a = ((k * s * ny + j * s) * nx + i * s) * 4;
     if (solid(a) || solid(a - sx) || solid(a + sx) || solid(a - sy) || solid(a + sy) || solid(a - sz) || solid(a + sz)) continue;
     // du/dx du/dy du/dz, then v, then w
@@ -154,7 +156,7 @@ export function qCriterion(g: Grid, most = 900_000): Volume {
   return { dims, origin: g.origin, cell: g.cell * s, values };
 }
 
-/** The size of the flow's spin, |curl v|, that 97 in 100 cells stay under: the
+/** The size of the flow's spin, |curl v|, that all but one cell in 200 stay under: the
  *  top of the vorticity scale, in wind speeds per mm. */
 export function vorticityTop(g: Grid): number {
   const [nx, ny, nz] = g.dims, d = g.data, n = nx * ny * nz, step = Math.max(1, Math.floor(n / 60_000)), seen: number[] = [];
@@ -169,7 +171,7 @@ export function vorticityTop(g: Grid): number {
     seen.push(Math.hypot(x, y, z));
   }
   seen.sort((a, b) => a - b);
-  return seen.length ? Math.max(seen[Math.floor(seen.length * 0.97)], 1e-9) : 1;
+  return seen.length ? Math.max(seen[Math.floor(seen.length * 0.995)], 1e-9) : 1;
 }
 
 /** The positive values of a volume in order, thinned to a few thousand, to
