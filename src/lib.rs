@@ -8,6 +8,7 @@ pub mod cfd;
 pub mod chats;
 pub mod export;
 pub mod faces;
+pub mod inspect;
 pub mod live;
 pub mod mesh;
 pub mod print;

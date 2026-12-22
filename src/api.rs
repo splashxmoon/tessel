@@ -8,7 +8,7 @@ use crate::mesh::Mesh;
 use crate::print::{self, Check, MACHINES, MATERIALS, machine, material};
 use crate::script::{self, Model, Param};
 use crate::skills;
-use crate::{bambu, cfd, export, raster, slicer};
+use crate::{bambu, cfd, export, inspect, raster, slicer};
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
@@ -313,6 +313,11 @@ impl App {
                     .collect();
                 *lock(&self.pieces) = Arc::new(meshes);
                 Ok(json!(info))
+            }
+            // Mass, middle, clashes, fits and round holes of the model on show.
+            "facts" => {
+                let m = self.model()?;
+                Ok(json!(inspect::facts(&m)))
             }
             "bake" => {
                 let src: String = arg(a, "script")?;
@@ -1069,11 +1074,16 @@ impl Workshop for Shop<'_> {
             machine(&self.machine),
             material(&self.material),
         ));
-        for l in &m.log {
-            s.push_str(&format!("\nprinted: {l}"));
-        }
+        s.push_str(&measured(&m, material(&self.material).density));
         *lock(&self.built) = Some(m);
         Ok(s)
+    }
+
+    fn look(&self, ask: &str, picture: &Path) -> Result<(bool, String), String> {
+        let m = lock(&self.built)
+            .clone()
+            .map_or_else(|| self.app.model(), Ok)?;
+        looked(&m, ask, picture)
     }
 
     fn flow(&self, settings: &str) -> Result<String, String> {
@@ -1141,6 +1151,23 @@ fn from_base64(s: &str) -> Vec<u8> {
     out
 }
 
+/// What an agent hears about a model beyond whether it prints.
+fn measured(m: &Model, density: f64) -> String {
+    let mut s = format!("\n{}", inspect::facts(m).tell(density));
+    for l in &m.log {
+        s.push_str(&format!("\nprinted: {l}"));
+    }
+    s
+}
+
+fn looked(m: &Model, ask: &str, picture: &Path) -> Result<(bool, String), String> {
+    let (sheet, said) = inspect::look(m, ask)?;
+    if let Some(s) = &sheet {
+        std::fs::write(picture, s.png()).map_err(|e| e.to_string())?;
+    }
+    Ok((sheet.is_some(), said))
+}
+
 /// The same workshop without an app around it, for the command line.
 #[derive(Default)]
 pub struct Bench(Mutex<Option<Model>>);
@@ -1150,9 +1177,14 @@ impl Workshop for Bench {
         let m = script::build_simple(src)?;
         std::fs::write(picture, raster::sheet(&m.parts, &m.mesh, 520).png())
             .map_err(|e| e.to_string())?;
-        let s = describe_check(&print::check(&m, &MACHINES[0], &MATERIALS[0]));
+        let mut s = describe_check(&print::check(&m, &MACHINES[0], &MATERIALS[0]));
+        s.push_str(&measured(&m, MATERIALS[0].density));
         *lock(&self.0) = Some(m);
         Ok(s)
+    }
+    fn look(&self, ask: &str, picture: &Path) -> Result<(bool, String), String> {
+        let g = lock(&self.0);
+        looked(g.as_ref().ok_or("Build a model first.")?, ask, picture)
     }
     fn flow(&self, settings: &str) -> Result<String, String> {
         let ask = air_test(settings)?;
