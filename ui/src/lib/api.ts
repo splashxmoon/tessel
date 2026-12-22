@@ -58,12 +58,13 @@ export type ModelInfo = {
   max: Vec3;
   volume: number;
 };
-export type Machine = { name: string; bed: Vec3; bambu: boolean };
+export type Machine = { name: string; bed: Vec3; bambu: boolean; avoid: [number, number]; closed: boolean; bed_heat: number };
 export type Material = { name: string; density: number; nozzle: number; bed: number };
-export type Issue = { level: "stop" | "warn" | "ok"; title: string; detail: string };
+export type Fix = { label: string; act: "lay" | "spin" | "supports" | "brim" | "scale" | "copies" | "apart" | "petg" | "ask"; value: number };
+export type Issue = { level: "stop" | "warn" | "info" | "ok"; title: string; detail: string; piece: number | null; mark: "overhang" | "thin" | null; fixes: Fix[] };
 export type Check = {
   size: Vec3; volume_cm3: number; solid_grams: number; bed_contact_mm2: number;
-  overhang_mm2: number; thinnest_mm: number; bodies: number; issues: Issue[];
+  overhang_mm2: number; thinnest_mm: number; bodies: number; issues: Issue[]; blocked: boolean;
 };
 export type Account = { id: string; tool: string; label: string; dir: string; ready: boolean; detail: string };
 /** A file given to the agent. The thumbnail is only for showing it here. */
@@ -92,9 +93,13 @@ export type PrinterStatus = {
 export type PrinterState = {
   printer: { name: string; ip: string; serial: string; model: string; has_code: boolean } | null;
   busy: string; error: string | null; status: PrinterStatus | null;
+  /** Minutes and grams of the last file made for it, by Bambu's own slicer. */
+  made: [number, number] | null;
 };
+/** `kinds` has minutes and grams per kind of line, in the order of PATH_NAMES. */
+export type SliceSummary = { layers: number; height: number; minutes: number; grams: number; metres: number; kinds: [number, number][] };
 export type Poll = {
-  slice: { running: boolean; error: string | null; summary: { layers: number; minutes: number; grams: number; metres: number } | null };
+  slice: { running: boolean; error: string | null; summary: SliceSummary | null };
   flow: { running: boolean; progress: number; history: [number, number][]; field: number; report: FlowReport | null; error: string | null; direction: string };
   chat: {
     /** The chat on show, the one the agent works in, and one with an answer not seen yet. */
@@ -119,10 +124,12 @@ export type Prefs = {
   effort: string;
   /** The agent may look things up online, and the skills it should leave alone. */
   web: boolean; skillsOff: string[];
+  /** What a kilogram of each material costs. */
+  price: Record<string, number>;
 };
 export const DEFAULTS: Prefs = {
   machine: "Bambu Lab A1", material: "PLA",
   slice: { layer: 0.2, walls: 3, infill: 15, shells: 4, supports: false, brim: false, speed: 100 },
   flow: { direction: "+x", speed: 20, fluid: "air", cells: 32, ground: false, passes: 2 },
-  account: "", model: "", effort: "", review: true, web: true, skillsOff: [],
+  account: "", model: "", effort: "", review: true, web: true, skillsOff: [], price: {},
 };

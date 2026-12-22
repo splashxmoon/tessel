@@ -16,6 +16,7 @@
 //! Newer firmware ignores commands from other apps unless Developer Mode is on.
 //! Reading the status works without it.
 
+use crate::slicer::Settings;
 use flate2::{Crc, read::DeflateDecoder};
 use ring::{digest, signature as sig};
 use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
@@ -1556,8 +1557,53 @@ pub fn slicer() -> Option<PathBuf> {
 /// default quality, 0.4 mm nozzle) and writes a .gcode.3mf that `send` takes.
 /// `material` is a type such as "PLA" or a full name such as "Bambu PLA Basic".
 pub fn slice(threemf: &Path, model: &str, material: &str, out: &Path) -> Result<(), String> {
+    slice_for(threemf, model, material, None, out)
+}
+
+/// Like `slice`, with the quality the person chose in place of the default.
+pub fn slice_for(
+    threemf: &Path,
+    model: &str,
+    material: &str,
+    quality: Option<&Settings>,
+    out: &Path,
+) -> Result<(), String> {
     let app = slicer().ok_or("To print on a Bambu Lab printer, Tessel needs Bambu Studio (free) for its printer settings. Install it from bambulab.com/download, open it once, then try again. OrcaSlicer works too.")?;
-    slice_with(&app, threemf, model, material, out)
+    slice_quality(&app, threemf, model, material, quality, out)
+}
+
+/// What Bambu's slicer says about a file it made: minutes and grams.
+pub fn estimate(file: &Path) -> Option<[f64; 2]> {
+    let data = fs::read(file).ok()?;
+    let info = Zip::read(&data)?.get("Metadata/slice_info.config")?;
+    let info = String::from_utf8(info).ok()?;
+    let at = |k: &str| -> Option<f64> {
+        let rest = info.split_once(&format!("key=\"{k}\" value=\""))?.1;
+        rest.split('"').next()?.parse().ok()
+    };
+    Some([at("prediction")? / 60.0, at("weight")?])
+}
+
+/// Tessel's settings under the names Bambu's process files use.
+fn tune(process: &mut Value, q: &Settings) {
+    let set = [
+        ("layer_height", format!("{:.2}", q.layer.clamp(0.08, 0.28))),
+        ("wall_loops", q.walls.clamp(1, 10).to_string()),
+        (
+            "sparse_infill_density",
+            format!("{:.0}%", q.infill.clamp(0.0, 100.0)),
+        ),
+        ("top_shell_layers", q.shells.to_string()),
+        ("bottom_shell_layers", q.shells.to_string()),
+        ("enable_support", u8::from(q.supports).to_string()),
+        (
+            "brim_type",
+            if q.brim { "outer_only" } else { "auto_brim" }.into(),
+        ),
+    ];
+    for (k, v) in set {
+        process[k] = json!(v);
+    }
 }
 
 /// A scratch folder that is removed again.
@@ -1577,6 +1623,18 @@ pub fn slice_with(
     material: &str,
     out: &Path,
 ) -> Result<(), String> {
+    slice_quality(app, threemf, model, material, None, out)
+}
+
+#[doc(hidden)]
+pub fn slice_quality(
+    app: &Path,
+    threemf: &Path,
+    model: &str,
+    material: &str,
+    quality: Option<&Settings>,
+    out: &Path,
+) -> Result<(), String> {
     // Checked here, and absolute because the slicer runs in another folder.
     let input = fs::metadata(threemf)
         .and_then(|_| std::path::absolute(threemf))
@@ -1591,7 +1649,10 @@ pub fn slice_with(
     if word(&machine, "machine_start_gcode").len() < 100 {
         return Err(set.broken(&machine_name));
     }
-    let process = set.flat("process", &word(&machine, "default_print_profile"))?;
+    let mut process = set.flat("process", &word(&machine, "default_print_profile"))?;
+    if let Some(q) = quality {
+        tune(&mut process, q);
+    }
     let filament = set.filament(material, &machine_name, name)?;
     let plate = set
         .raw("machine", &printer)
@@ -1620,8 +1681,9 @@ pub fn slice_with(
     run.args([
         "--slice",
         "0",
+        // With settings of its own the file is also laid out: leave it so.
         "--arrange",
-        "1",
+        if quality.is_some() { "0" } else { "1" },
         "--ensure-on-bed",
         "--debug",
         "1",

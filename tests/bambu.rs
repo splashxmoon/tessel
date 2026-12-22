@@ -508,7 +508,7 @@ fn sliced(printer: &str, listed: usize, filaments: &[(usize, &str)]) -> Vec<u8> 
         .map(|(i, t)| format!("<filament id=\"{i}\" tray_info_idx=\"GFA00\" type=\"{t}\" color=\"#00AE42\" used_m=\"1\"/>\n"))
         .collect();
     let info = format!(
-        "<config><plate><metadata key=\"index\" value=\"1\"/><metadata key=\"printer_model_id\" value=\"\"/>{used}</plate></config>"
+        "<config><plate><metadata key=\"index\" value=\"1\"/><metadata key=\"printer_model_id\" value=\"\"/><metadata key=\"prediction\" value=\"5400\"/><metadata key=\"weight\" value=\"21.50\"/>{used}</plate></config>"
     );
     let set = json!({"printer_model": printer, "nozzle_diameter": ["0.4"], "filament_type": vec!["PLA"; listed]});
     // Incompressible, so the file is large and any lost byte shows.
@@ -1022,6 +1022,8 @@ fn slicing_uses_bambus_merged_profiles() {
     // The sliced file comes back whole, with the printer's code filled in.
     let made = std::fs::read(&out).unwrap();
     assert!(String::from_utf8_lossy(&made).contains("key=\"printer_model_id\" value=\"C12\""));
+    // Bambu's own time and weight can be read back.
+    assert_eq!(estimate(&out), Some([90.0, 21.5]));
     let fake = Fake::start(OLD, OLD);
     let p = fake.printer();
     let link = Link::connect(&p).unwrap();
@@ -1035,6 +1037,30 @@ fn slicing_uses_bambus_merged_profiles() {
     assert!(
         err(slice_with(&app, &model, "Ender 3", "PLA", &out)).contains("isn't a Bambu Lab printer")
     );
+    // The person's quality takes the place of the default, and the layout stays.
+    std::fs::write(
+        &app,
+        script.replace("cp machine.json", "cp process.json machine.json"),
+    )
+    .unwrap();
+    let q = tessel::slicer::Settings {
+        layer: 0.12,
+        walls: 6,
+        infill: 40.0,
+        supports: true,
+        ..Default::default()
+    };
+    slice_quality(&app, &model, "P1S", "PLA", Some(&q), &out).unwrap();
+    let r = read("process.json");
+    assert_eq!(
+        (&r["layer_height"], &r["wall_loops"], &r["enable_support"]),
+        (&json!("0.12"), &json!("6"), &json!("1"))
+    );
+    assert_eq!(r["sparse_infill_density"], "40%");
+    let args = std::fs::read_to_string(d.0.join("args")).unwrap();
+    assert!(args.contains("--arrange\n0\n"), "{args}");
+    slice_with(&app, &model, "P1S", "PLA", &out).unwrap();
+    assert_eq!(read("process.json")["layer_height"], "0.2");
     d.put("fail", b"");
     assert!(err(slice_with(&app, &model, "P1S", "PLA", &out)).contains("doesn't fit on the P1S"));
     // A profile without its start sequence must never be used.
@@ -1116,4 +1142,27 @@ fn slicing_with_the_real_bambu_studio() {
             &d.0.join("big.gcode.3mf")
         ))
     );
+}
+
+/// Something to look at the Print tab with, never a real printer:
+/// cargo test --test bambu -- --ignored --nocapture a_fake_to_look_at
+/// It prints the ports for the app's "printer_connect" call, and says what
+/// state it is in from the file named by TESSEL_FAKE_STATE.
+#[test]
+#[ignore = "runs for ten minutes"]
+fn a_fake_to_look_at() {
+    let fake = Fake::start(NEW, NEW);
+    println!("mqtt {} ftps {}", fake.mqtt, fake.ftps);
+    let file = std::env::var("TESSEL_FAKE_STATE").unwrap_or_default();
+    let mut last = String::new();
+    for _ in 0..600 {
+        let now = std::fs::read_to_string(&file).unwrap_or_default();
+        if now != last
+            && let Ok(v) = serde_json::from_str(&now)
+        {
+            fake.say(v);
+            last = now;
+        }
+        thread::sleep(Duration::from_secs(1));
+    }
 }

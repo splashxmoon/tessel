@@ -59,12 +59,19 @@ pub struct Layer {
 #[derive(Clone, Serialize)]
 pub struct Summary {
     pub layers: usize,
+    /// Layer height, as sliced.
+    pub height: f64,
     pub minutes: f64,
     pub grams: f64,
     pub metres: f64,
+    /// Minutes and grams of each `Kind`, in its order; moves between lines are
+    /// not in here.
+    pub kinds: [[f64; 2]; 6],
 }
 pub struct Print {
     pub layers: Vec<Layer>,
+    /// Seconds and grams of each layer.
+    pub each: Vec<[f64; 2]>,
     pub gcode: String,
     pub summary: Summary,
     pub width: f64,
@@ -72,17 +79,58 @@ pub struct Print {
 
 const NOZZLE: f64 = 0.4;
 const WIDTH: f64 = 0.45;
+/// The least time one layer may take, in seconds.
+const COOL: f64 = 6.0;
 const FILAMENT_AREA: f64 = std::f64::consts::PI * 1.75 * 1.75 / 4.0;
 
-fn grow(c: &CrossSection, d: f64) -> CrossSection {
+pub(crate) fn grow(c: &CrossSection, d: f64) -> CrossSection {
     if c.is_empty() {
         c.clone()
     } else {
         c.offset_with_params(d, 1, 2.0, 24)
     }
 }
+/// How far each layer may stick out past the one below, in layer heights,
+/// before it needs a support: 50 degrees from upright.
+pub(crate) const LEAN: f64 = 1.2;
+
+/// What layer `i` has that nothing holds up.
+fn hanging(layer: &dyn Fn(usize) -> CrossSection, i: usize, h: f64) -> CrossSection {
+    let here = layer(i);
+    let past = |k: usize| here.difference(&grow(&layer(i - k), LEAN * h * k as f64));
+    // One layer finds what hangs in the air; a slope only shows over a few.
+    // What the layers in between hold up drops out further down.
+    let far = ((2.0 / h).round() as usize).clamp(1, i);
+    open(&past(1), 0.6).union(&open(&past(far), 0.3))
+}
+/// Whether a support would go anywhere under a shape standing on zero, given
+/// its overhanging faces as height and area. Lattices lean a lot and still
+/// hold themselves up.
+pub(crate) fn needs_props(solid: &Manifold, faces: &[(f64, f64)], h: f64) -> bool {
+    let layer = |i: usize| solid.slice((i as f64 + 0.5) * h);
+    let mut at = std::collections::BTreeMap::<usize, f64>::new();
+    for (z, area) in faces {
+        *at.entry((z / h - 0.5).ceil().max(2.0) as usize)
+            .or_default() += area;
+    }
+    // Where most of it hangs says enough.
+    let mut at: Vec<_> = at.into_iter().collect();
+    at.sort_by(|a, b| b.1.total_cmp(&a.1));
+    at.truncate(60);
+    let volume: f64 = at
+        .into_par_iter()
+        .map(|(i, _)| {
+            let hang = grow(&hanging(&layer, i, h), 0.8);
+            let free = open(&hang.difference(&grow(&layer(i - 2), 0.6)), 0.5);
+            free.area() * i as f64 * h
+        })
+        .sum();
+    // The first millimetre of a lattice gets a few scraps: not worth asking.
+    volume > 200.0
+}
+
 /// Drop slivers narrower than `w`.
-fn open(c: &CrossSection, w: f64) -> CrossSection {
+pub(crate) fn open(c: &CrossSection, w: f64) -> CrossSection {
     grow(&grow(c, -w / 2.0), w / 2.0)
 }
 
@@ -190,6 +238,7 @@ fn bead(h: f64) -> f64 {
     (WIDTH - h) * h + std::f64::consts::PI * h * h / 4.0
 }
 
+/// Slices one solid, standing in the middle of the bed.
 pub fn slice(
     solid: &Manifold,
     s: &Settings,
@@ -197,22 +246,42 @@ pub fn slice(
     mat: &Material,
     cancel: &AtomicBool,
 ) -> Result<Print, String> {
-    let h = s.layer.clamp(0.08, 0.32);
     let b = solid.bounding_box();
-    let size = Vec3::new(b.max.x - b.min.x, b.max.y - b.min.y, b.max.z - b.min.z);
-    if size.x > m.bed[0] || size.y > m.bed[1] || size.z > m.bed[2] {
-        return Err(format!(
-            "The model does not fit the {} ({:.0} x {:.0} x {:.0} mm).",
-            m.name, m.bed[0], m.bed[1], m.bed[2]
-        ));
-    }
-    // Middle of the bed, standing on it.
     let placed = solid.translate(Vec3::new(
         m.bed[0] / 2.0 - (b.min.x + b.max.x) / 2.0,
         m.bed[1] / 2.0 - (b.min.y + b.max.y) / 2.0,
         -b.min.z,
     ));
-    let n = ((size.z / h).round() as usize).max(1);
+    slice_placed(&placed, s, m, mat, cancel)
+}
+
+/// Slices what lies on the bed, where it lies: x and y from the front left
+/// corner, standing on z = 0.
+pub fn slice_placed(
+    placed: &Manifold,
+    s: &Settings,
+    m: &Machine,
+    mat: &Material,
+    cancel: &AtomicBool,
+) -> Result<Print, String> {
+    let h = s.layer.clamp(0.08, 0.32);
+    if placed.is_empty() {
+        return Err("There is nothing on the bed. Choose at least one piece to print.".into());
+    }
+    let b = placed.bounding_box();
+    let slack = 1e-3;
+    if b.min.x < -slack
+        || b.min.y < -slack
+        || b.max.x > m.bed[0] + slack
+        || b.max.y > m.bed[1] + slack
+        || b.max.z > m.bed[2] + slack
+    {
+        return Err(format!(
+            "The model does not fit the {} ({:.0} x {:.0} x {:.0} mm).",
+            m.name, m.bed[0], m.bed[1], m.bed[2]
+        ));
+    }
+    let n = ((b.max.z / h).round() as usize).max(1);
     if n > 6000 {
         return Err("That is more than 6000 layers; use a thicker layer.".into());
     }
@@ -237,10 +306,11 @@ pub fn slice(
             if stopped() {
                 break;
             }
-            let hang = open(&outline[i].difference(&grow(&outline[i - 1], h * 1.2)), 0.6);
+            let hang = hanging(&|k| outline[k].clone(), i, h);
             if let Some(c) = &carry {
                 let free = c.difference(&grow(&outline[i], 0.6));
-                support[i] = (!free.is_empty()).then(|| free.clone());
+                let kept = open(&free, 0.5);
+                support[i] = (!kept.is_empty()).then_some(kept);
                 carry = Some(free);
             }
             // Each overhang waits one layer, which leaves a gap that snaps off.
@@ -331,17 +401,23 @@ pub fn slice(
     } else {
         vec![4.0 + step, 4.0]
     };
+    let on_bed = |p: &[f64; 2]| p[0] >= 0.0 && p[1] >= 0.0 && p[0] <= m.bed[0] && p[1] <= m.bed[1];
     for d in rings {
         let filled: Vec<Vec<Vec2>> = grow(&foot, d)
             .to_polygons()
             .into_iter()
             .filter(|p| ring_area(p) > 0.0)
             .collect();
+        let mut ring = Vec::new();
         loops(
             &CrossSection::from_polygons_fill(filled),
             Kind::Skirt,
-            &mut around,
+            &mut ring,
         );
+        // Close to the edge of the bed there are fewer lines, or none.
+        if ring.iter().flat_map(|p| &p.pts).all(on_bed) {
+            around.append(&mut ring);
+        }
     }
     around.append(&mut layers[0].paths);
     layers[0].paths = around;
@@ -349,17 +425,10 @@ pub fn slice(
     for l in &mut layers {
         l.paths = order(std::mem::take(&mut l.paths), &mut at);
     }
-    if layers
-        .iter()
-        .flat_map(|l| &l.paths)
-        .flat_map(|p| &p.pts)
-        .any(|p| p[0] < 0.0 || p[1] < 0.0 || p[0] > m.bed[0] || p[1] > m.bed[1])
-    {
-        return Err("The part fits, but its skirt or brim runs off the bed. Turn the brim off or make the part smaller.".into());
-    }
-    let (gcode, summary) = write(&layers, h, s, m, mat);
+    let (gcode, summary, each) = write(&layers, h, s, m, mat);
     Ok(Print {
         layers,
+        each,
         gcode,
         summary,
         width: WIDTH,
@@ -372,7 +441,13 @@ fn ring_area(p: &[Vec2]) -> f64 {
         .sum()
 }
 
-fn write(layers: &[Layer], h: f64, s: &Settings, m: &Machine, mat: &Material) -> (String, Summary) {
+fn write(
+    layers: &[Layer],
+    h: f64,
+    s: &Settings,
+    m: &Machine,
+    mat: &Material,
+) -> (String, Summary, Vec<[f64; 2]>) {
     let mut g = String::with_capacity(1 << 20);
     let per_mm = bead(h) / FILAMENT_AREA;
     // A Bambu gets its real file from Bambu's own slicer; these are only for a
@@ -383,6 +458,21 @@ fn write(layers: &[Layer], h: f64, s: &Settings, m: &Machine, mat: &Material) ->
         (s.speed.clamp(20.0, 300.0), 2000.0)
     };
     let (mut filament, mut seconds) = (0.0, 0.0);
+    let mut kinds = [[0.0f64; 2]; 6];
+    let mut each = Vec::with_capacity(layers.len());
+    let grams = |mm: f64| mm * FILAMENT_AREA / 1000.0 * mat.density;
+    let pace = |i: usize, k: Kind| {
+        if i == 0 {
+            speed.min(25.0)
+        } else {
+            speed
+                * match k {
+                    Kind::Outer => 0.5,
+                    Kind::Inner | Kind::Solid => 0.8,
+                    _ => 1.0,
+                }
+        }
+    };
     let _ = write!(
         g,
         "; Tessel, {} / {}\n; layer {h} mm, nozzle {NOZZLE} mm, {} layers\nG21\nG90\nM83\nM140 S{b}\nM104 S{t}\nG28\nM190 S{b}\nM109 S{t}\nG92 E0\nM107\n",
@@ -406,6 +496,21 @@ fn write(layers: &[Layer], h: f64, s: &Settings, m: &Machine, mat: &Material) ->
         if i == 2 && mat.name != "ABS" {
             g.push_str("M106 S255\n");
         }
+        // A small layer gets time to harden before the next one lands on it.
+        let time = |slow: f64| -> f64 {
+            l.paths
+                .iter()
+                .map(|p| {
+                    let long: f64 = p.pts.windows(2).map(|w| dist(w[0], w[1])).sum();
+                    hop(long, pace(i, p.kind) * slow)
+                })
+                .sum()
+        };
+        let mut slow = 1.0;
+        for _ in 0..8 {
+            slow = (slow * time(slow) / COOL).clamp(0.1, 1.0);
+        }
+        let (began, used) = (seconds, filament);
         let mut last = None;
         for p in &l.paths {
             if last != Some(p.kind) {
@@ -427,16 +532,7 @@ fn write(layers: &[Layer], h: f64, s: &Settings, m: &Machine, mat: &Material) ->
                 pulled = false;
                 seconds += 0.05;
             }
-            let v = if i == 0 {
-                speed.min(25.0)
-            } else {
-                speed
-                    * match p.kind {
-                        Kind::Outer => 0.5,
-                        Kind::Inner | Kind::Solid => 0.8,
-                        _ => 1.0,
-                    }
-            };
+            let v = pace(i, p.kind) * slow;
             let _ = writeln!(g, "G1 F{:.0}", v * 60.0);
             let mut run = 0.0;
             for w in p.pts.windows(2) {
@@ -446,9 +542,13 @@ fn write(layers: &[Layer], h: f64, s: &Settings, m: &Machine, mat: &Material) ->
                 run += d;
                 let _ = writeln!(g, "G1 X{:.3} Y{:.3} E{e:.5}", w[1][0], w[1][1]);
             }
-            seconds += hop(run, v);
+            let took = hop(run, v);
+            seconds += took;
+            kinds[p.kind as usize][0] += took / 60.0;
+            kinds[p.kind as usize][1] += grams(run * per_mm);
             at = *p.pts.last().unwrap();
         }
+        each.push([seconds - began, grams(filament - used)]);
     }
     let top = (layers.last().map_or(0.0, |l| l.z) + 10.0).min(m.bed[2]);
     let _ = write!(
@@ -456,12 +556,13 @@ fn write(layers: &[Layer], h: f64, s: &Settings, m: &Machine, mat: &Material) ->
         "G1 E-2 F2100\nM107\nM104 S0\nM140 S0\nG1 Z{top:.2} F600\nG0 X5 Y{:.0} F6000\nM84\n",
         m.bed[1] - 5.0
     );
-    let grams = filament * FILAMENT_AREA / 1000.0 * mat.density;
     let summary = Summary {
         layers: layers.len(),
         minutes: seconds / 60.0 + 4.0,
-        grams,
+        height: h,
+        grams: grams(filament),
         metres: filament / 1000.0,
+        kinds,
     };
-    (g, summary)
+    (g, summary, each)
 }
