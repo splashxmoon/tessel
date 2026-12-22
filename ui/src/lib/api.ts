@@ -73,7 +73,8 @@ export type Check = {
   size: Vec3; volume_cm3: number; solid_grams: number; bed_contact_mm2: number;
   overhang_mm2: number; thinnest_mm: number; bodies: number; issues: Issue[]; blocked: boolean;
 };
-export type Account = { id: string; tool: string; label: string; dir: string; ready: boolean; detail: string };
+export type Choice = { id: string; label: string; about: string; efforts: string[] };
+export type Account = { id: string; tool: string; label: string; dir: string; ready: boolean; detail: string; models?: Choice[] };
 /** A file given to the agent. The thumbnail is only for showing it here. */
 export type Attached = { id: string; name: string; kind: "picture" | "mesh" | "pdf" | "text"; about?: string; thumb?: string };
 export type Skill = { name: string; about: string };
@@ -138,5 +139,5 @@ export const DEFAULTS: Prefs = {
   machine: "Bambu Lab A1", material: "PLA",
   slice: { layer: 0.2, walls: 3, infill: 15, shells: 4, supports: false, brim: false, speed: 100 },
   flow: { direction: "+x", speed: 20, fluid: "air", cells: 32, ground: false, passes: 2 },
-  account: "", model: "", effort: "", review: true, web: true, skillsOff: [], price: {},
+  account: "", model: "", effort: "high", review: true, web: true, skillsOff: [], price: {},
 };

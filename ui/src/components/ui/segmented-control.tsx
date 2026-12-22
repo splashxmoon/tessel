@@ -421,10 +421,10 @@ const css = /* css */ `
   /* Size: md */
   --ui-seg-h: 30px;
   --ui-seg-px: 12px;
-  --ui-seg-fs: 13.5px;
+  --ui-seg-fs: var(--t-3, 13px);
   --ui-seg-r: calc(var(--aui-radius, 10px) + 1px);
   --ui-seg-pad: 3px;
-  --ui-seg-icon: 15px;
+  --ui-seg-icon: 16px;
   --ui-seg-gap: 20px;
   box-sizing: border-box;
   display: inline-flex;
@@ -439,7 +439,7 @@ const css = /* css */ `
   color: var(--ui-seg-soft);
   -webkit-font-smoothing: antialiased;
 }
-.ui-seg[data-size="sm"] { --ui-seg-h: 26px; --ui-seg-px: 10px; --ui-seg-fs: 12.5px; --ui-seg-r: calc(var(--aui-radius, 10px) - 1px); --ui-seg-pad: 2px; --ui-seg-icon: 14px; --ui-seg-gap: 16px; }
+.ui-seg[data-size="sm"] { --ui-seg-h: 26px; --ui-seg-px: 10px; --ui-seg-fs: var(--t-2, 12px); --ui-seg-r: calc(var(--aui-radius, 10px) - 1px); --ui-seg-pad: 2px; --ui-seg-icon: 14px; --ui-seg-gap: 16px; }
 .ui-seg[data-size="lg"] { --ui-seg-h: 36px; --ui-seg-px: 16px; --ui-seg-fs: 14px; --ui-seg-r: calc(var(--aui-radius, 10px) + 3px); --ui-seg-pad: 4px; --ui-seg-icon: 16px; --ui-seg-gap: 24px; }
 .ui-seg[data-full] { display: flex; width: 100%; }
 .ui-seg[data-disabled] { opacity: 0.5; pointer-events: none; }
@@ -532,7 +532,7 @@ const css = /* css */ `
   color: var(--ui-seg-text);
   animation: ui-seg-in 260ms var(--ui-seg-ease) both;
 }
-.ui-seg[data-size="sm"] .ui-seg__count { min-width: 16px; height: 16px; padding: 0 4px; font-size: 10.5px; }
+.ui-seg[data-size="sm"] .ui-seg__count { min-width: 16px; height: 16px; padding: 0 4px; font-size: var(--t-1, 11px); }
 .ui-seg__badge {
   display: inline-flex;
   align-items: center;

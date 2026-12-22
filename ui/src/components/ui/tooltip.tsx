@@ -331,7 +331,7 @@ const css = /* css */ `
   box-shadow: var(--ui-tip-shadow);
   color: var(--ui-tip-ink);
   font-family: var(--aui-font, "Inter", "InterVariable", ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif);
-  font-size: 12.5px;
+  font-size: var(--t-2, 12px);
   line-height: 18px;
   font-weight: 500;
   letter-spacing: -0.005em;
@@ -372,7 +372,7 @@ const css = /* css */ `
 
 /* Touch screens (a tablet with a mouse or pen): a little larger type */
 @media (pointer: coarse) {
-  .ui-tip { padding: 6px 10px; font-size: 13.5px; line-height: 20px; }
+  .ui-tip { padding: 6px 10px; font-size: var(--t-3, 13px); line-height: 20px; }
 }
 
 @media (prefers-reduced-motion: reduce) {

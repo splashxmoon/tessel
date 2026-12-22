@@ -152,7 +152,7 @@ const css = /* css */ `
 .ui-est__text {
   max-width: 430px;
   margin: 4px 0 0;
-  font-size: 13.5px;
+  font-size: var(--t-3, 13px);
   line-height: 20px;
   color: var(--ui-est-text);
   text-wrap: balance;

@@ -30,7 +30,7 @@ export function ViewBar({ eyes, set, onView, views, adds, frame }: { eyes: Eyes;
         <Tooltip content="Overall sizes" shortcut="D"><IconButton icon={Icons.sizes} label="Overall sizes" size="sm" pressed={eyes.sizes} onClick={() => set({ sizes: !eyes.sizes })} /></Tooltip>
         <Tooltip content="Look inside" shortcut="X"><IconButton icon={Icons.cut} label="Look inside" size="sm" pressed={eyes.cutting} onClick={() => set({ cutting: !eyes.cutting })} /></Tooltip>
         <DropdownMenu aria-label="Style" side="top" align="end" width={210}
-          trigger={({ toggle, triggerProps }) => <IconButton icon={Icons.look} label="Style" size="sm" {...triggerProps} onClick={toggle} />}
+          trigger={({ toggle, triggerProps }) => <Tooltip content="Style"><IconButton icon={Icons.look} label="Style" size="sm" {...triggerProps} onClick={toggle} /></Tooltip>}
           items={[...LOOKS.map(([v, label]) => ({ label, type: "radio" as const, checked: eyes.look === v, onSelect: () => set({ look: v }) })),
             { label: "Perspective", type: "checkbox" as const, divider: true, shortcut: "O", checked: !eyes.flat, onSelect: () => set({ flat: !eyes.flat }) }]} />
     </>
