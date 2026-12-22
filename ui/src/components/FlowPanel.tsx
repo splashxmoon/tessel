@@ -432,7 +432,7 @@ export function FlowPanel({ runs, onForget, prefs, setPrefs, flow: told, stale, 
           <div className="field">
             <Slider label="Speed" unit="m/s" value={s.speed} min={0.5} max={s.fluid === "water" ? 10 : 340} step={0.5} onCommit={(v) => set({ speed: v })} />
             <p className="note small">{Math.round(s.speed * 3.6)} km/h, like {pace}{s.fluid === "air" && s.speed >= 34 && `. Mach ${(s.speed / SOUND).toFixed(2)}`}</p>
-            {s.fluid === "air" && s.speed > 100 && <p className="note small">{s.speed / SOUND > 0.7 ? "Past Mach 0.7 shock waves form, which this tunnel does not model: compare shapes, but do not trust the forces." : "Above about Mach 0.3 air compresses, which this tunnel does not yet allow for: lift and pressure read a little low."}</p>}
+            {s.fluid === "air" && s.speed > 100 && <p className="note small">{s.speed / SOUND > 0.7 ? "Past Mach 0.7 shock waves form, which this tunnel does not model: compare shapes, the force numbers are held back." : "Above about Mach 0.3 air compresses: lift, pressure and pressure drag are corrected for it (Prandtl-Glauert)."}</p>}
           </div>
           <Field label="Detail" hint={detail?.[2]}><SegmentedControl aria-label="Detail" size="sm" fullWidth value={String(s.cells)} onChange={(v) => set({ cells: +v })} options={DETAIL.map(([value, label]) => ({ value, label }))} /></Field>
           <Switch size="sm" placement="end" label="Moving ground" description={up ? "Only when the air goes sideways" : "For things that drive: the floor moves with the air"} checked={s.ground && !up} disabled={up} onChange={(e) => set({ ground: e.target.checked })} />
