@@ -713,7 +713,7 @@ export function App() {
           onViews={() => void attempt(async () => {
             if (!model) throw new Error("There is no model yet. Make one in Design.");
             const data = await bin("mesh"), n = new Uint32Array(data), f = new Float32Array(data), edges: number[] = [];
-            for (let p = 0, at = 1; p < n[0]; p++) { const c = n[at], e = n[at + 1]; at += 2 + c * 6; for (let i = 0; i < e * 6; i++) edges.push(f[at + i]); at += e * 6; }
+            for (let p = 0, at = 1; p < n[0]; p++) { const c = n[at], e = n[at + 1]; at += 2 + c * 6; for (let i = 0; i < e * 6; i++) edges.push(f[at + i]); at += e * 7 + c / 3; }
             engine.change(() => views(new Float32Array(edges), model.min, model.max).forEach((v) => engine.add(v)));
             engine.shell.zoom?.("extents");
             say("Added front, top and right views. Edges behind the part show too.");

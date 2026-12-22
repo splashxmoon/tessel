@@ -20,6 +20,7 @@ rustls = { version = "0.23", default-features = false, features = ["ring", "std"
 ring = "0.17"
 socket2 = { version = "0.6", features = ["all"] }
 flate2 = "1.1"
+ttf-parser = { version = "0.25", default-features = false, features = ["std"] }
 
 [profile.release]
 opt-level = 3

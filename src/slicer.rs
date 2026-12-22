@@ -457,15 +457,19 @@ fn write(
             g.push_str("M106 S255\n");
         }
         // A small layer gets time to harden before the next one lands on it.
-        let quick: f64 = l
-            .paths
-            .iter()
-            .map(|p| {
-                let long: f64 = p.pts.windows(2).map(|w| dist(w[0], w[1])).sum();
-                hop(long, pace(i, p.kind))
-            })
-            .sum();
-        let slow = (quick / COOL).clamp(0.1, 1.0);
+        let time = |slow: f64| -> f64 {
+            l.paths
+                .iter()
+                .map(|p| {
+                    let long: f64 = p.pts.windows(2).map(|w| dist(w[0], w[1])).sum();
+                    hop(long, pace(i, p.kind) * slow)
+                })
+                .sum()
+        };
+        let mut slow = 1.0;
+        for _ in 0..8 {
+            slow = (slow * time(slow) / COOL).clamp(0.1, 1.0);
+        }
         let (began, used) = (seconds, filament);
         let mut last = None;
         for p in &l.paths {
