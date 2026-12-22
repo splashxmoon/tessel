@@ -22,7 +22,7 @@ type Props = {
   base: Record<string, number>;
   /** The chosen parts; `add` keeps the others chosen. */
   sel: number[]; hidden: number[]; onPick: (i: number, add: boolean) => void; onHidden: (l: number[]) => void; onHover: (i: number) => void;
-  partMenu: (list: number[]) => DropdownMenuItem[]; adds: DropdownMenuItem[]; onRowMenu: (i: number, x: number, y: number) => void; unit: Unit;
+  partMenu: (list: number[]) => DropdownMenuItem[]; onRename: (i: number) => void; adds: DropdownMenuItem[]; onRowMenu: (i: number, x: number, y: number) => void; unit: Unit;
   versions: Version[]; at: number; onVersion: (i: number) => void;
   /** The script an agent is writing. */
   live: Poll["chat"]["live"];
@@ -75,7 +75,7 @@ export function DesignPanel(p: Props) {
                   return (
                     <li key={i} data-on={on || undefined} data-off={off || undefined} onPointerEnter={() => p.onHover(i)}
                       onContextMenu={(e) => { e.preventDefault(); p.onRowMenu(i, e.clientX, e.clientY); }}>
-                      <button className="layer-name" aria-pressed={on} title="Click to choose, ⇧-click to choose more" onClick={(e) => p.onPick(i, e.shiftKey || e.metaKey)}><i className="swatch" style={{ background: `rgb(${x.color.join(" ")})` }} />{cap(x.name)}</button>
+                      <button className="layer-name" aria-pressed={on} title="Click to choose, ⇧-click to choose more, double-click to rename" onClick={(e) => p.onPick(i, e.shiftKey || e.metaKey)} onDoubleClick={() => !locked && p.onRename(i)}><i className="swatch" style={{ background: `rgb(${x.color.join(" ")})` }} />{cap(x.name)}</button>
                       <DropdownMenu aria-label={`${cap(x.name)} actions`} align="end" width={236} items={p.partMenu(on ? p.sel : [i])}
                         trigger={({ toggle, triggerProps }) => <IconButton className="on-hover" icon={Icons.more} label={`More for ${x.name}`} size="sm" {...triggerProps} onClick={toggle} />} />
                       <IconButton icon={off ? Icons.eyeOff : Icons.eye} label={`${off ? "Show" : "Hide"} ${x.name}`} size="sm" onClick={() => p.onHidden(off ? p.hidden.filter((j) => j !== i) : [...p.hidden, i])} />

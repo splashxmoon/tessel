@@ -751,7 +751,7 @@ export function App() {
       {panels.showRight && mode === "design" && (
         <DesignPanel tab={tab} setTab={setTab} model={model} check={check} material={prefs.material} script={script} error={error} locked={locked} language={boot?.language ?? ""} base={base}
           sel={sel} hidden={hidden} onPick={(i, add) => setSelState((l) => (!add ? (l.length === 1 && l[0] === i ? [] : [i]) : l.includes(i) ? l.filter((j) => j !== i) : [...l, i]))} onHidden={setHidden} onHover={(i) => view.current?.light(i)}
-          partMenu={(list) => parts.menu(list)} adds={parts.adds()} onRowMenu={(i, x, y) => live.current.menu(i, x, y)} unit={unit}
+          partMenu={(list) => parts.menu(list)} onRename={(i) => parts.target(i) ? parts.setAsk({ kind: "rename", list: [i] }) : say("That part is made in a loop or a function, so rename it in the script.", true)} adds={parts.adds()} onRowMenu={(i, x, y) => live.current.menu(i, x, y)} unit={unit}
           versions={past.list} at={past.at} onVersion={goTo} live={locked ? poll?.chat.live ?? null : null} work={work} agent={live.current.name}
           onReset={() => void attempt(reset)} onFix={fix} onCopy={copy} onScript={edit} onCommit={commit}
           onLive={(p, v) => { cancelAnimationFrame(drag.current); drag.current = requestAnimationFrame(() => build(script, { set: { [p.name]: v } })); }} />

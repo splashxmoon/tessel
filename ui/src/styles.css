@@ -93,7 +93,7 @@ code { font: 12px ui-monospace, "SF Mono", Menlo, monospace; background: var(--s
 .parts li[data-off] .layer-name { opacity: 0.45; }
 .parts .layer-name { display: flex; align-items: center; gap: 8px; }
 .on-hover { opacity: 0; }
-li:hover > .on-hover, .on-hover:focus-visible { opacity: 1; }
+li:hover .on-hover, li:focus-within .on-hover, .on-hover[aria-expanded="true"] { opacity: 1; }
 .versions { list-style: none; margin: 0 -6px; padding: 0; display: flex; flex-direction: column; gap: 2px; }
 .versions button { width: 100%; display: flex; align-items: center; gap: 11px; border: 0; background: none; border-radius: 12px; padding: 6px; text-align: left; }
 .versions button:hover { background: color-mix(in srgb, var(--aui-ink) 5%, transparent); }
