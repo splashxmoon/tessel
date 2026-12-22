@@ -8,6 +8,7 @@ import { ToolCallCard } from "@/components/ui/tool-call-card";
 import { Tooltip } from "@/components/ui/tooltip";
 import type { Account, Attached, ChatItem, Poll, Prefs, Skill } from "@/lib/api";
 import { MOST } from "@/lib/attach";
+import { ChatBar, ChatStrips } from "./Chats";
 import { Files, FileView } from "./Files";
 import { Icons } from "./icons";
 
@@ -41,7 +42,8 @@ const Words = memo(function Words({ text }: { text: string }) {
   return <>{blocks}</>;
 });
 
-export type Queued = { text: string; files: Attached[] };
+/** Waiting for the agent to be free, and the chat it was written in. */
+export type Queued = { chat: string; text: string; files: Attached[] };
 
 type Props = {
   items: ChatItem[];
@@ -62,23 +64,33 @@ type Props = {
   onShot: () => void;
   skills: Skill[];
   onStop: () => void;
-  onClear: () => void;
   onAccounts: () => void;
   /** Sent while the agent works: it goes out when the agent is done. */
-  queued: Queued | null;
-  setQueued: (q: Queued | null) => void;
+  queued: Queued[];
+  setQueued: (q: Queued[]) => void;
+  /** The model on screen, and a way to put back the one a chat had. */
+  script: string;
+  onModel: (src: string, title: string) => void;
+  /** Another chat is on show now. */
+  onTurn: () => Promise<void>;
+  say: (t: string, bad?: boolean) => void;
   /** Next things worth asking for. */
   ideas: string[];
   onCopy: (t: string) => void;
   onHide: () => void;
 };
 
-export function Chat({ items, chat, accounts, prefs, setPrefs, flat, draft, setDraft, onAsk, files, setFiles, adding, onAttach, onShot, skills, onStop, onClear, onAccounts, queued, setQueued, ideas, onCopy, onHide }: Props) {
+export function Chat({ items, chat, accounts, prefs, setPrefs, flat, draft, setDraft, onAsk, files, setFiles, adding, onAttach, onShot, skills, onStop, onAccounts, queued: waiting, setQueued, script, onModel, onTurn, say, ideas, onCopy, onHide }: Props) {
   const box = useRef<HTMLDivElement>(null);
   const [stick, setStick] = useState(true);
-  const busy = !!chat?.running;
+  const id = chat?.id ?? "";
+  // The agent is at work here, or in a chat that is not on show.
+  const busy = !!chat?.running && chat.work?.id === id, elsewhere = !!chat?.running && !busy;
+  const queued = waiting.find((q) => q.chat === id);
+  const others = waiting.filter((q) => q.chat !== id);
   const account = accounts?.find((a) => a.id === prefs.account);
   const ready = !!account?.ready;
+  useEffect(() => setStick(true), [id]);
   useEffect(() => { if (stick && box.current) box.current.scrollTop = box.current.scrollHeight; }, [items, chat?.status, chat?.typing, chat?.live?.row, chat?.sketching, stick]);
   const pick = useRef<HTMLInputElement>(null);
   const [open, setOpen] = useState<Attached | null>(null);
@@ -86,7 +98,7 @@ export function Chat({ items, chat, accounts, prefs, setPrefs, flat, draft, setD
   const send = () => {
     if (!some || !ready || adding) return;
     const text = draft.trim() || "Use what I attached.";
-    if (busy) setQueued({ text: queued ? `${queued.text}\n${text}` : text, files: [...(queued?.files ?? []), ...files] }); else onAsk(text, files);
+    if (busy || elsewhere) setQueued([...others, { chat: id, text: queued ? `${queued.text}\n${text}` : text, files: [...(queued?.files ?? []), ...files] }]); else onAsk(text, files);
     setDraft(""); setFiles([]); setStick(true);
   };
   const again = (text: string, l: Attached[]) => { setDraft(text); setFiles(l); document.getElementById("ask")?.focus(); };
@@ -130,16 +142,17 @@ export function Chat({ items, chat, accounts, prefs, setPrefs, flat, draft, setD
           ]}
         />
         <span className="head-end">
-          <Tooltip content="Clear chat"><IconButton icon={Icons.trash} label="Clear chat" size="sm" onClick={onClear} disabled={busy || !items.length} /></Tooltip>
           <Tooltip content="Hide this panel" shortcut="⌘B"><IconButton icon={Icons.left} label="Hide this panel" size="sm" onClick={onHide} /></Tooltip>
         </span>
       </header>
+      {chat && <ChatBar chat={chat} empty={!items.length} locked={chat.running} onTurn={onTurn} onModel={onModel} say={say} onGone={(gone) => setQueued(waiting.filter((q) => q.chat !== gone))} />}
+      {chat && <ChatStrips chat={chat} count={items.length} script={script} onTurn={onTurn} onModel={onModel} say={say} />}
       <div className="chat-log" ref={box} role="log" aria-live="polite"
         onScroll={(e) => { const b = e.currentTarget; setStick(b.scrollHeight - b.scrollTop - b.clientHeight < 40); }}>
         {!items.length && (
           <div className="chat-empty">
             <h2>{flat ? "What should we draw?" : "What should we make?"}</h2>
-            <p>{flat ? "Describe a drawing. The agent draws it with the same commands you use, on its own layers, and one undo takes it back." : "Describe a part. The agent models it, looks at the result, checks that it prints and tests airflow when it matters."}</p>
+            <p>{flat ? "Describe a drawing. The agent draws it with the same commands you use, on its own layers, and one undo takes it back." : "Describe a part. The agent models it, looks at the result, checks that it prints and tests airflow when it matters."} It starts from what you have open.</p>
             {(flat ? DRAWINGS : IDEAS).map((t) => <button key={t} onClick={() => setDraft(t)}>{t}</button>)}
           </div>
         )}
@@ -170,8 +183,8 @@ export function Chat({ items, chat, accounts, prefs, setPrefs, flat, draft, setD
       </div>
       <footer className="chat-foot">
         {!stick && items.length > 0 && <button className="to-end" onClick={() => { setStick(true); }}>{Icons.down}Latest</button>}
-        {queued && <div className="queued"><span><b>Next:</b> {queued.text}{queued.files.length > 0 && ` (${queued.files.length} attached)`}</span><button className="link" onClick={() => { again(queued.text, queued.files); setQueued(null); }}>Edit</button></div>}
-        {!busy && !some && last?.who === "Designer" && ideas.length > 0 && <div className="ideas">{ideas.map((t) => <button key={t} onClick={() => onAsk(t)}>{t}</button>)}</div>}
+        {queued && <div className="queued"><span><b>Next:</b> {queued.text}{queued.files.length > 0 && ` (${queued.files.length} attached)`}</span><button className="link" onClick={() => { again(queued.text, queued.files); setQueued(others); }}>Edit</button></div>}
+        {!busy && !elsewhere && !some && last?.who === "Designer" && ideas.length > 0 && <div className="ideas">{ideas.map((t) => <button key={t} onClick={() => onAsk(t)}>{t}</button>)}</div>}
         {accounts && !ready ? (
           <div className="connect">
             <p>Use the Claude or ChatGPT plan you already have. No API key needed.</p>
@@ -180,7 +193,7 @@ export function Chat({ items, chat, accounts, prefs, setPrefs, flat, draft, setD
         ) : (
           <div className="composer">
             <Files files={files} adding={adding} onOpen={setOpen} onRemove={(id) => setFiles(files.filter((f) => f.id !== id))} />
-            <TextArea id="ask" aria-label="Message to the agent" placeholder={busy ? "Add something for when it is done" : flat ? "Describe a drawing or a change" : "Describe a part or a change"} value={draft} minRows={2} maxRows={9}
+            <TextArea id="ask" aria-label="Message to the agent" placeholder={busy ? "Add something for when it is done" : elsewhere ? "Write here. It goes out when the agent is free" : flat ? "Describe a drawing or a change" : "Describe a part or a change"} value={draft} minRows={2} maxRows={9}
               onChange={(e) => { back.current = -1; setDraft(e.target.value); }}
               onPaste={(e) => { const l = [...e.clipboardData.files]; if (l.length && !e.clipboardData.getData("text/plain")) { e.preventDefault(); onAttach(l); } }}
               onKeyDown={(e) => {
@@ -197,7 +210,7 @@ export function Chat({ items, chat, accounts, prefs, setPrefs, flat, draft, setD
               <span />
               {busy && !some
                 ? <IconButton icon={Icons.stop} label="Stop the agent" variant="primary" onClick={onStop} />
-                : <IconButton icon={Icons.send} label={busy ? "Send when it is done" : "Send"} variant="primary" disabled={!some || !ready || adding > 0} onClick={send} />}
+                : <IconButton icon={Icons.send} label={busy || elsewhere ? "Send when it is done" : "Send"} variant="primary" disabled={!some || !ready || adding > 0} onClick={send} />}
             </div>
           </div>
         )}

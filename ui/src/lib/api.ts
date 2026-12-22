@@ -76,6 +76,9 @@ export type ChatItem = {
   id?: number; name?: string; summary?: string; input?: string; output?: string; error?: string;
   state?: "running" | "success" | "error"; at?: number; took?: number;
 };
+/** A past chat, as the list shows it. */
+export type ChatHead = { id: string; title: string; created: number; used: number; deleted: number; preview: string; model: boolean; news: boolean };
+export type ChatList = { chats: ChatHead[]; deleted: ChatHead[]; broken: number; total: number };
 export type FlowReport = {
   drag_n: number; lift_n: number; side_n: number; cd: number; cl: number; frontal_area_mm2: number;
   reynolds: number; reynolds_simulated: number; unsteadiness: number; settled: boolean;
@@ -93,7 +96,10 @@ export type PrinterState = {
 export type Poll = {
   slice: { running: boolean; error: string | null; summary: { layers: number; minutes: number; grams: number; metres: number } | null };
   flow: { running: boolean; progress: number; history: [number, number][]; field: number; report: FlowReport | null; error: string | null; direction: string };
-  chat: { running: boolean; status: string; from: number; items: ChatItem[]; rev: number; script: string | null; draw: { id: number; script: string } | null;
+  chat: {
+    /** The chat on show, the one the agent works in, and one with an answer not seen yet. */
+    id: string; title: string; work: { id: string; title: string } | null; news: { id: string; title: string } | null;
+    running: boolean; status: string; from: number; items: ChatItem[]; rev: number; script: string | null; draw: { id: number; script: string } | null;
     /** The answer being written, the kind of block it is in, and a drawing's commands so far. */
     typing: string; kind: "" | "rhai" | "draft" | "flow"; sketching: string;
     /** The model being written: its text, the step on show, and the number of the picture of it. */

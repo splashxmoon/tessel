@@ -5,6 +5,7 @@ pub mod api;
 pub mod attach;
 pub mod bambu;
 pub mod cfd;
+pub mod chats;
 pub mod export;
 pub mod live;
 pub mod mesh;

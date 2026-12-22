@@ -1,0 +1,43 @@
+/* Past chats. The variables are the shared ones; each has its value beside it for a page without them. */
+.chat-bar { display: flex; align-items: center; justify-content: space-between; gap: var(--s-3, 6px); padding: 0 var(--s-5, 12px) var(--s-3, 6px); flex: none; }
+.chat-past { min-width: 0; display: flex; }
+.chat-title { display: flex; align-items: center; gap: var(--s-3, 6px); min-width: 0; min-height: 28px; padding: 0 var(--s-4, 8px); margin-left: -2px; border: 0; border-radius: var(--r-1, 6px); background: none; color: var(--aui-muted); font-size: var(--t-3, 13px); }
+.chat-title:hover, .chat-title[aria-expanded="true"] { background: var(--hover, var(--soft)); color: var(--aui-ink); }
+.chat-title > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.chat-title > svg { flex: none; }
+.chat-dot { width: 7px; height: 7px; flex: none; border-radius: var(--r-full, 999px); background: var(--accent); }
+
+.chat-strip { display: flex; align-items: center; gap: var(--s-4, 8px); flex: none; margin: 0 var(--s-5, 12px) var(--s-4, 8px); padding: var(--s-4, 8px) var(--s-5, 12px); border-radius: var(--r-2, 10px); background: var(--soft); font-size: var(--t-3, 13px); }
+.chat-strip p { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.chat-strip b { font-weight: 600; }
+.chat-strip .link { flex: none; }
+
+.ui-pop.chats { padding: 0; overflow: hidden; }
+.chats-in { display: flex; flex-direction: column; max-height: min(560px, calc(100vh - 130px)); font-size: var(--t-3, 13px); }
+.chats-in > .ui-tf { margin: var(--s-4, 8px) var(--s-4, 8px) 0; }
+.chats-top { display: flex; align-items: center; gap: var(--s-3, 6px); padding: var(--s-4, 8px) var(--s-4, 8px) 0; font-weight: 600; }
+.chats-top small { display: block; font-size: var(--t-2, 12px); font-weight: 400; color: var(--aui-muted); }
+.chats-list { flex: 1; min-height: 0; overflow-y: auto; padding: var(--s-3, 6px); scrollbar-width: thin; outline: none; }
+.chats-list h3 { padding: var(--s-4, 8px) var(--s-4, 8px) var(--s-2, 4px); font-size: var(--t-2, 12px); font-weight: 500; color: var(--aui-muted); }
+.chats-none { padding: var(--s-6, 16px) var(--s-4, 8px); color: var(--aui-muted); text-align: center; overflow-wrap: anywhere; }
+.chats-row { display: flex; align-items: center; gap: var(--s-1, 2px); padding-right: var(--s-2, 4px); border-radius: var(--r-2, 10px); }
+.chats-row:hover, .chats-row:focus-within { background: var(--hover, var(--soft)); }
+.chats-row[data-here] { background: var(--soft); }
+.chats-row > button[data-row] { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: var(--s-1, 2px); padding: var(--s-3, 6px) var(--s-4, 8px); border: 0; border-radius: var(--r-2, 10px); background: none; color: inherit; text-align: left; }
+.chats-row > button[data-row]:focus-visible { outline-offset: -2px; }
+.chats-row > .link { padding: var(--s-2, 4px); white-space: nowrap; }
+.chats-line { display: flex; align-items: center; gap: var(--s-4, 8px); }
+.chats-line b { flex: 1; min-width: 0; font-weight: 500; }
+.chats-line time { flex: none; font-size: var(--t-2, 12px); color: var(--aui-muted); font-variant-numeric: tabular-nums; }
+.chats-line b, .chats-say { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.chats-say { font-size: var(--t-2, 12px); color: var(--aui-muted); }
+.chats-name { width: 100%; height: 34px; padding: 0 var(--s-4, 8px); border: 0; border-radius: var(--r-2, 10px); background: var(--aui-surface); box-shadow: inset 0 0 0 1px var(--aui-ink); color: inherit; font: inherit; user-select: text; }
+.chats-name:focus-visible { outline: none; }
+.chats-foot { flex: none; padding: var(--s-3, 6px); border-top: 1px solid var(--aui-border); color: var(--aui-muted); }
+.chats-foot p { display: flex; gap: var(--s-4, 8px); padding: var(--s-3, 6px) var(--s-4, 8px); }
+.chats-foot p > span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.chats-foot .link { color: var(--aui-ink); }
+.chats-foot > button { display: flex; align-items: center; gap: var(--s-4, 8px); width: 100%; min-height: 30px; padding: 0 var(--s-4, 8px); border: 0; border-radius: var(--r-2, 10px); background: none; color: inherit; }
+.chats-foot > button:hover { background: var(--hover, var(--soft)); }
+.chats-foot > button > span { margin-left: auto; font-variant-numeric: tabular-nums; }
+.chats-foot svg { width: 15px; height: 15px; }
