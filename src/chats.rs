@@ -138,8 +138,12 @@ impl Head {
         let before = said[..at].chars().count();
         let from = before.saturating_sub(24);
         let near: String = self.words.chars().skip(from).take(130).collect();
-        let lead = if from > 0 { "…" } else { "" };
-        Some(format!("{lead}{}", short(&near, 120)))
+        if from == 0 {
+            return Some(short(&near, 120));
+        }
+        // Begin with a whole word.
+        let near = near.split_once(' ').map_or(near.as_str(), |(_, rest)| rest);
+        Some(format!("…{}", short(near, 120)))
     }
 
     fn json(&self) -> Value {

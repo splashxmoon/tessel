@@ -41,3 +41,5 @@
 .chats-foot > button:hover { background: var(--hover, var(--soft)); }
 .chats-foot > button > span { margin-left: auto; font-variant-numeric: tabular-nums; }
 .chats-foot svg { width: 15px; height: 15px; }
+/* The field's own edge shows the focus. */
+.chats .ui-tf__input:focus-visible { outline: none; }

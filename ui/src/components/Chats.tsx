@@ -54,7 +54,7 @@ export function ChatBar({ chat, empty, locked, onTurn, onModel, onGone, say }: S
   const [bin, setBin] = useState(false);
   const [naming, setNaming] = useState<string | null>(null);
   const [gone, setGone] = useState<ChatHead | null>(null);
-  const rows = useRef<HTMLDivElement>(null), asked = useRef(0);
+  const rows = useRef<HTMLDivElement>(null), asked = useRef(0), quit = useRef(false);
 
   const attempt = async (f: () => Promise<unknown>) => { try { await f(); } catch (e) { say((e as Error).message, true); } };
   const read = useCallback(async (words: string) => {
@@ -130,7 +130,7 @@ export function ChatBar({ chat, empty, locked, onTurn, onModel, onGone, say }: S
         <Popover open={open} width={332} className="chats" aria-label={bin ? "Deleted chats" : "Past chats"}
           onClose={() => {
             // Escape while naming gives up the name, not the list.
-            if (naming && window.event?.type === "keydown") { const id = naming; setNaming(null); focus(id); } else setOpen(false);
+            if (naming && window.event?.type === "keydown") { const id = naming; quit.current = true; setNaming(null); focus(id); } else setOpen(false);
           }}>
           <div className="chats-in" onKeyDown={keys}>
             {bin ? (
@@ -148,13 +148,13 @@ export function ChatBar({ chat, empty, locked, onTurn, onModel, onGone, say }: S
                   <div key={c.id}>
                     {head}
                     {naming === c.id ? (
-                      <input className="chats-name" aria-label="Name of the chat" defaultValue={c.title} maxLength={80} autoFocus onFocus={(e) => e.target.select()}
-                        onBlur={(e) => { if (naming === c.id) void rename(c, e.target.value); }}
-                        onKeyDown={(e) => { if (e.key === "Enter" && !e.nativeEvent.isComposing) { e.preventDefault(); void rename(c, e.currentTarget.value).then(() => focus(c.id)); } }} />
+                      <input className="chats-name" aria-label="Name of the chat" defaultValue={c.title} maxLength={80} autoFocus onFocus={(e) => { quit.current = false; e.target.select(); }}
+                        onBlur={(e) => { if (!quit.current) void rename(c, e.target.value); }}
+                        onKeyDown={(e) => { if (e.key === "Enter" && !e.nativeEvent.isComposing) { e.preventDefault(); quit.current = true; void rename(c, e.currentTarget.value).then(() => focus(c.id)); } }} />
                     ) : (
                       <div className="chats-row" data-here={(!bin && c.id === chat.id) || undefined}>
                         <button data-row={c.id} aria-current={(!bin && c.id === chat.id) || undefined} aria-label={bin ? `Bring back ${c.title}` : undefined} onClick={() => (bin ? restore(c) : turn(c.id))}>
-                          <span className="chats-line"><b>{c.title}</b>{works ? <Spinner size={12} label="The agent is working here" /> : c.news ? <i className="chat-dot" role="img" aria-label="New answer" /> : <time>{when(c.used)}</time>}</span>
+                          <span className="chats-line"><b>{c.title}</b>{works ? <Spinner size={12} label="The agent is working here" /> : c.news ? <i className="chat-dot" role="img" aria-label="New answer" /> : <time>{when(bin ? c.deleted : c.used)}</time>}</span>
                           <span className="chats-say">{works ? "The agent is working here" : c.preview}</span>
                         </button>
                         {bin ? <button className="link" tabIndex={-1} aria-hidden="true" onClick={() => restore(c)}>Bring back</button> : (
