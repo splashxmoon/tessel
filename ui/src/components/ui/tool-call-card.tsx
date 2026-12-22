@@ -617,7 +617,7 @@ const css = /* css */ `
 }
 .ui-tcl__name {
   flex: 0 1 auto;
-  max-width: 55%;
+  max-width: 75%;
   overflow: hidden;
   color: var(--ui-tcl-ink);
   font-family: var(--ui-tcl-mono);

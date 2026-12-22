@@ -60,8 +60,9 @@ export function Palette({ open, onClose, actions }: { open: boolean; onClose: ()
               </button>
             </li>
           ))}
-          {!found.length && <li className="palette-none">Nothing called “{q}”. Ask the agent instead: it can make most things.</li>}
+          {!found.length && <li className="palette-none" role="presentation">Nothing called “{q}”. Ask the agent instead: it can make most things.</li>}
         </ul>
+        <footer className="palette-foot" aria-hidden="true"><span><Kbd keys={["up", "down"]} /> Move</span><span><Kbd keys="enter" /> Run</span><span><Kbd keys="esc" /> Close</span></footer>
       </>}
     </dialog>
   );
