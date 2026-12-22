@@ -89,3 +89,9 @@
 .about button:hover { background: var(--soft); color: var(--aui-ink); }
 
 @container (max-width: 400px) { .part-bar .ui-seg__label { display: none; } }
+/* Next to the pointer while a handle is dragged: how far, and what typing does. */
+.drag-readout { position: absolute; top: 0; left: 0; z-index: 2; pointer-events: none; display: grid; gap: 2px; padding: 6px 9px; border-radius: var(--r-2); background: var(--aui-surface); box-shadow: var(--lift); font: 550 var(--t-2) var(--aui-font); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.drag-readout b { font-weight: 650; color: var(--aui-ink); }
+.drag-readout span { font-size: 11px; color: var(--aui-muted-ink, var(--aui-ink)); opacity: 0.7; }
+.drag-readout i { display: inline-block; width: 1.5px; height: 1em; margin: 0 1px; vertical-align: -2px; background: var(--accent); animation: blink 1s steps(1) infinite; }
+@keyframes blink { 50% { opacity: 0; } }

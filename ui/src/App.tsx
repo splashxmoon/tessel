@@ -288,6 +288,8 @@ export function App() {
     if (import.meta.env.DEV) Object.assign(window, { tessel: { view: v, script: () => live.current.script, load: (src: string) => load(src, "Opened for a check") } });
     v.onPick = (i, add) => {
       if (live.current.mode !== "design") return;
+      // A tool that joins or spaces out parts collects them with each click.
+      if (live.current.tools?.tool?.need === "parts") add = true;
       setSelState((l) => (i < 0 ? (add ? l : []) : !add ? [i] : l.includes(i) ? l.filter((j) => j !== i) : [...l, i]));
     };
     v.onMenu = (i, x, y) => live.current.menu(i, x, y);
@@ -606,7 +608,7 @@ export function App() {
     ...(mode === "design" ? [{ label: "Add a shape", icon: Icons.plus, disabled: locked || !model, submenu: parts.adds() }] : []),
     ...(mode === "design" && (model?.parts.length ?? 0) > 1 ? [{ label: "Choose all parts", shortcut: "⌘A", onSelect: () => setSel(model!.parts.map((_, i) => i).filter((i) => !hidden.includes(i))) }] : []),
     ...(hidden.length ? [{ label: "Show all parts", icon: Icons.eye, shortcut: "⇧H", onSelect: () => setHidden([]) }] : []),
-    { label: "Fit in view", icon: Icons.home, shortcut: "F", divider: mode === "design", onSelect: () => view.current?.view("iso") },
+    { label: "Fit in view", icon: Icons.home, shortcut: "F", divider: mode === "design", onSelect: () => view.current?.fit() },
     { label: "Views", icon: Icons.camera, submenu: viewItems() },
     { label: "Measure", icon: Icons.ruler, shortcut: "M", divider: true, onSelect: () => setEyes({ measure: true }) },
     { label: eyes.sizes ? "Hide overall sizes" : "Show overall sizes", icon: Icons.sizes, shortcut: "D", onSelect: () => setEyes({ sizes: !eyes.sizes }) },
@@ -628,7 +630,7 @@ export function App() {
     RENAME: () => (sel.length === 1 ? parts.setAsk({ kind: "rename", list: sel }) : say("Choose one part to rename.", true)), COLOR: () => (sel.length ? parts.setAsk({ kind: "colour", list: sel }) : say("Choose the parts to colour.", true)),
     ALL: showAll, HIDE: () => { setHidden([...new Set([...hidden, ...sel])]); setPart(-1); }, ISOLATE: () => sel.length && setHidden((model?.parts ?? []).map((_, i) => i).filter((i) => !sel.includes(i))), SHOW: () => setHidden([]),
     DIST: () => setEyes({ measure: true }), SECTION: () => setEyes({ cutting: !eyes.cutting }), SIZES: () => setEyes({ sizes: !eyes.sizes }),
-    ZOOM: side("iso"), TOP: side("top"), BOTTOM: side("bottom"), FRONT: side("front"), BACK: side("back"), LEFT: side("left"), RIGHT: side("right"), PERSPECTIVE: () => setEyes({ flat: !eyes.flat }),
+    ZOOM: () => view.current?.fit(), TOP: side("top"), BOTTOM: side("bottom"), FRONT: side("front"), BACK: side("back"), LEFT: side("left"), RIGHT: side("right"), PERSPECTIVE: () => setEyes({ flat: !eyes.flat }),
     FACES: () => tools.setAim("face"), EDGES: () => tools.setAim("edge"), PIECES: () => tools.setAim("piece"), PARTS: () => tools.setAim("part"),
     SAVE: () => void save("script"), OPEN: () => void open(), NEW: newPart, EXPORT: () => void save("3mf"), STL: () => void save("stl"), PRINT: () => setMode("print"),
   };
@@ -699,7 +701,8 @@ export function App() {
         }
         if (k === "s") go(() => void save("script", e.shiftKey));
         else if (k === "o") go(() => void open());
-        else if (k === "z" && !typing && !locked) go(() => travel(e.shiftKey ? 1 : -1));
+        // With a tool in hand, undo puts the tool away before it takes back a change.
+        else if (k === "z" && !typing && !locked) go(() => (mode === "design" && tools.tool ? tools.close() : travel(e.shiftKey ? 1 : -1)));
         return;
       }
       // ⌥1 to ⌥9: back to a saved view.
@@ -730,7 +733,7 @@ export function App() {
       if (k === "?") return go(() => setKeys(true));
       if (k === "escape") { if (eyes.measure) setEyes({ measure: false }); else if (mode !== "design" || !tools.escape()) setPart(-1); return; }
       const v = view.current, solo: Record<string, () => void> = {
-        f: () => v?.view("iso", false, part), 1: () => v?.view("front"), 2: () => v?.view("right"), 3: () => v?.view("top"), 4: () => v?.view("back"), 5: () => v?.view("left"), 6: () => v?.view("bottom"),
+        f: () => v?.fit(mode === "design" ? part : -1), 1: () => v?.view("front"), 2: () => v?.view("right"), 3: () => v?.view("top"), 4: () => v?.view("back"), 5: () => v?.view("left"), 6: () => v?.view("bottom"),
         m: () => setEyes({ measure: !eyes.measure }), d: () => setEyes({ sizes: !eyes.sizes }), x: () => setEyes({ cutting: !eyes.cutting }), o: () => setEyes({ flat: !eyes.flat }),
         h: () => { if (e.shiftKey) setHidden([]); else if (sel.length) { setHidden([...new Set([...hidden, ...sel])]); setPart(-1); } },
       };
@@ -861,7 +864,7 @@ export function App() {
 
       {panels.showRight && mode === "design" && (model || error) && (
         <DesignPanel tab={tab} setTab={setTab} model={model} check={check} material={prefs.material} density={boot?.materials.find((m) => m.name === prefs.material)?.density ?? 1.24} script={script} error={error} locked={locked} language={boot?.language ?? ""} base={base}
-          sel={sel} hidden={hidden} onPick={(i, add) => setSelState((l) => (!add ? (l.length === 1 && l[0] === i ? [] : [i]) : l.includes(i) ? l.filter((j) => j !== i) : [...l, i]))} onHidden={setHidden} onHover={(i) => view.current?.light(i)}
+          sel={sel} hidden={hidden} onPick={(i, add) => setSelState((l) => (!(add || tools.tool?.need === "parts") ? (l.length === 1 && l[0] === i ? [] : [i]) : l.includes(i) ? l.filter((j) => j !== i) : [...l, i]))} onHidden={setHidden} onHover={(i) => view.current?.light(i)}
           partMenu={(list) => parts.menu(list)} onRename={(i) => parts.setAsk({ kind: "rename", list: [i] })} adds={parts.adds()} onRowMenu={(i, x, y) => live.current.menu(i, x, y)} unit={unit}
           versions={past.list} at={past.at} onVersion={goTo} live={locked ? poll?.chat.live ?? null : null} work={work} agent={live.current.name} tools={tools} row={row} onRow={(n) => { setRow(n); setTab("script"); }}
           onReset={() => void attempt(reset)} onFix={fix} onCopy={copy} onScript={edit} onCommit={commit}

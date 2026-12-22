@@ -24,13 +24,30 @@ export class Overlay {
   aim: { p: Vec3; snapped: boolean; kind?: string } | null = null;
   unit: "mm" | "in" = "mm";
 
-  constructor(host: HTMLElement, private pick: (from: Vec3) => void) {
+  constructor(host: HTMLElement, private pick: (from: Vec3) => void, spin: (dx: number, dy: number) => void = () => {}) {
     this.svg.setAttribute("class", "overlay");
     this.hand.className = "agent-hand";
     this.hand.hidden = true;
     this.hand.innerHTML = `<svg width="18" height="20" viewBox="0 0 18 20"><path d="M2 2l5.200 14.5 2.5-5.7 5.8-2.300z" fill="currentColor" stroke="#fff" stroke-width="1.5" stroke-linejoin="round"/></svg><p><b></b><span></span></p>`;
     host.append(this.svg, this.hand);
-    this.svg.addEventListener("click", (e) => { const a = (e.target as Element).closest<SVGElement>("[data-from]")?.dataset.from; if (a) this.pick(a.split(",").map(Number) as Vec3); });
+    // The cube is drawn again on every frame the view moves, so a click, which
+    // wants the same element under press and release, would often be lost.
+    // A press that lets go where it started looks from there; a drag turns the view.
+    this.svg.addEventListener("pointerdown", (e) => {
+      const a = (e.target as Element).closest<SVGElement>("[data-from]")?.dataset.from;
+      if (!a || e.button !== 0) return;
+      e.preventDefault();
+      let x = e.clientX, y = e.clientY, moved = false;
+      const move = (m: PointerEvent) => {
+        if (!moved && Math.hypot(m.clientX - e.clientX, m.clientY - e.clientY) < 4) return;
+        moved = true;
+        spin(m.clientX - x, m.clientY - y);
+        x = m.clientX; y = m.clientY;
+      };
+      const up = () => { removeEventListener("pointermove", move, true); removeEventListener("pointerup", up, true); if (!moved) this.pick(a.split(",").map(Number) as Vec3); };
+      addEventListener("pointermove", move, true);
+      addEventListener("pointerup", up, true);
+    });
   }
   remove() { this.svg.remove(); this.hand.remove(); }
 
