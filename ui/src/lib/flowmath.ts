@@ -189,6 +189,17 @@ export function bodyBox(g: Grid): Box | null {
   return { lo: at(lo, -0.5), hi: at(hi, 0.5) };
 }
 
+/** Where a slice across axis `k` may go, in mm. Along the wind it reaches
+ *  through the wake; across it, from one side of the body to the other with a
+ *  little air beyond, so the whole slider moves through the build rather than
+ *  through empty air or past what was measured. */
+export function sliceRange(g: Grid, box: Box, k: number, direction: string): { from: number; to: number; way: "along" | "up" | "across" } {
+  const w = windAxes(direction), lo = g.origin[k] - g.cell / 2, span = g.dims[k] * g.cell;
+  const inLo = lo + g.cell, inHi = lo + span - g.cell, pad = Math.max((box.hi[k] - box.lo[k]) * 0.05, g.cell);
+  const from = k === w.along ? inLo : Math.max(inLo, box.lo[k] - pad), to = k === w.along ? inHi : Math.min(inHi, box.hi[k] + pad);
+  return { from, to, way: k === w.along ? "along" : k === w.up ? "up" : "across" };
+}
+
 /** A line of seeds, placed against the body. `along` is in body lengths from
  *  the nose (negative is ahead of it), `across` and `up` move its middle by
  *  that share of the body's width and height, `turn` leans it over in degrees

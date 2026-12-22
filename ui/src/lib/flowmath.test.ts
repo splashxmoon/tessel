@@ -158,3 +158,18 @@ test("with the wall a line slides round the real body, which the grid missed", (
   // And it gets past: it ends beyond the box, not stuck on its face.
   assert.ok(l[l.length - 4] > 5 || l[l.length - 3] > 5, `ends at ${l[l.length - 4]}, ${l[l.length - 3]}`);
 });
+
+test("the height slice runs from the bottom of the build to its top", () => {
+  // A car 160 x 66 x 54 mm on the floor, in 5 mm cells, as Normal detail gives it.
+  const g = grid([48, 24, 18], 5, [-117.5, -57.5, -2.5], () => [1, 0, 0], (x, y, z) => Math.abs(x) < 80 && Math.abs(y) < 33 && z > 0 && z < 54);
+  const box = F.bodyBox(g)!;
+  const up = F.sliceRange(g, box, 2, "+x");
+  assert.equal(up.way, "up");
+  assert.ok(up.from <= 0 && up.to >= 54, `height ${up.from} to ${up.to} mm should cover 0 to 54`);
+  // A little air past the body, never the whole empty tunnel above it.
+  assert.ok(up.from >= -5 && up.to <= 54 + 10, `height ${up.from} to ${up.to} mm`);
+  const across = F.sliceRange(g, box, 1, "+x");
+  assert.ok(across.way === "across" && across.from <= -33 && across.to >= 33, `across ${across.from} to ${across.to}`);
+  const along = F.sliceRange(g, box, 0, "+x");
+  assert.ok(along.way === "along" && along.from <= -80 && along.to >= 80, `along ${along.from} to ${along.to}`);
+});

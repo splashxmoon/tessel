@@ -313,13 +313,9 @@ export class FlowView {
     this.u.bands.value = l.bands ? 1 : 0;
     if (g && this.box) {
       const lo = this.u.flowLo.value, span = this.u.flowSpan.value, mid = lo.clone().addScaledVector(span, 0.5);
-      const k = "xyz".indexOf(l.axis), size = this.box.hi[k] - this.box.lo[k], w = F.windAxes(this.direction);
-      const inLo = lo.getComponent(k) + g.cell, inHi = lo.getComponent(k) + span.getComponent(k) - g.cell, pad = Math.max(size * 0.05, g.cell);
-      // Along the wind it reaches through the wake; across it, from one side of the body to the other, so
-      // the whole slider moves through the build rather than through empty air or past what was measured.
-      const from = k === w.along ? inLo : Math.max(inLo, this.box.lo[k] - pad), to = k === w.along ? inHi : Math.min(inHi, this.box.hi[k] + pad);
+      const k = "xyz".indexOf(l.axis), { from, to, way } = F.sliceRange(g, this.box, k, this.direction);
       const at = from + Math.min(1, Math.max(0, l.at)) * Math.max(0, to - from);
-      const cut: Cut = { from, to, at, way: k === w.along ? "along" : k === w.up ? "up" : "across" };
+      const cut: Cut = { from, to, at, way };
       if (JSON.stringify(cut) !== JSON.stringify(state.cut)) put({ cut });
       this.plane.position.copy(mid).setComponent(k, at);
       this.plane.rotation.set(k === 1 ? Math.PI / 2 : 0, k === 0 ? Math.PI / 2 : 0, 0);
