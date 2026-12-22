@@ -2,8 +2,10 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Dialog } from "@/components/ui/dialog";
 import { DropdownMenu } from "@/components/ui/dropdown-menu";
+import { EmptyState } from "@/components/ui/empty-state";
 import { IconButton } from "@/components/ui/icon-button";
 import { SegmentedControl } from "@/components/ui/segmented-control";
+import { Spinner } from "@/components/ui/spinner";
 import { Tooltip } from "@/components/ui/tooltip";
 import { Chat, type Queued } from "@/components/Chat";
 import { attach, attachPicture, MOST } from "@/lib/attach";
@@ -55,6 +57,8 @@ function picture() {
 
 export function App() {
   const [boot, setBoot] = useState<Start | null>(null);
+  /** Why Tessel did not start. */
+  const [down, setDown] = useState<string | null>(null);
   const [mode, setMode] = useState<Mode>("design");
   const [script, setScript] = useState("");
   const [model, setModel] = useState<ModelInfo | null>(null);
@@ -118,12 +122,13 @@ export function App() {
   const [plan, setPlan] = useState<string | null>(null);
   const host = useRef<HTMLDivElement>(null);
   const view = useRef<Viewport | null>(null);
-  const live = useRef({ mode: "design" as Mode, tools: null as Tools | null, menu: (_i: number, _x: number, _y: number) => {}, handle: (_k: Handle, _v: [number, number, number], _d: boolean) => {}, script: "", prefs: DEFAULTS, rev: 0, items: 0, chatRev: 0, field: 0, flowing: false, slicing: false, polling: false, drawn: 0, frame: 0, shown: false, phase: "", name: "Claude", asked: "", line: "" });
+  const live = useRef({ mode: "design" as Mode, tools: null as Tools | null, menu: (_i: number, _x: number, _y: number) => {}, handle: (_k: Handle, _v: [number, number, number], _d: boolean) => {}, script: "", prefs: DEFAULTS, rev: 0, items: 0, chatRev: 0, field: 0, flowing: false, slicing: false, polling: false, drawn: 0, frame: 0, shown: false, phase: "", name: "Claude", asked: "", line: "", version: "", tested: "" });
   /** The agent's drawing as it grows, one command at a time. */
   const sketch = useRef<{ engine: Engine; text: string; at: number; whole: boolean } | null>(null);
   live.current.script = script;
   live.current.mode = mode;
   live.current.prefs = prefs;
+  live.current.version = past.list[past.at]?.label ?? "";
 
   const say = useCallback((t: string, bad = false, at?: string) => setToast({ text: t, bad, path: at, id: Date.now() }), []);
   useEffect(() => {
@@ -297,7 +302,7 @@ export function App() {
       load(s.script ?? s.examples[0].script, s.script ? "Where you left off" : s.examples[0].name);
       void findAccounts();
       if (s.printer.printer?.has_code) void call("printer_connect", { printer: null }).catch(() => {});
-    }).catch((e) => say(text(e), true));
+    }).catch((e) => setDown(text(e)));
     return () => { v.dispose(); view.current = null; };
   }, []); // eslint-disable-line
 
@@ -432,9 +437,10 @@ export function App() {
         setFlowRev(l.rev);
       }
       if (p.flow.running && !l.flowing && !l.field) view.current?.setField(null);
+      if (p.flow.running && !l.flowing) l.tested = l.version === "Where you left off" ? "As opened" : l.version;
       if (l.flowing && !p.flow.running && p.flow.report) {
         const r = p.flow.report, f = l.prefs.flow;
-        setRuns((o) => [...o, { cd: r.cd, drag: r.drag_n, lift: r.lift_n, what: `${f.fluid}, ${p.flow.direction}, ${f.speed} m/s`, at: Date.now() }].slice(-8));
+        setRuns((o) => [...o, { cd: r.cd, drag: r.drag_n, lift: r.lift_n, what: `${f.fluid}, ${p.flow.direction}, ${f.speed} m/s`, at: Date.now(), label: l.tested || undefined, area: r.frontal_area_mm2 }].slice(-8));
       }
       l.flowing = p.flow.running;
       if (l.slicing && !p.slice.running) {
@@ -502,7 +508,7 @@ export function App() {
     await call("slice", { settings: prefs.slice, machine: prefs.machine, material: prefs.material });
     await look();
   });
-  const flow = () => attempt(async () => { await call("flow", { settings: prefs.flow }); await look(); });
+  const flow = (over: Partial<Prefs["flow"]> = {}) => attempt(async () => { await call("flow", { settings: { ...prefs.flow, ...over } }); await look(); });
   const ask = (t: string, files: Attached[] = []) => attempt(async () => {
     const drawing = mode === "draft" ? engine.describe() : null;
     Object.assign(live.current, { frame: 0, phase: "", asked: t.split("\n")[0].slice(0, 60) });
@@ -784,7 +790,7 @@ export function App() {
         <div className="top-start">
         {!panels.showLeft && <Tooltip content="Show the agent" shortcut="⌘B"><IconButton icon={Icons.left} label="Show the agent" size="sm" onClick={() => setPanels({ showLeft: true })} /></Tooltip>}
         <DropdownMenu aria-label="File" width={230}
-          trigger={({ toggle, triggerProps }) => <Button variant="secondary" size="sm" icon={Icons.file} {...triggerProps} onClick={toggle}><span className="file-name">{plain(flat ? plan : path) ?? "Untitled"}</span>{!flat && path && saved !== script && <i className="unsaved" title="Changed since you saved it" />}</Button>}
+          trigger={({ toggle, triggerProps }) => <Button variant="secondary" size="sm" icon={Icons.file} title="New, open, save and export" {...triggerProps} onClick={toggle}><span className="file-name">{plain(flat ? plan : path) ?? "Untitled"}</span>{!flat && path && saved !== script && <i className="unsaved" title="Changed since you saved it" />}</Button>}
           items={flat ? [
             { label: "New drawing", icon: Icons.file, disabled: locked, onSelect: newDrawing },
             { label: "Open DXF", icon: Icons.open, shortcut: "⌘O", disabled: locked, onSelect: openDrawing },
@@ -805,12 +811,12 @@ export function App() {
           ]} />
         </div>
         <SegmentedControl aria-label="Workspace" value={mode} onChange={setMode}
-          options={[{ value: "draft", label: "Draft", ariaLabel: "Draft", icon: Icons.pen }, { value: "design", label: "Design", ariaLabel: "Design", icon: Icons.cube }, { value: "print", label: "Print", ariaLabel: "Print", icon: Icons.layers }, { value: "flow", label: "Airflow", ariaLabel: "Airflow", icon: Icons.wind }]} />
+          options={[{ value: "draft", label: "Draft", ariaLabel: "Draft", hint: "Draft", shortcut: "⌘1", icon: Icons.pen }, { value: "design", label: "Design", ariaLabel: "Design", hint: "Design", shortcut: "⌘2", icon: Icons.cube }, { value: "print", label: "Print", ariaLabel: "Print", hint: "Print", shortcut: "⌘3", icon: Icons.layers }, { value: "flow", label: "Airflow", ariaLabel: "Airflow", hint: "Airflow", shortcut: "⌘4", icon: Icons.wind }]} />
         <div className="top-end">
           <Tooltip content="Undo" shortcut="⌘Z"><IconButton icon={Icons.undo} label="Undo" size="sm" disabled={locked || (flat ? !engine.canUndo : past.at < 1)} onClick={() => (flat ? engine.undo() : travel(-1))} /></Tooltip>
           <Tooltip content="Redo" shortcut="⇧⌘Z"><IconButton icon={Icons.redo} label="Redo" size="sm" disabled={locked || (flat ? !engine.canRedo : past.at >= past.list.length - 1)} onClick={() => (flat ? engine.redo() : travel(1))} /></Tooltip>
           <Tooltip content="Search everything" shortcut="⌘K"><IconButton icon={Icons.search} label="Search everything" size="sm" onClick={() => setAsking(true)} /></Tooltip>
-          <DropdownMenu aria-label="Settings" align="end" width={220} trigger={({ toggle, triggerProps }) => <IconButton icon={Icons.gear} label="Settings" size="sm" {...triggerProps} onClick={toggle} />}
+          <DropdownMenu aria-label="Settings" align="end" width={220} trigger={({ toggle, triggerProps }) => <Tooltip content="Settings"><IconButton icon={Icons.gear} label="Settings" size="sm" {...triggerProps} onClick={toggle} /></Tooltip>}
             items={[
               ...([["system", "Match the Mac"], ["light", "Light"], ["dark", "Dark"]] as const).map(([v, label]) => ({ label, type: "radio" as const, checked: theme === v, onSelect: () => setTheme(v) })),
               { label: "Grid on the bed", type: "checkbox", checked: grid, divider: true, onSelect: () => setGrid(!grid) },
@@ -829,7 +835,7 @@ export function App() {
         <Edge side="left" width={left} min={290} max={Math.min(560, vw - space.right - 460)} usual={PANELS.left} onWidth={(left, done) => { setSizing(!done); setPanels({ left }, done); }} /></>}
       {panels.showRight && <Edge side="right" width={right} min={wide ? 340 : 298} max={Math.min(760, vw - space.left - 460)} usual={wide ? PANELS.wide : PANELS.right} onWidth={(w, done) => { setSizing(!done); setPanels(wide ? { wide: w } : { right: w }, done); }} />}
 
-      {panels.showRight && mode === "design" && (
+      {panels.showRight && mode === "design" && (model || error) && (
         <DesignPanel tab={tab} setTab={setTab} model={model} check={check} material={prefs.material} script={script} error={error} locked={locked} language={boot?.language ?? ""} base={base}
           sel={sel} hidden={hidden} onPick={(i, add) => setSelState((l) => (!add ? (l.length === 1 && l[0] === i ? [] : [i]) : l.includes(i) ? l.filter((j) => j !== i) : [...l, i]))} onHidden={setHidden} onHover={(i) => view.current?.light(i)}
           partMenu={(list) => parts.menu(list)} onRename={(i) => parts.setAsk({ kind: "rename", list: [i] })} adds={parts.adds()} onRowMenu={(i, x, y) => live.current.menu(i, x, y)} unit={unit}
@@ -867,7 +873,11 @@ export function App() {
         </div>
       )}
 
-      {error && !locked && !flat && <div className="toast toast-bad" role="alert"><span>{Icons.warn}</span><p><strong>The script does not build yet.</strong> {error}</p><span className="row"><button className="link" onClick={() => { setTab("script"); setMode("design"); setPanels({ showRight: true }); }}>Show</button>{account?.ready && <button className="link" onClick={fix}>Fix it</button>}</span></div>}
+      {down ? (
+        <div className="starting"><EmptyState bare icon={Icons.warn} title="Tessel did not start" text={down} action={<Button variant="secondary" icon={Icons.refresh} onClick={() => location.reload()}>Try again</Button>} /></div>
+      ) : !model && !error && !flat && <div className="starting" role="status"><Spinner size={18} /><p>{boot ? "Building the model" : "Starting"}</p></div>}
+
+      {error && !locked && !flat && <div className="toast toast-bad" role="alert"><span>{Icons.warn}</span><p><strong>The script does not build yet.</strong> {error}</p><span className="row"><Button size="sm" variant="ghost" onClick={() => { setTab("script"); setMode("design"); setPanels({ showRight: true }); }}>Show</Button>{account?.ready && <Button size="sm" variant="secondary" icon={Icons.spark} onClick={fix}>Fix it</Button>}</span></div>}
       {toast && !(error && !locked && !flat) && (
         <div className={`toast ${toast.bad ? "toast-bad" : ""}`} role="status" key={toast.id}>
           <span>{toast.bad ? Icons.warn : Icons.check}</span><p>{toast.text}</p>
@@ -884,6 +894,7 @@ export function App() {
       <Dialog open={showAccounts} onOpenChange={setShowAccounts} title="Work with your own agent" size="md"
         description="Tessel uses the Claude Code or Codex sign-in on this Mac, so agents run on the plan you already pay for. Tessel never sees your password."
         footer={<Button onClick={() => setShowAccounts(false)}>Done</Button>}>
+        {!accounts && <p className="looking" role="status"><Spinner />Looking for your accounts</p>}
         <ul className="accounts">
           {(accounts ?? []).map((a) => (
             <li key={a.id}>
