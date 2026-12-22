@@ -664,6 +664,7 @@ impl App {
         let drawing: Option<String> = arg(a, "drawing").unwrap_or(None);
         let account: Account = arg(a, "account")?;
         let model: String = arg(a, "model").unwrap_or_default();
+        let effort: String = arg(a, "effort").unwrap_or_default();
         let review: bool = arg(a, "review").unwrap_or(false);
         let (mach, mat): (String, String) = (arg(a, "machine")?, arg(a, "material")?);
         let web: bool = arg(a, "web").unwrap_or(false);
@@ -739,6 +740,7 @@ impl App {
             let job = agent::Job {
                 account: &account,
                 model: &model,
+                effort: &effort,
                 request: &asked,
                 script: &script,
                 drawing: drawing.as_deref(),

@@ -517,7 +517,7 @@ export function App() {
     const drawing = mode === "draft" ? engine.describe() : null;
     Object.assign(live.current, { frame: 0, phase: "", asked: t.split("\n")[0].slice(0, 60) });
     const account = accounts?.find((a) => a.id === prefs.account);
-    await call("ask", { chat, text: t, about, script, drawing, account, model: prefs.model, review: prefs.review, web: prefs.web, skillsOff: prefs.skillsOff, files, machine: prefs.machine, material: prefs.material });
+    await call("ask", { chat, text: t, about, script, drawing, account, model: prefs.model, effort: prefs.effort, review: prefs.review, web: prefs.web, skillsOff: prefs.skillsOff, files, machine: prefs.machine, material: prefs.material });
     await look();
   });
   const locked = !!poll?.chat.running;

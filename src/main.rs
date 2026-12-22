@@ -11,7 +11,7 @@ const HELP: &str = "Tessel: CAD, 3D printing and airflow from a script
   tessel check model.rhai [--printer NAME] [--material PLA]
   tessel slice model.rhai out.gcode [--printer NAME] [--material PLA] [--layer 0.2] [--infill 15] [--walls 3] [--supports] [--brim]
   tessel flow  model.rhai [--direction +x] [--speed 10] [--fluid air|water] [--cells 32] [--ground]
-  tessel make  \"what to design\" out.rhai [--from model.rhai] [--with claude|codex] [--model NAME] [--review]
+  tessel make  \"what to design\" out.rhai [--from model.rhai] [--with claude|codex] [--model NAME] [--effort low|medium|high|xhigh|max] [--review]
   tessel language";
 
 fn main() {
@@ -141,9 +141,14 @@ fn run() -> Result<(), String> {
                 ready: true,
                 detail: String::new(),
             };
+            let effort = opt("--effort", "");
+            if !effort.is_empty() && !agent::EFFORTS.contains(&effort.as_str()) {
+                return Err(format!("--effort is one of {}.", agent::EFFORTS.join(", ")));
+            }
             let job = agent::Job {
                 account: &account,
                 model: &opt("--model", ""),
+                effort: &effort,
                 request: &request,
                 script: &start,
                 drawing: None,

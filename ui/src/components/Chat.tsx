@@ -25,6 +25,7 @@ const DRAWINGS = [
   "Check this drawing for missing dimensions and add them",
 ];
 const MODELS = [["", "Account default"], ["fable", "Fable"], ["opus", "Opus"], ["sonnet", "Sonnet"], ["haiku", "Haiku"]];
+const EFFORTS = [["", "Model default", "What the model does by itself."], ["low", "Low", "Quick, for small changes."], ["medium", "Medium", "Everyday parts."], ["high", "High", "Parts that fit together."], ["xhigh", "Extra high", "Mechanisms and assemblies."], ["max", "Max", "The longest thinking. Slow, uses the most of your plan."]];
 
 /** Just enough formatting for what agents write. */
 const Words = memo(function Words({ text }: { text: string }) {
@@ -129,7 +130,8 @@ export function Chat({ items, chat, accounts, prefs, setPrefs, flat, draft, setD
               onSelect: () => setPrefs({ account: a.id, model: "" }),
             })),
             ...(claude ? [{ label: "Model", divider: true, submenu: MODELS.map(([v, l]) => ({ label: l, type: "radio" as const, checked: prefs.model === v, onSelect: () => setPrefs({ model: v }) })) }] : []),
-            { label: "Second agent reviews", description: "Fresh eyes check the design. Uses more of your plan.", type: "checkbox" as const, checked: prefs.review, keepOpen: true, divider: !claude, onSelect: () => setPrefs({ review: !prefs.review }) },
+            { label: "Effort", divider: !claude, submenu: EFFORTS.map(([v, l, description]) => ({ label: l, description, type: "radio" as const, checked: prefs.effort === v, onSelect: () => setPrefs({ effort: v }) })) },
+            { label: "Second agent reviews", description: "Fresh eyes check the design. Uses more of your plan.", type: "checkbox" as const, checked: prefs.review, keepOpen: true, onSelect: () => setPrefs({ review: !prefs.review }) },
             { label: "Look things up online", description: "Search, read pages and fetch files such as a logo.", type: "checkbox" as const, checked: prefs.web, keepOpen: true, onSelect: () => setPrefs({ web: !prefs.web }) },
             ...(skills.length ? [{
               label: "Skills", icon: Icons.book, submenu: [{

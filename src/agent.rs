@@ -77,10 +77,38 @@ pub struct File {
     pub fresh: bool,
 }
 
+/// The levels both Claude Code and Codex know.
+pub const EFFORTS: [&str; 5] = ["low", "medium", "high", "xhigh", "max"];
+
+/// The arguments that pick a model and how hard it thinks.
+fn thinking(job: &Job) -> Vec<String> {
+    let claude = job.account.tool == "claude";
+    let mut args = Vec::new();
+    if !job.model.is_empty() {
+        args.extend([
+            if claude { "--model" } else { "-m" }.into(),
+            job.model.into(),
+        ]);
+    }
+    if EFFORTS.contains(&job.effort) {
+        args.extend(if claude {
+            ["--effort".into(), job.effort.into()]
+        } else {
+            [
+                "-c".into(),
+                format!("model_reasoning_effort=\"{}\"", job.effort),
+            ]
+        });
+    }
+    args
+}
+
 pub struct Job<'a> {
     pub account: &'a Account,
     /// Empty for the account's own default.
     pub model: &'a str,
+    /// How hard it thinks, one of `EFFORTS`; empty for the model's own default.
+    pub effort: &'a str,
     pub request: &'a str,
     pub script: &'a str,
     /// The drawing in words, when the request is about a drawing.
@@ -448,9 +476,7 @@ fn ask(
             "--include-partial-messages",
         ]);
         c.args(["--system-prompt", system]);
-        if !job.model.is_empty() {
-            c.args(["--model", job.model]);
-        }
+        c.args(thinking(job));
     } else {
         text.push_str(system);
         text.push_str("\n\n---\n\n");
@@ -463,9 +489,7 @@ fn ask(
             "-o",
         ])
         .arg(&answer);
-        if !job.model.is_empty() {
-            c.args(["-m", job.model]);
-        }
+        c.args(thinking(job));
         let search = if helped && job.web {
             "live"
         } else {
@@ -1124,7 +1148,8 @@ mod tests {
             let account = account(tool);
             let job = Job {
                 account: &account,
-                model: "",
+                model: "m",
+                effort: "high",
                 request: "",
                 script: "",
                 drawing: None,
@@ -1138,6 +1163,20 @@ mod tests {
             let mut pictures = Vec::new();
             let s = attached(&job, &dir, &mut pictures).unwrap() + helps(&job).as_str();
             assert_eq!(pictures, [dir.join("attached-1.png")]);
+            let level = if tool == "claude" {
+                "--model m --effort high"
+            } else {
+                "-m m -c model_reasoning_effort=\"high\""
+            };
+            assert_eq!(thinking(&job).join(" "), level);
+            assert!(
+                thinking(&Job {
+                    model: "",
+                    effort: "",
+                    ..job
+                })
+                .is_empty()
+            );
             s
         };
         let s = words("claude");

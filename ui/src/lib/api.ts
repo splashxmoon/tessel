@@ -115,6 +115,8 @@ export type FlowSettings = { direction: string; speed: number; fluid: string; ce
 export type Prefs = {
   machine: string; material: string; slice: SliceSettings; flow: FlowSettings;
   account: string; model: string; review: boolean;
+  /** How hard the agent thinks; empty for the model's own default. */
+  effort: string;
   /** The agent may look things up online, and the skills it should leave alone. */
   web: boolean; skillsOff: string[];
 };
@@ -122,5 +124,5 @@ export const DEFAULTS: Prefs = {
   machine: "Bambu Lab A1", material: "PLA",
   slice: { layer: 0.2, walls: 3, infill: 15, shells: 4, supports: false, brim: false, speed: 100 },
   flow: { direction: "+x", speed: 20, fluid: "air", cells: 32, ground: false, passes: 2 },
-  account: "", model: "", review: true, web: true, skillsOff: [],
+  account: "", model: "", effort: "", review: true, web: true, skillsOff: [],
 };
