@@ -19,7 +19,7 @@ const STATUS: [keyof Modes, string, string, string][] = [["grid", "Grid", "F7", 
 
 type View = { x: number; y: number; k: number };
 /** What a press on the board has begun. Selecting, fencing and holding a grip work by dragging or by two clicks. */
-type Drag = { x: number; y: number; moved: boolean } & ({ kind: "pan" } | { kind: "window" | "area"; a: P } | { kind: "fence"; line: P[]; shift: boolean } | { kind: "port"; how: "move" | "pan" | number; from: Port; a: P });
+type Drag = { x: number; y: number; moved: boolean } & ({ kind: "pan" } | { kind: "window" | "area"; a: P; /** A hatch under the press: a click takes it, a drag passes over it. */ on?: Ent } | { kind: "fence"; line: P[]; shift: boolean } | { kind: "port"; how: "move" | "pan" | number; from: Port; a: P });
 export type DraftProps = {
   engine: Engine; dark: boolean;
   /** A drawing an agent is in the middle of, shown in place of the real one. */
@@ -28,16 +28,25 @@ export type DraftProps = {
   onPdf: (pdf: string) => void; onSolid: (kind: "extrude" | "revolve", ents: Ent[], value: number, axis?: [P, P]) => string; onViews: () => void; say: (t: string, bad?: boolean) => void;
 };
 
+/** The least one can type for a command. */
+const shortest = (n: string) => [n, ...COMMANDS[n].slice(2)].reduce((a, b) => (b.length < a.length ? b : a));
+/** A choice as a word, with the letters that pick it underlined: "cuTting edges" reads as Cutting edges. */
+function Choice({ of: o, plain }: { of: string; plain: boolean }) {
+  const w = /^[a-z]|^[A-Z]{2,}[a-z]/.test(o) ? o[0].toUpperCase() + o.slice(1).toLowerCase() : o.replace("enter", "entre"), key = [...o].map((l) => /[A-Z0-9]/.test(l)), from = key.indexOf(true); let to = from; while (key[to + 1]) to++;
+  return from < 0 || plain ? <>{w}</> : <>{w.slice(0, from)}<u>{w.slice(from, to + 1)}</u>{w.slice(to + 1)}</>;
+}
+
 export function DraftView({ engine, ghost, dark, inset, onSave, onOpen, onNew, onPdf, onSolid, onViews, say }: DraftProps) {
   const [, redraw] = useReducer((n: number) => n + 1, 0);
   const canvas = useRef<HTMLCanvasElement>(null), tip = useRef<HTMLDivElement>(null), coords = useRef<HTMLSpanElement>(null), input = useRef<HTMLInputElement & HTMLTextAreaElement>(null), logBox = useRef<HTMLDivElement>(null);
   const [text, setText] = useState(""), [picked, setPicked] = useState(0), [print, setPrint] = useState<Print | null>(null), [styles, setStyles] = useState(false), [tall, setTall] = useState(false), [snaps, setSnaps] = useState<P | null>(null);
   const s = useRef({ view: { x: 0, y: 0, k: 4 } as View, back: [] as View[], views: new Map<number, View>(), tab: -1, raw: [0, 0] as P, px: [0, 0] as P, on: false, drag: null as Drag | null, grip: null as { x: number; y: number; moved: boolean } | null, hot: [] as { id: number; i: number }[], held: null as Port | null, area: false, hover: undefined as Ent | undefined, aim: null as ReturnType<Engine["aim"]> | null, frame: 0, fitted: false, history: [] as string[], past: -1, dark, inset, ghost, W: 0, H: 0,
     /** The board without anything that follows the pointer, and how long it took to draw. */
-    base: null as HTMLCanvasElement | null, key: "", at: { x: 0, y: 0, k: 1 } as View, rest: "", cost: 0, stirred: 0, later: 0 });
+    base: null as HTMLCanvasElement | null, key: "", at: { x: 0, y: 0, k: 1 } as View, rest: "", cost: 0, stirred: 0, later: 0, wheel: { at: 0, mouse: false }, middle: 0, pinch: 0 });
   const c = s.current; c.dark = dark; c.inset = inset; c.ghost = ghost;
   /** The drawing on show. */
   const E = () => c.ghost?.engine ?? engine;
+  const [wide, setWide] = useState(0), consoleBox = useRef<HTMLDivElement>(null);
   const hand = useRef<HTMLDivElement>(null);
 
   const eye = (): Eye => ({ ...c.view, ox: c.W / 2, oy: c.H / 2 });
@@ -92,20 +101,22 @@ export function DraftView({ engine, ghost, dark, inset, onSave, onOpen, onNew, o
       return;
     }
     still(g);
-    const a = engine.ask, now = c.aim?.p ?? c.raw, line = (p: P, q: P) => { g.beginPath(); g.moveTo(...p); g.lineTo(...q); g.stroke(); }, square = (q: P, hot: boolean) => { g.fillStyle = hot ? accent : blue; g.fillRect(q[0] - 4, q[1] - 4, 8, 8); g.strokeStyle = c.dark ? "#16171b" : "#fff"; g.lineWidth = 1; g.strokeRect(q[0] - 4, q[1] - 4, 8, 8); };
+    const a = engine.ask, now = c.aim?.p ?? c.raw, line = (p: P, q: P) => { g.beginPath(); g.moveTo(...p); g.lineTo(...q); g.stroke(); }, square = (q: P, hot: boolean) => { const x = Math.round(q[0]) - 3.5, y = Math.round(q[1]) - 3.5, near = c.on && !c.drag && G.dist(q, c.px) < 7; g.fillStyle = hot ? accent : near ? (c.dark ? "#ffc7b3" : "#ff9d7c") : c.dark ? "#1f62dc" : blue; g.fillRect(x, y, 7, 7); g.strokeStyle = c.dark ? "#dce8ff" : "#fff"; g.lineWidth = 1; g.strokeRect(x, y, 7, 7); };
     if (onSheet()) engine.doc.sheets[engine.tab]?.ports.forEach((p, i) => { const on = i === engine.port, b = portBox(on && c.held ? c.held : p), q = screen([b[0], b[3]]), z = screen([b[2], b[1]]); g.strokeStyle = on ? "#2468d8" : "rgba(60,70,95,.4)"; g.lineWidth = on ? 1.5 : 1; g.setLineDash(on ? [] : [4, 4]); g.strokeRect(q[0], q[1], z[0] - q[0], z[1] - q[1]); g.setLineDash([]); if (on) for (const x of [q, z, [q[0], z[1]], [z[0], q[1]]] as P[]) square(x, false); });
-    if (c.hover && !engine.sel.has(c.hover.id) && engine.get(c.hover.id)) put(g, engine, c.hover, v, { dark: c.dark, color: blue, wide: 1.6, alpha: 0.75 });
+    let gone: Shape[] = []; if (a?.gone && c.on && !c.drag) try { gone = a.gone(now); } catch { /* nothing to cut */ }
+    if (c.hover && !gone.length && !engine.sel.has(c.hover.id) && engine.get(c.hover.id)) put(g, engine, c.hover, v, { dark: c.dark, color: blue, ...(c.hover.t === "hatch" ? { alpha: 0.6 } : { wide: 1.6, alpha: 0.75 }) });
     if (a && c.on) {
       const like = { id: -1, layer: engine.doc.layer, color: null, ltype: null, lw: null };
-      if (a.show) try { for (const x of a.show(now)) try { put(g, engine, { ...like, ...x } as Ent, v, { dark: c.dark, color: accent }); } catch { /* not a shape yet */ } } catch { /* not possible here */ }
-      if (a.base && (a.k === "point" || a.k === "num")) { g.strokeStyle = accent; g.globalAlpha = 0.45; g.setLineDash([4, 4]); g.lineWidth = 1; line(screen(a.base), screen(now)); g.setLineDash([]); g.globalAlpha = 1; }
+      for (const x of gone) put(g, engine, { ...like, ...x } as Ent, v, { dark: c.dark, color: c.dark ? "#ff6b61" : "#d8342a", wide: 1.8 });
+      if (a.show) try { for (const x of a.show(now)) try { put(g, engine, { ...like, ...x } as Ent, v, { dark: c.dark, color: accent, wide: 0.5 }); } catch { /* not a shape yet */ } } catch { /* not possible here */ }
+      if (a.base && (a.k === "point" || a.k === "num") && engine.name !== "LINE" && engine.name !== "PLINE") { g.strokeStyle = accent; g.globalAlpha = 0.45; g.setLineDash([4, 4]); g.lineWidth = 1; line(screen(a.base), screen(now)); g.setLineDash([]); g.globalAlpha = 1; }
     }
-    if (!onSheet() && (!a || a.k === "select" || engine.name === "GRIP") && engine.sel.size) { let left = 300; for (const e of engine.doc.ents) if (engine.sel.has(e.id)) { G.grips(e).forEach((p, i) => { if (e.t !== "pline" || i < 400) square(screen(p), c.hot.some((h) => h.id === e.id && h.i === i)); }); if (!--left) break; } }
+    if (!onSheet() && (!a || a.k === "select" || engine.name === "GRIP") && engine.sel.size) { let left = 300; for (const e of engine.doc.ents) if (engine.sel.has(e.id)) { G.grips(e).forEach((p, i) => { const q = screen(p), hot = c.hot.some((h) => h.id === e.id && h.i === i); /* The one on a dimension's number shows when the pointer is near, so the number can be read. */ if (e.t === "dim" && i === 4 && !hot && (!c.on || G.dist(q, c.px) > 22)) return; if (e.t !== "pline" || i < 400) square(q, hot); }); if (!--left) break; } }
     const d = c.drag, at = c.px;
     if ((d?.kind === "window" || d?.kind === "area") && c.on) { const p = screen(d.a), cross = d.kind === "window" && at[0] < p[0]; g.fillStyle = cross ? "rgba(76,175,110,.13)" : "rgba(80,140,245,.13)"; g.strokeStyle = cross ? "#4caf6e" : "#508cf5"; g.lineWidth = 1; g.setLineDash(cross ? [5, 4] : []); g.fillRect(p[0], p[1], at[0] - p[0], at[1] - p[1]); g.strokeRect(p[0] + 0.5, p[1] + 0.5, at[0] - p[0], at[1] - p[1]); g.setLineDash([]); }
     if (d?.kind === "fence") { g.strokeStyle = accent; g.lineWidth = 1.5; g.setLineDash([5, 4]); g.beginPath(); [...d.line, c.raw].forEach((p, i) => { const q = screen(p); if (i) g.lineTo(...q); else g.moveTo(...q); }); g.stroke(); g.setLineDash([]); }
     if (!c.on || d?.kind === "pan") return;
-    for (const [p0, p1] of c.aim?.guide ?? []) { const p = screen(p0), q = screen(p1), u = G.unit(G.sub(q, p)); g.strokeStyle = "#4caf6e"; g.setLineDash([2, 4]); g.lineWidth = 1; line(p, [q[0] + u[0] * 2000, q[1] + u[1] * 2000]); g.setLineDash([]); }
+    for (const [p0, p1] of c.aim?.guide ?? []) { const p = screen(p0), q = screen(p1), u = G.unit(G.sub(q, p)); g.strokeStyle = "#4caf6e"; g.setLineDash([2, 4]); g.lineWidth = 1; line(a?.base && G.same(p0, a.base) ? q : p, [q[0] + u[0] * 2000, q[1] + u[1] * 2000]); g.setLineDash([]); }
     const q = screen(now), pick = !onSheet() && !c.area && (!a || a.k === "pick" || a.k === "select"), long = 26, hole = pick ? 5 : 0, dim = c.dark && !onSheet();
     g.strokeStyle = dim ? "rgba(255,255,255,.8)" : "rgba(20,22,35,.75)"; if (onSheet() && c.dark) g.strokeStyle = "#8b93a7"; g.lineWidth = 1; g.beginPath(); const X = Math.round(q[0]) + 0.5, Y = Math.round(q[1]) + 0.5; g.moveTo(X - long, Y); g.lineTo(X - hole, Y); g.moveTo(X + hole, Y); g.lineTo(X + long, Y); g.moveTo(X, Y - long); g.lineTo(X, Y - hole); g.moveTo(X, Y + hole); g.lineTo(X, Y + long); g.stroke(); if (pick) g.strokeRect(X - 5, Y - 5, 10, 10);
     if (c.aim?.mark) mark(g, c.aim.mark, X, Y);
@@ -121,9 +132,12 @@ export function DraftView({ engine, ghost, dark, inset, onSave, onOpen, onNew, o
     const p = c.aim?.p ?? c.raw;
     if (coords.current) coords.current.textContent = `${engine.len(p[0], 2)}, ${engine.len(p[1], 2)}`;
     const t = tip.current; if (!t) return;
-    const lines = [c.aim?.mark, c.area && !c.drag ? "Drag over what to print" : engine.modes.dyn && base && a?.k !== "select" ? `${engine.len(G.dist(base, p), 2)} ${engine.doc.units.kind === "decimal" ? engine.doc.units.unit : ""}  ${engine.ang(G.norm(G.angle(base, p)))}` : engine.modes.dyn && a?.k === "point" && !c.aim?.mark ? a.msg : ""].filter(Boolean);
+    const typed = a && a.k !== "text" ? (input.current?.value ?? "") : "", lines = [typed, c.aim?.mark?.replace("enter", "entre"), c.drag?.kind === "window" ? (c.px[0] < screen(c.drag.a)[0] ? "Takes what it touches" : "Takes what is inside") : "", c.area && !c.drag ? "Drag over what to print" : engine.modes.dyn && base && a?.k !== "select" ? `${engine.len(G.dist(base, p), 2)} ${engine.doc.units.kind === "decimal" ? engine.doc.units.unit : ""}  ${engine.ang(G.norm(G.angle(base, p)))}` : engine.modes.dyn && a?.k === "point" && !a.show && !c.aim?.mark ? a.msg : ""].filter(Boolean);
     t.hidden = !c.on || !lines.length || c.drag?.kind === "pan"; t.textContent = lines.join("  ·  ");
-    const q = screen(p); t.style.transform = `translate(${Math.round(q[0] + 18)}px, ${Math.round(q[1] + 18)}px)`;
+    if (t.hidden) return;
+    // Beside the pointer, on the side that no panel covers.
+    const q = screen(p), w = t.offsetWidth, h = t.offsetHeight, right = c.W - c.inset.right - 8, low = consoleBox.current?.offsetTop ?? c.H;
+    t.style.transform = `translate(${Math.round(q[0] + 18 + w > right ? q[0] - 18 - w : q[0] + 18)}px, ${Math.round(q[1] + 18 + h > low - 8 ? q[1] - 18 - h : q[1] + 18)}px)`;
   };
   const move = (e: PointerEvent) => {
     const b = canvas.current!.getBoundingClientRect(), d = c.drag; c.px = [e.clientX - b.left, e.clientY - b.top]; c.on = true; engine.shifted = e.shiftKey;
@@ -140,18 +154,22 @@ export function DraftView({ engine, ghost, dark, inset, onSave, onOpen, onNew, o
   };
   const capture = (e: PointerEvent, d: Drag) => { c.drag = d; try { canvas.current!.setPointerCapture(e.pointerId); } catch { /* the pointer is gone */ } paint(); };
   const down = (e: PointerEvent) => {
-    setSnaps(null); move(e); const at = { x: c.px[0], y: c.px[1], moved: false }; if (e.button === 1 || (e.button === 0 && e.altKey)) { e.preventDefault(); capture(e, { ...at, kind: "pan" }); return; }
+    setSnaps(null); move(e); const at = { x: c.px[0], y: c.px[1], moved: false };
+    // The wheel button pans; pressed twice it shows everything.
+    if (e.button === 1) { const t = performance.now(), twice = t - c.middle < 350; c.middle = twice ? 0 : t; if (twice) { e.preventDefault(); fit(); return; } }
+    if (e.button === 1 || (e.button === 0 && e.altKey)) { e.preventDefault(); capture(e, { ...at, kind: "pan" }); canvas.current!.style.cursor = "grabbing"; return; }
     if (e.button !== 0) return;
     const a = engine.ask, d = c.drag;
     if (d && d.kind !== "pan") { release(e.shiftKey); return; }
     if (c.area) { capture(e, { ...at, kind: "area", a: c.raw }); return; }
-    if (a?.k === "point" || a?.k === "num") { engine.click(c.aim?.p ?? c.raw); after(); return; }
+    if (a?.k === "point" || a?.k === "num") { setText(""); engine.click(c.aim?.p ?? c.raw); after(); return; }
     if (onSheet()) { hitPort(e, at); return; }
     const hit = engine.at(c.raw, reach());
     if (a?.k === "pick") { if (!hit && a.fence) capture(e, { ...at, kind: "fence", line: [c.raw], shift: e.shiftKey }); else { engine.click(c.raw, hit, e.shiftKey); track(); } return; }
     if (a && a.k !== "select") return;
     if (!a && grab(e.shiftKey)) { c.grip = c.hot.length && engine.ask ? at : null; track(); paint(); return; }
-    if (hit && !engine.layerOf(hit).locked) { if (a) engine.click(c.raw, hit, e.shiftKey); else { engine.choose(hit, e.shiftKey); engine.changed(); } } else capture(e, { ...at, kind: "window", a: c.raw });
+    if (hit?.t === "hatch" && !engine.layerOf(hit).locked) capture(e, { ...at, kind: "window", a: c.raw, on: hit });
+    else if (hit && !engine.layerOf(hit).locked) { if (a) engine.click(c.raw, hit, e.shiftKey); else { engine.choose(hit, e.shiftKey); engine.changed(); } } else capture(e, { ...at, kind: "window", a: c.raw });
     paint();
   };
   /** Take hold of the grips under the pointer. With Shift they are only marked, to be moved together. */
@@ -182,12 +200,17 @@ export function DraftView({ engine, ghost, dark, inset, onSave, onOpen, onNew, o
   };
   const after = () => { if (engine.name !== "GRIP") { c.hot = []; c.grip = null; } track(); paint(); };
   // Press and drag, or click twice: both work, as in AutoCAD.
-  const up = (e: PointerEvent) => { const d = c.drag; if (d?.kind === "pan") c.drag = null; else if (d && (d.moved || d.kind === "port")) release(e.shiftKey); else if (c.grip?.moved && engine.name === "GRIP") { c.grip = null; engine.click(c.aim?.p ?? c.raw); after(); } else c.grip = null; paint(); };
+  const up = (e: PointerEvent) => { const d = c.drag; if (d?.kind === "pan") { c.drag = null; canvas.current!.style.cursor = ""; } else if (d?.kind === "window" && d.on && !d.moved) { c.drag = null; if (engine.ask) engine.click(c.raw, d.on, e.shiftKey); else { engine.choose(d.on, e.shiftKey); engine.changed(); } track(); } else if (d && (d.moved || d.kind === "port")) release(e.shiftKey); else if (c.grip?.moved && engine.name === "GRIP") { c.grip = null; engine.click(c.aim?.p ?? c.raw); after(); } else c.grip = null; paint(); };
   const wheel = (e: WheelEvent) => {
-    e.preventDefault(); const b = canvas.current!.getBoundingClientRect(), x = e.clientX - b.left, y = e.clientY - b.top, mouse = !e.ctrlKey && e.deltaX === 0 && Math.abs(e.deltaY) >= 40 && Math.abs((e as unknown as { wheelDeltaY: number }).wheelDeltaY) % 120 === 0;
-    if (e.ctrlKey || e.metaKey || mouse || e.deltaMode === 1) zoom(Math.exp(-e.deltaY * (e.ctrlKey ? 0.012 : mouse ? 0.0022 : 0.05)), x, y); else look({ ...c.view, x: c.view.x + e.deltaX / c.view.k, y: c.view.y - e.deltaY / c.view.k });
+    e.preventDefault(); const b = canvas.current!.getBoundingClientRect(), x = e.clientX - b.left, y = e.clientY - b.top, now = performance.now(), n = Math.abs(e.deltaY);
+    // A wheel starts with a whole notch or an uneven number, fingers with a few whole pixels. One gesture stays what it began as.
+    if (now - c.wheel.at > 180) c.wheel.mouse = e.deltaX === 0 && (e.deltaMode === 1 || n >= 40 || !Number.isInteger(e.deltaY)); else if (e.deltaX) c.wheel.mouse = false; c.wheel.at = now;
+    if (c.pinch) return;
+    if (e.ctrlKey) zoom(Math.exp(-e.deltaY * 0.012), x, y); else if (c.wheel.mouse || e.metaKey) zoom(Math.exp(-Math.sign(e.deltaY) * Math.min(0.5, Math.max(0.1, n * (e.deltaMode === 1 ? 0.06 : 0.0018)))), x, y); else look({ ...c.view, x: c.view.x + e.deltaX / c.view.k, y: c.view.y - e.deltaY / c.view.k });
     c.raw = world(...c.px); track();
   };
+  /** Safari's engine, which the Mac app runs in, tells of a pinch this way and not as a wheel. */
+  const pinch = (e: Event) => { e.preventDefault(); const g = e as Event & { scale: number; clientX: number; clientY: number }, b = canvas.current!.getBoundingClientRect(); if (e.type === "gesturestart") c.pinch = 1; else if (e.type === "gestureend") c.pinch = 0; else if (g.scale > 0 && c.pinch) { zoom(g.scale / c.pinch, g.clientX - b.left, g.clientY - b.top); c.pinch = g.scale; c.raw = world(...c.px); track(); } };
   /** Double-click opens what is most often wanted for that kind of object. */
   const twice = () => {
     if (onSheet() || (engine.ask && engine.name !== "GRIP")) return; const e = engine.at(c.raw, reach()); if (!e) return; if (engine.ask) engine.cancel();
@@ -201,7 +224,7 @@ export function DraftView({ engine, ghost, dark, inset, onSave, onOpen, onNew, o
   const send = (raw: string) => { const t = raw.trim(); if (t) { c.history = [...c.history.filter((h) => h !== t), t].slice(-50); } c.past = -1; setText(""); setPicked(0); engine.type(raw); after(); };
   const run = (name: string) => { setText(""); c.area = false; engine.start(name); input.current?.focus({ preventScroll: true }); };
   useLayoutEffect(() => {
-    const el = canvas.current!, resize = () => { const w = el.clientWidth, h = el.clientHeight, r = devicePixelRatio || 1; if (!w || !h) return; c.W = w; c.H = h; el.width = w * r; el.height = h * r; if (!c.fitted) { c.fitted = true; c.tab = engine.tab; fit(); c.back = []; } draw(); };
+    const el = canvas.current!, resize = () => { const w = el.clientWidth, h = el.clientHeight, r = devicePixelRatio || 1; if (!w || !h) return; c.W = w; c.H = h; setWide(w); el.width = w * r; el.height = h * r; if (!c.fitted) { c.fitted = true; c.tab = engine.tab; fit(); c.back = []; } draw(); };
     const seen = new ResizeObserver(resize); seen.observe(el); resize();
     engine.shell = {
       zoom: (how) => { if (how === "extents") fit(); else if (how === "previous") { const v = c.back.pop(); if (v) look(v); } else if (how === "in" || how === "out") zoom(how === "in" ? 1.6 : 1 / 1.6); else if (typeof how === "number") zoom(how); else if ("by" in how) look({ ...c.view, x: c.view.x - how.by[0], y: c.view.y - how.by[1] }); else fit(G.boxOf([how.a, how.b])); },
@@ -211,10 +234,11 @@ export function DraftView({ engine, ghost, dark, inset, onSave, onOpen, onNew, o
     };
     const off = engine.listen(() => { sync(); redraw(); paint(); });
     const leave = () => { c.on = false; c.hover = undefined; if (tip.current) tip.current.hidden = true; paint(); };
-    const menu = (e: MouseEvent) => { e.preventDefault(); if (c.drag) { c.drag = null; paint(); return; } if (e.shiftKey && engine.ask?.k === "point") { setSnaps([e.clientX, e.clientY]); return; } engine.enter(); after(); };
+    const menu = (e: MouseEvent) => { e.preventDefault(); if (c.drag) { c.drag = null; paint(); return; } if (e.shiftKey && engine.ask?.k === "point") { setSnaps([e.clientX, e.clientY]); return; } const typed = input.current?.value ?? ""; if (typed.trim() && engine.ask?.k !== "text") send(typed); else { engine.enter(); after(); } };
+    for (const n of ["gesturestart", "gesturechange", "gestureend"]) el.addEventListener(n, pinch);
     el.addEventListener("pointermove", move); el.addEventListener("pointerdown", down); el.addEventListener("pointerup", up); el.addEventListener("wheel", wheel, { passive: false });
     el.addEventListener("pointerleave", leave); el.addEventListener("contextmenu", menu); el.addEventListener("dblclick", twice); input.current?.focus({ preventScroll: true });
-    return () => { seen.disconnect(); off(); cancelAnimationFrame(c.frame); clearTimeout(c.later); c.frame = 0; engine.cancel(); engine.shell = {}; el.removeEventListener("pointermove", move); el.removeEventListener("pointerdown", down); el.removeEventListener("pointerup", up); el.removeEventListener("wheel", wheel); el.removeEventListener("pointerleave", leave); el.removeEventListener("contextmenu", menu); el.removeEventListener("dblclick", twice); };
+    return () => { seen.disconnect(); off(); cancelAnimationFrame(c.frame); clearTimeout(c.later); c.frame = 0; engine.cancel(); engine.shell = {}; for (const n of ["gesturestart", "gesturechange", "gestureend"]) el.removeEventListener(n, pinch); el.removeEventListener("pointermove", move); el.removeEventListener("pointerdown", down); el.removeEventListener("pointerup", up); el.removeEventListener("wheel", wheel); el.removeEventListener("pointerleave", leave); el.removeEventListener("contextmenu", menu); el.removeEventListener("dblclick", twice); };
   }, [engine]); // eslint-disable-line
   useEffect(paint, [dark]); // eslint-disable-line
   // Keep the whole of a growing drawing in sight.
@@ -232,10 +256,10 @@ export function DraftView({ engine, ghost, dark, inset, onSave, onOpen, onNew, o
       if (e.key === "Shift") { engine.shifted = true; track(); paint(); return; }
       if (e.metaKey || e.ctrlKey) {
         const typed = mine && !!input.current!.value, cmd = ({ c: e.shiftKey ? "COPYBASE" : "COPYCLIP", x: "CUTCLIP", v: "PASTECLIP", a: "SELECTALL", p: "PLOT" } as Record<string, string>)[k];
-        if (k === "z") { e.preventDefault(); engine.cancel(); if (e.shiftKey) engine.redo(); else engine.undo(); } else if (k === "s") { e.preventDefault(); live.current.onSave(); } else if (k === "o") { e.preventDefault(); live.current.onOpen(); } else if (k === "0") { e.preventDefault(); fit(); } else if (cmd && !typed && !getSelection()?.toString()) { e.preventDefault(); engine.start(cmd); }
+        if (k === "z") { e.preventDefault(); setText(""); if (e.shiftKey) engine.redo(); else engine.undo(); after(); } else if (k === "s") { e.preventDefault(); live.current.onSave(); } else if (k === "o") { e.preventDefault(); live.current.onOpen(); } else if (k === "0") { e.preventDefault(); fit(); } else if (cmd && !typed && !getSelection()?.toString()) { e.preventDefault(); engine.start(cmd); }
         return;
       }
-      if (e.key === "Escape") { e.preventDefault(); setText(""); setSnaps(null); c.hot = []; c.grip = null; c.held = null; if (c.drag) c.drag = null; else if (c.area) c.area = false; else engine.cancel(); track(); paint(); return; }
+      if (e.key === "Escape") { e.preventDefault(); const typing = mine && !engine.ask && !c.drag && !!input.current!.value; setText(""); if (typing) { setSnaps(null); return; } setSnaps(null); c.hot = []; c.grip = null; c.held = null; if (c.drag) c.drag = null; else if (c.area) c.area = false; else engine.cancel(); canvas.current!.style.cursor = ""; track(); paint(); return; }
       if ((e.key === "Delete" || e.key === "Backspace") && !input.current?.value) {
         if (engine.ask) return; if (engine.sel.size) { e.preventDefault(); engine.start("ERASE"); } else if (onSheet() && engine.port >= 0) { e.preventDefault(); engine.change(() => { const i = engine.port; setSheet(engine, { ports: engine.doc.sheets[engine.tab].ports.filter((_, j) => j !== i) }); engine.port = -1; }); } return;
       }
@@ -246,33 +270,40 @@ export function DraftView({ engine, ghost, dark, inset, onSave, onOpen, onNew, o
   }, [engine]); // eslint-disable-line
   const ask = engine.ask, lines = ask?.k === "text" && !!ask.lines;
   useEffect(() => { if (ask?.k === "text") { if (ask.def !== undefined) setText(String(ask.def)); requestAnimationFrame(() => { input.current?.focus({ preventScroll: true }); if (ask.def !== undefined) input.current?.select(); }); } }, [ask]);
+  useEffect(track, [text]); // eslint-disable-line
   useEffect(() => { if (logBox.current) logBox.current.scrollTop = 1e6; }, [engine.version, tall]);
 
   const found = useMemo(() => (ask ? [] : suggest(text)), [text, ask]);
   const doc = engine.doc, options = ask?.k === "key" || ask?.opts?.length ? ask.opts! : [], field = { id: "command", ref: input, value: text, autoComplete: "off", autoCorrect: "off", autoCapitalize: "off", spellCheck: false };
+
+  // Where all the groups do not fit, the last ones fold into menus, so no tool is out of sight.
+  const room = wide - inset.left - inset.right - 16, tight = !wide || room > 780 ? 0 : room > 600 ? 1 : 2, packed = [[], ["Block", "Tools", "Sheet", "3D"], ["Layers", "Block", "Tools", "Sheet", "3D"]][tight];
+  const chevron = <svg width="8" height="8" viewBox="0 0 8 8" aria-hidden="true"><path d="M1 2.500 4 5.500 7 2.500" fill="none" stroke="currentColor" strokeWidth="1.4" /></svg>;
 
   return (
     <>
       <canvas ref={canvas} className="draft-canvas" aria-label="Drawing" />
       <div className="draft-tip" ref={tip} hidden />
       {ghost && <div className="agent-hand" ref={hand} hidden><svg width="18" height="20" viewBox="0 0 18 20"><path d="M2 2l5.2 14.5 2.5-5.7 5.8-2.3z" fill="currentColor" stroke="#fff" strokeWidth="1.5" strokeLinejoin="round" /></svg><p><b>{ghost.name}</b><span>{ghost.line}</span></p></div>}
-      <RibbonBar label="Drawing commands" counts={RIBBON.map((r) => r.buttons.length)}>
-        {RIBBON.map(({ title, buttons, more }) => <div key={title} role="group" aria-label={title}><div>{buttons.map((n) => <Tooltip key={n} content={COMMANDS[n][0]} shortcut={COMMANDS[n][2] ?? n}><IconButton icon={ART[n]} label={COMMANDS[n][0]} size="sm" pressed={engine.name === n} onClick={() => run(n)} /></Tooltip>)}</div>
-          {more.length ? <DropdownMenu aria-label={`More in ${title}`} width={290} trigger={({ toggle, triggerProps }) => <button className="draft-more" aria-label={`More in ${title}`} {...triggerProps} onClick={toggle}>{title}<svg width="8" height="8" viewBox="0 0 8 8" aria-hidden="true"><path d="M1 2.500 4 5.500 7 2.500" fill="none" stroke="currentColor" strokeWidth="1.4" /></svg></button>}
-            items={more.flatMap(([, names], i) => names.map((n, j) => ({ label: COMMANDS[n][0], shortcut: COMMANDS[n][2] ?? n, divider: i > 0 && j === 0, onSelect: () => run(n) })))} /> : <span>{title}</span>}</div>)}
+      <RibbonBar label="Drawing commands" counts={[...RIBBON.filter((x) => !packed.includes(x.title)).map((r) => r.buttons.length), ...(packed.length ? [10] : [])]}>
+        {RIBBON.filter((x) => !packed.includes(x.title)).map(({ title, buttons, more }) => <div key={title} role="group" aria-label={title}><div>{buttons.map((n) => <Tooltip key={n} content={COMMANDS[n][0]} shortcut={COMMANDS[n][2] ?? n}><IconButton icon={ART[n]} label={COMMANDS[n][0]} size="sm" pressed={engine.name === n} onClick={() => run(n)} /></Tooltip>)}</div>
+          {more.length ? <DropdownMenu aria-label={`More in ${title}`} width={360} trigger={({ toggle, triggerProps }) => <button className="draft-more" aria-label={`More in ${title}`} {...triggerProps} onClick={toggle}>{title}{chevron}</button>}
+            items={more.flatMap(([, names], i) => names.map((n, j) => ({ label: COMMANDS[n][0], shortcut: shortest(n), divider: i > 0 && j === 0, onSelect: () => run(n) })))} /> : <span>{title}</span>}</div>)}
+        {packed.length > 0 && <div role="group" aria-label="More commands"><div className="draft-packed" data-rows={tight + 1}>{RIBBON.filter((x) => packed.includes(x.title)).map(({ title, buttons, more }) => <DropdownMenu key={title} aria-label={title} width={360} trigger={({ toggle, triggerProps }) => <button className="draft-more" {...triggerProps} onClick={toggle}>{title}{chevron}</button>}
+          items={[["", buttons] as [string, string[]], ...more].flatMap(([, names], i) => names.map((n, j) => ({ label: COMMANDS[n][0], icon: ART[n], shortcut: shortest(n), divider: i > 0 && j === 0, onSelect: () => run(n) })))} />)}</div></div>}
       </RibbonBar>
 
       <aside className="panel side" aria-label="Layers and properties"><div className="panel-body"><Side engine={engine} run={run} onStyles={() => setStyles(true)} /></div></aside>
 
-      <div className="console">
+      <div className="console" ref={consoleBox}>
         {found.length > 0 && <ul className="suggest" role="listbox" aria-label="Commands">{found.map((f, i) => <li key={f.name} role="option" aria-selected={i === picked} onPointerDown={(e) => { e.preventDefault(); run(f.name); }}><b>{f.name}</b><span>{f.about}</span>{f.short && <kbd>{f.short}</kbd>}</li>)}</ul>}
         {doc.edit ? <div className="draft-tabs" role="status"><span>Editing the symbol {doc.edit.name}</span>{["Save", "Discard"].map((k) => <button key={k} onClick={() => { run("BCLOSE"); engine.type(k); }}>{k}</button>)}</div>
           : doc.sheets.length > 0 && <div className="draft-tabs" role="tablist" aria-label="Drawing and sheets">{["Drawing", ...doc.sheets.map((x) => x.name)].map((n, i) => <button key={i} role="tab" aria-selected={engine.tab === i - 1} onClick={() => turn(i - 1)}>{n}</button>)}<Tooltip content="Add a sheet"><button aria-label="Add a sheet" onClick={() => { run("LAYOUT"); engine.type("New"); }}>+</button></Tooltip></div>}
         <div className="console-box">
           <div className="console-log" ref={logBox} data-tall={tall || undefined} role="log" onClick={() => setTall(!tall)}>{engine.log.slice(tall ? -120 : -2).map((l, i) => <p key={i} data-kind={l.kind}>{l.text}</p>)}</div>
           <form data-many={options.length > 6 || undefined} data-lines={lines || undefined} onSubmit={(e) => { e.preventDefault(); if (found.length && picked > 0) run(found[picked].name); else if (found.length && !resolve(text) && !text.trim().includes(" ")) run(found[0].name); else send(text); }}>
-            <label htmlFor="command">{ask ? `${COMMANDS[engine.name]?.[0] ?? (engine.name === "GRIP" ? "Grip" : engine.name)}: ${ask.msg}` : engine.sel.size ? `${engine.sel.size} selected` : "Command"}{ask?.k !== "text" && ask?.def !== undefined && ` <${typeof ask.def === "number" ? G.fmt(ask.def, 4) : ask.def}>`}</label>
-            {options.length > 0 && <span className="opts">{options.map((o) => <button key={o} type="button" aria-pressed={engine.name === "DSETTINGS" ? !!engine.snaps[o] : undefined} onClick={() => { engine.type(o); after(); input.current?.focus(); }}>{o}</button>)}</span>}
+            <label htmlFor="command">{ask ? <><small>{engine.name}</small> {ask.msg}</> : engine.sel.size ? `${engine.sel.size} selected` : "Command"}{ask?.k !== "text" && ask?.def !== undefined && ` <${typeof ask.def === "number" ? G.fmt(ask.def, 4) : ask.def}>`}</label>
+            {options.length > 0 && <span className="opts">{options.map((o) => <button key={o} type="button" aria-pressed={engine.name === "DSETTINGS" && o in engine.snaps ? engine.snaps[o] : undefined} onClick={() => { engine.type(o); after(); input.current?.focus(); }}><Choice of={o} plain={engine.name === "DSETTINGS"} /></button>)}</span>}
             {ask?.k === "select" && <span className="opts"><button type="button" onClick={() => engine.enter()} disabled={!engine.sel.size}>Done ({engine.sel.size})</button></span>}
             {lines ? <><textarea {...field} rows={Math.min(6, Math.max(2, text.split("\n").length))} placeholder="Enter starts a new line" onChange={(e) => setText(e.target.value)} onKeyDown={(e) => { if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) { e.preventDefault(); e.currentTarget.form!.requestSubmit(); } }} /><span className="opts"><button>Done</button></span></>
               : <input {...field} placeholder={ask ? "" : "Type a command"} onChange={(e) => { setText(e.target.value); setPicked(0); }}

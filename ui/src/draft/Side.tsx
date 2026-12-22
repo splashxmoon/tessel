@@ -8,7 +8,7 @@ import { Select } from "@/components/ui/select";
 import { Switch } from "@/components/ui/switch";
 import { Tooltip } from "@/components/ui/tooltip";
 import { ART, dot, svg } from "./art";
-import { amount, LTYPES, NAMED, NAMES_OF, UNIT_MM, WEIGHTS, type Engine, type Layer } from "./commands.ts";
+import { amount, layer as fresh, LTYPES, NAMED, NAMES_OF, UNIT_MM, WEIGHTS, type Engine, type Layer } from "./commands.ts";
 import * as G from "./geom.ts";
 import type { Ent } from "./geom.ts";
 import { mergeLayer, rename, resize, setSheet } from "./more.ts";
@@ -71,13 +71,14 @@ export function Side({ engine, run, onStyles }: { engine: Engine; run: (name: st
   return (
     <>
       <input ref={color} type="color" className="draft-color" tabIndex={-1} aria-hidden="true" onChange={(e) => took.current(e.target.value)} />
-      <div className="card-head"><h3>Layers</h3>{engine.hidden && <button className="link quiet" onClick={() => run("LAYUNISO")}>Show the rest</button>}<Tooltip content="New layer" shortcut="LA"><button className="link quiet" onClick={() => run("LAYER")}>Add</button></Tooltip></div>
+      <div className="card-head"><h3>Layers</h3>{engine.hidden && <button className="link quiet" onClick={() => run("LAYUNISO")}>Show the rest</button>}<button className="link quiet" onClick={() => { let i = 1; while (doc.layers.some((l) => l.name.toLowerCase() === `layer ${i}`)) i++; const n = `Layer ${i}`; engine.change(() => { engine.doc = { ...engine.doc, layers: [...engine.doc.layers, fresh(n)], layer: n }; }); setNaming(n); }}>Add</button></div>
       <ul className="layers">
         {doc.layers.map((l) => (
           <li key={l.name} data-on={l.name === doc.layer || undefined} data-off={!l.on || l.frozen || undefined}>
             {naming === l.name ? <Txt label="Layer name" focus value={l.name} onDone={(v) => { const n = v.trim(); if (n && n !== l.name && !doc.layers.some((x) => x.name.toLowerCase() === n.toLowerCase() && x !== l)) engine.change(() => rename(engine, "Layer", l.name, n)); }} onEnd={() => setNaming("")} />
               : <button className="layer-name" title={l.name === "0" ? undefined : "Double-click to rename"} onClick={() => engine.change(() => { engine.doc = { ...engine.doc, layer: l.name }; })} onDoubleClick={() => l.name !== "0" && setNaming(l.name)} aria-pressed={l.name === doc.layer}>{l.name}</button>}
-            {l.locked && <span className="draft-lock" title="Locked">{svg("M7 11V8a5 5 0 0 1 10 0v3M6 11h12v8H6z")}</span>}
+            <button className="draft-eye" data-set={!l.on || l.frozen || undefined} aria-pressed={!l.on || l.frozen} aria-label={`Hide ${l.name}`} title={l.frozen ? "Frozen. Click to thaw" : l.on ? "Hide" : "Show"} onClick={() => layer(l.name, l.frozen ? { frozen: false } : { on: !l.on })}>{svg(l.on && !l.frozen ? "M3 12s3.500-6 9-6 9 6 9 6-3.500 6-9 6-9-6-9-6zM12 14.500a2.500 2.500 0 1 0 0-5 2.500 2.500 0 0 0 0 5z" : "M4 5l16 14M9.500 6.400A9 9 0 0 1 12 6c5.500 0 9 6 9 6a16 16 0 0 1-2.600 3.200M6 8.200A15 15 0 0 0 3 12s3.500 6 9 6a9 9 0 0 0 3.600-.8")}</button>
+            <button className="draft-eye draft-lock" data-set={l.locked || undefined} aria-pressed={l.locked} aria-label={`Lock ${l.name}`} title={l.locked ? "Unlock" : "Lock"} onClick={() => layer(l.name, { locked: !l.locked })}>{svg(l.locked ? "M7 11V8a5 5 0 0 1 10 0v3M6 11h12v8H6z" : "M7 11V8a5 5 0 0 1 9.600-2M6 11h12v8H6z")}</button>
             {swatch(l.color, (v) => v && layer(l.name, { color: v }), false, `Colour of ${l.name}`)}
             <DropdownMenu aria-label={`Settings of ${l.name}`} width={210} trigger={({ toggle, triggerProps }) => <IconButton icon={svg("", dot(6, 12, 1.4) + dot(12, 12, 1.4) + dot(18, 12, 1.4))} label={`Settings of ${l.name}`} size="sm" {...triggerProps} onClick={toggle} />}
               items={[{ label: "On", type: "checkbox", checked: l.on, onSelect: () => layer(l.name, { on: !l.on }) }, { label: "Frozen", type: "checkbox", checked: l.frozen, onSelect: () => layer(l.name, { frozen: !l.frozen }) }, { label: "Locked", type: "checkbox", checked: l.locked, onSelect: () => layer(l.name, { locked: !l.locked }) }, { label: "Prints", type: "checkbox", checked: !l.noplot, onSelect: () => layer(l.name, { noplot: !l.noplot }) },

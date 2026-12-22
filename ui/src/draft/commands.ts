@@ -34,6 +34,8 @@ export type Ask = {
   want?: (e: Ent) => boolean;
   /** A line dragged across objects picks each of them. */
   fence?: boolean;
+  /** What a click here would take away. */
+  gone?: (p: P) => Shape[];
   /** The text may have several lines. */
   lines?: boolean;
 };
@@ -135,7 +137,7 @@ export class Engine {
   log: { text: string; kind: "in" | "out" | "bad" }[] = [];
   modes: Modes = { ortho: false, polar: true, osnap: true, track: true, grid: true, snap: false, dyn: true };
   /** Which snaps are on. */
-  snaps: Record<string, boolean> = Object.fromEntries(SNAPS.map(([n]) => [n, n !== "Parallel" && n !== "Extension"]));
+  snaps: Record<string, boolean> = Object.fromEntries(SNAPS.map(([n]) => [n, n !== "Parallel" && n !== "Extension" && n !== "Nearest"]));
   /** Angle tracking holds to every this many degrees. */
   polarStep = 15;
   groups = true;
@@ -192,9 +194,13 @@ export class Engine {
   }
   /** One undoable change made outside a command: a layer, a property. */
   change(f: () => void) { const b = this.mark(); f(); this.tieUp(b); if (this.doc !== b) { this.past.push(b); this.future = []; if (this.past.length > 200) this.past.shift(); if (!this.run_) this.before = this.mark(); } this.changed(); }
-  undo() { const d = this.past.pop(); if (!d) return this.print("Nothing to undo."); this.future.push(this.mark()); this.doc = this.before = d; this.tidy(); this.changed(); }
-  redo() { const d = this.future.pop(); if (!d) return this.print("Nothing to redo."); this.past.push(this.mark()); this.doc = this.before = d; this.tidy(); this.changed(); }
-  get canUndo() { return this.past.length > 0; }
+  /** One step back. In the middle of a command that is its own last step, or else the command itself; never the work before it. */
+  undo() {
+    if (this.run_) { if (this.ask?.opts?.includes("Undo")) return this.advance("Undo"); const inner = this.stack.length > 0, did = this.doc !== this.before; this.cancel(); if (inner || !did) return; }
+    const d = this.past.pop(); if (!d) return this.print("Nothing to undo."); this.future.push(this.mark()); this.doc = this.before = d; this.tidy(); this.changed();
+  }
+  redo() { this.abort(); const d = this.future.pop(); if (!d) return this.print("Nothing to redo."); this.past.push(this.mark()); this.doc = this.before = d; this.tidy(); this.changed(); }
+  get canUndo() { return this.past.length > 0 || !!this.run_; }
   get canRedo() { return this.future.length > 0; }
   private tidy() { if (this.sel.size) { const ids = new Set(this.doc.ents.map((e) => e.id)); for (const i of this.sel) if (!ids.has(i)) this.sel.delete(i); } if (this.tab >= this.doc.sheets.length) this.tab = this.doc.sheets.length - 1; if (this.port >= (this.doc.sheets[this.tab]?.ports.length ?? 0)) this.port = -1; }
   /** Dimensions and hatches catch up with what they hold on to. */
@@ -813,8 +819,10 @@ export class Engine {
       case "TRIM": case "EXTEND": {
         let only: Set<number> | null = null;
         for (;;) {
-          const near = (e: Ent) => this.edges(name === "TRIM" ? this.box(e) : undefined).filter((y) => y.id !== e.id && (!only || only.has(y.id)));
-          const x = yield* this.pick(name === "TRIM" ? "Click or drag across what to remove (Shift extends)" : "Click or drag near ends to extend (Shift trims)", { fence: true, want: G.isCurve, opts: ["cuTting edges", "Fence", ...(name === "TRIM" ? ["eRase"] : []), ...(this.steps.length ? ["Undo"] : [])], show: (q) => { const e = name === "EXTEND" && this.at(q, this.reach); return e && G.isCurve(e) ? [G.extend(e, q, near(e))].filter((y): y is Shape => !!y) : []; } });
+          const near = (e: Ent) => this.edges((name === "TRIM") !== this.shifted ? this.box(e) : undefined).filter((y) => y.id !== e.id && (!only || only.has(y.id)));
+          // Shift swaps the two, so the hint follows it.
+          const hint = (add: boolean) => (q: P): Shape[] => { const e = ((name === "EXTEND") !== this.shifted) === add && this.at(q, this.reach); return e && G.isCurve(e) ? [add ? G.extend(e, q, near(e)) : G.trimmed(e, q, near(e))].filter((y): y is Shape => !!y) : []; }, hints = { show: hint(true), gone: hint(false) };
+          const x = yield* this.pick(name === "TRIM" ? "Click or drag across what to remove (Shift extends)" : "Click or drag near ends to extend (Shift trims)", { fence: true, want: G.isCurve, opts: ["cuTting edges", "Fence", ...(name === "TRIM" ? ["eRase"] : []), ...(this.steps.length ? ["Undo"] : [])], ...hints });
           if (x === "Undo") { const l = this.steps.pop(); if (l) this.doc = l; continue; }
           if (x === "cuTting edges") { this.sel.clear(); only = new Set((yield* this.some("Select the edges to use")).map((e) => e.id)); this.sel.clear(); continue; }
           if (x === "eRase") { this.sel.clear(); const s = yield* this.some("Select objects to delete"); this.steps.push(this.mark()); this.drop(s.map((e) => e.id)); continue; }

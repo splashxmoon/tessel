@@ -9,19 +9,28 @@
 .draft-tabs button:hover { color: var(--aui-ink); background: var(--hover, color-mix(in srgb, var(--aui-ink) 6%, transparent)); }
 .draft-tabs [aria-selected="true"], .draft-tabs span + button { color: var(--aui-ink); background: color-mix(in srgb, var(--aui-ink) 10%, transparent); }
 
-.opts button[aria-pressed="true"] { background: color-mix(in srgb, var(--accent) 26%, transparent); }
+/* On and off look as they do in the row of switches below. */
+.opts button[aria-pressed="false"] { background: none; color: var(--aui-muted); }
 /* A long question keeps its line; its choices go below when they do not fit beside it. */
-.console form { flex-wrap: wrap; row-gap: 4px; }
-.console form label { max-width: calc(100% - 72px); }
-.console form .opts { flex-wrap: wrap; max-width: 100%; max-height: 92px; overflow-y: auto; }
-.console form[data-many] .opts { order: 3; flex: 1 0 100%; padding-bottom: 4px; }
-.console form[data-lines] { align-items: flex-start; }
-.console form[data-lines] label { padding-top: 4px; }
-.console form textarea { flex: 1; min-width: 60px; resize: none; border: 0; border-radius: 7px; background: var(--soft); outline: none; padding: 4px 8px; font: inherit; color: inherit; user-select: text; }
+.console .console-box form { flex-wrap: wrap; gap: 4px 6px; }
+.console .console-box form label { max-width: calc(100% - 72px); white-space: normal; line-height: 18px; }
+.console .console-box form label small { margin-right: 4px; font: 600 var(--t-1, 11px) var(--mono, ui-monospace, monospace); color: var(--aui-muted); }
+.console .console-box form .opts button { padding: 3px 7px; font-size: var(--t-2, 12px); }
+.console .console-box form input { min-width: 24px; }
+.opts u { text-underline-offset: 2px; text-decoration-thickness: 1px; }
+.console .console-box form .opts { flex-wrap: wrap; max-width: 100%; max-height: 92px; overflow-y: auto; }
+.console .console-box form[data-many] .opts { order: 3; flex: 1 0 100%; padding-bottom: 4px; }
+.console .console-box form[data-lines] { align-items: flex-start; }
+.console .console-box form[data-lines] label { padding-top: 4px; }
+.console .console-box form textarea { flex: 1; min-width: 60px; resize: none; border: 0; border-radius: 7px; background: var(--soft); outline: none; padding: 4px 8px; font: inherit; color: inherit; user-select: text; }
 
 .draft-color { position: absolute; width: 0; height: 0; opacity: 0; padding: 0; border: 0; pointer-events: none; }
-.draft-lock { color: var(--aui-muted); display: grid; }
-.draft-lock svg { width: 14px; height: 14px; }
+.draft-eye { flex: none; width: 24px; height: 28px; padding: 0; border: 0; background: none; border-radius: var(--r-1, 6px); display: grid; place-items: center; color: var(--aui-muted); opacity: 0.55; }
+.draft-eye:hover, .draft-eye:focus-visible, .draft-eye[data-set] { opacity: 1; color: var(--aui-ink); }
+.draft-eye:hover { background: var(--hover); }
+/* An open lock is not news: it shows when the row is pointed at. */
+.layers li:not(:hover, :focus-within) .draft-lock:not([data-set]) { opacity: 0; }
+.draft-eye svg { width: 15px; height: 15px; }
 .facts dt { white-space: nowrap; }
 .facts .draft-pick { width: 132px; }
 .facts .num.draft-txt { width: 132px; text-align: left; }
@@ -39,3 +48,7 @@
 .draft-snaps button { display: flex; justify-content: space-between; border: 0; background: none; border-radius: 8px; padding: 5px 9px; text-align: left; }
 .draft-snaps button:hover, .draft-snaps button:focus-visible { background: var(--hover, color-mix(in srgb, var(--aui-ink) 9%, transparent)); }
 .draft-snaps kbd { font: 11px ui-monospace, "SF Mono", Menlo, monospace; color: var(--aui-muted); }
+/* The groups that fold into menus stand together at the end of the ribbon. */
+.ribbon-row > div > .draft-packed { flex: 1; grid-template-rows: 1fr 1fr; column-gap: 2px; }
+.ribbon-row > div > .draft-packed[data-rows="3"] { grid-template-rows: 1fr 1fr 1fr; }
+.ribbon .draft-packed .draft-more { height: auto; justify-content: space-between; padding: 0 5px; color: var(--aui-ink); }

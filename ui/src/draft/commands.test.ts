@@ -181,3 +181,24 @@ test("an edge that just touches still trims", () => {
   assert.ok(a, e.log.at(-1)!.text);
   near(G.length(a), 2 * Math.PI * 25 - 2 * 25 * Math.asin(4 / 25), 1e-2);
 });
+
+test("undo in the middle of a command takes back its last step, never the work before it", () => {
+  const e = run("C 0,0 5 L 0,0 10,0 10,10");
+  assert.equal(e.doc.ents.length, 3);
+  e.undo(); assert.equal(e.doc.ents.length, 2); assert.equal(e.name, "LINE");
+  e.undo(); assert.equal(e.doc.ents.length, 1);
+  // Nothing left of the line: the next one leaves the command, and only the one after takes the circle.
+  e.undo(); assert.equal(e.ask, null); assert.equal(e.doc.ents.length, 1);
+  e.undo(); assert.equal(e.doc.ents.length, 0);
+});
+
+test("trimming shows first what it will take, and Shift shows what it will add", () => {
+  const e = run("L 0,0 100,0 ; L 30,-10 30,10 ; L 70,-10 70,10 ; TR");
+  e.aim([50, 0], 1, 1);
+  const cut = e.ask!.gone!([50, 0])[0];
+  assert.ok(cut.t === "line"); near(Math.min(cut.a[0], cut.b[0]), 30); near(Math.max(cut.a[0], cut.b[0]), 70);
+  assert.equal(e.ask!.show!([50, 0]).length, 0);
+  e.shifted = true; assert.equal(e.ask!.gone!([50, 0]).length, 0);
+  const ring: G.Shape = { t: "circle", c: [0, 0], r: 10 }, bar: G.Shape = { t: "line", a: [-20, 0], b: [20, 0] };
+  for (const y of [10, -10]) { const x = G.trimmed(ring, [0, y], [bar])!; assert.ok(x.t === "arc"); near(G.nearest(x, [0, y]).d, 0); near(G.nearest(x, [0, -y]).d, Math.hypot(10, 10)); }
+});
