@@ -32,7 +32,9 @@ type Props = {
 
 const WAYS = [["+x", "Left to right"], ["-x", "Right to left"], ["+y", "Front to back"], ["-y", "Back to front"], ["+z", "Upwards"], ["-z", "Downwards"]];
 const DETAIL: [string, string, string][] = [["20", "Quick", "A few seconds, for a first look."], ["32", "Normal", "Under a minute for most parts. Good for comparing shapes."], ["48", "Fine", "A minute or more, for the closest figures."]];
-const AIR: [number, string][] = [[3, "a light breeze"], [8, "an easy bike ride"], [14, "a fast bike ride"], [23, "driving in town"], [37, "driving on a motorway"], [60, "a racing car"], [Infinity, "a small plane"]];
+const AIR: [number, string][] = [[3, "a light breeze"], [8, "an easy bike ride"], [14, "a fast bike ride"], [23, "driving in town"], [37, "driving on a motorway"], [60, "a racing car"], [85, "a small plane"], [105, "a Formula 1 car flat out"], [180, "a racing drone or a fast propeller tip"], [260, "an airliner cruising"], [Infinity, "the speed of sound"]];
+/** The speed of sound in air at 15 °C, m/s. */
+const SOUND = 340.3;
 const WATER: [number, string][] = [[1, "a slow swim"], [2.5, "a fast swim"], [5, "a rowing boat"], [Infinity, "a motor boat"]];
 /** Drag for its size, next to shapes people know. */
 const SHAPES: [number, string][] = [[0.05, "Wing"], [0.3, "Car"], [0.55, "Ball"], [1.05, "Cube"]];
@@ -168,8 +170,9 @@ export function FlowPanel({ runs, onForget, prefs, setPrefs, flow, stale, busy, 
           <Field label="Moves through"><SegmentedControl aria-label="Moves through" size="sm" fullWidth value={s.fluid} onChange={(v) => set({ fluid: v, speed: v === "water" ? Math.min(s.speed, 10) : s.speed })} options={[{ value: "air", label: "Air" }, { value: "water", label: "Water" }]} /></Field>
           <Select label={s.fluid === "water" ? "The water goes" : "The air goes"} value={s.direction} onChange={(v) => set({ direction: v })} options={WAYS.map(([value, label]) => ({ value, label: `${label} (${value})` }))} />
           <div className="field">
-            <Slider label="Speed" unit="m/s" value={s.speed} min={0.5} max={s.fluid === "water" ? 10 : 80} step={0.5} onCommit={(v) => set({ speed: v })} />
-            <p className="note small">{Math.round(s.speed * 3.6)} km/h, like {pace}</p>
+            <Slider label="Speed" unit="m/s" value={s.speed} min={0.5} max={s.fluid === "water" ? 10 : 340} step={0.5} onCommit={(v) => set({ speed: v })} />
+            <p className="note small">{Math.round(s.speed * 3.6)} km/h, like {pace}{s.fluid === "air" && s.speed >= 34 && `. Mach ${(s.speed / SOUND).toFixed(2)}`}</p>
+            {s.fluid === "air" && s.speed > 100 && <p className="note small">{s.speed / SOUND > 0.7 ? "Past Mach 0.7 shock waves form, which this tunnel does not model: compare shapes, but do not trust the forces." : "Above about Mach 0.3 air compresses, which this tunnel does not yet allow for: lift and pressure read a little low."}</p>}
           </div>
           <Field label="Detail" hint={detail?.[2]}><SegmentedControl aria-label="Detail" size="sm" fullWidth value={String(s.cells)} onChange={(v) => set({ cells: +v })} options={DETAIL.map(([value, label]) => ({ value, label }))} /></Field>
           <Switch size="sm" placement="end" label="Moving ground" description={up ? "Only when the air goes sideways" : "For things that drive: the floor moves with the air"} checked={s.ground && !up} disabled={up} onChange={(e) => set({ ground: e.target.checked })} />
