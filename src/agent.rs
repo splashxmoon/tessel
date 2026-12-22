@@ -16,7 +16,10 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 const MAX_TURNS: usize = 16;
-const REPLY_LIMIT: Duration = Duration::from_secs(600);
+/// The longest one answer may take, however busy it looks.
+const REPLY_LIMIT: Duration = Duration::from_secs(40 * 60);
+/// How long Claude may go without a sign of life. It reports its thinking as it goes, so this is a hang.
+const QUIET_LIMIT: Duration = Duration::from_secs(5 * 60);
 
 #[derive(Clone, Serialize, Deserialize, Debug, PartialEq)]
 pub struct Account {
@@ -120,6 +123,9 @@ pub enum Who {
 
 pub enum Event {
     Status(String),
+    /// What it is doing within the status ("Planning it · thinking"), and for how long ("2:14 · 3.2k tokens").
+    /// Nothing else changes.
+    Clock(String, String),
     Say(Who, String),
     /// A step began: id, name, one-line summary, what went in.
     Step(usize, &'static str, String, String),
@@ -161,8 +167,16 @@ pub struct File {
 /// The levels both Claude Code and Codex know.
 pub const EFFORTS: [&str; 5] = ["low", "medium", "high", "xhigh", "max"];
 
+/// Checking a build needs less thought than planning it: the top levels are kept for the plan.
+fn lighter(effort: &str) -> &str {
+    match effort {
+        "xhigh" | "max" => "high",
+        e => e,
+    }
+}
+
 /// The arguments that pick a model and how hard it thinks.
-fn thinking(job: &Job) -> Vec<String> {
+fn thinking(job: &Job, effort: &str) -> Vec<String> {
     let claude = job.account.tool == "claude";
     let mut args = Vec::new();
     if !job.model.is_empty() {
@@ -171,14 +185,11 @@ fn thinking(job: &Job) -> Vec<String> {
             job.model.into(),
         ]);
     }
-    if EFFORTS.contains(&job.effort) {
+    if EFFORTS.contains(&effort) {
         args.extend(if claude {
-            ["--effort".into(), job.effort.into()]
+            ["--effort".into(), effort.into()]
         } else {
-            [
-                "-c".into(),
-                format!("model_reasoning_effort=\"{}\"", job.effort),
-            ]
+            ["-c".into(), format!("model_reasoning_effort=\"{effort}\"")]
         });
     }
     args
@@ -413,6 +424,9 @@ struct Reply {
     other: String,
     /// What it looked up since the last time someone asked.
     used: Vec<Used>,
+    /// What it is doing now, and about how many tokens it has thought.
+    doing: &'static str,
+    thought: u64,
 }
 
 /// A tool the agent used on its own.
@@ -424,6 +438,8 @@ enum Used {
 enum Heard<'a> {
     Text(&'a str),
     Used(Used),
+    /// What it is doing, seconds since it was asked, tokens of thought.
+    Clock(&'static str, u64, u64),
 }
 
 /// The skill a path or command opens, if it does.
@@ -479,6 +495,32 @@ impl Reply {
         }
     }
 
+    /// Keeps up with what it is doing: thinking, looking things up or writing.
+    fn watch(&mut self, v: &Value) {
+        if v["subtype"] == "thinking_tokens" {
+            self.doing = "thinking";
+            self.thought = v["estimated_tokens"].as_u64().unwrap_or(self.thought);
+        }
+        match v["event"]["content_block"]["type"].as_str() {
+            Some("thinking" | "redacted_thinking") => self.doing = "thinking",
+            Some("tool_use" | "server_tool_use") => self.doing = "looking things up",
+            Some("text") => self.doing = "writing",
+            _ => {}
+        }
+        if v["event"]["type"] == "message_start" {
+            self.thought = 0;
+        }
+        // Codex tells of its items as they start.
+        match (v["type"].as_str(), v["item"]["type"].as_str()) {
+            (Some("item.started"), Some("reasoning")) => self.doing = "thinking",
+            (Some("item.started"), Some("web_search")) => self.doing = "searching the web",
+            (Some("item.started" | "item.updated"), Some("agent_message")) => {
+                self.doing = "writing"
+            }
+            _ => {}
+        }
+    }
+
     /// True when there is more of the answer to show.
     fn take(&mut self, line: &str) -> bool {
         let Ok(v) = serde_json::from_str::<Value>(line) else {
@@ -490,6 +532,7 @@ impl Reply {
             self.end = v["result"].as_str().map(|r| (r.into(), ok));
         }
         self.tools(&v);
+        self.watch(&v);
         // How Codex says what went wrong.
         for m in [&v["message"], &v["error"]["message"]] {
             if let Some(m) = m.as_str() {
@@ -508,6 +551,24 @@ impl Reply {
             _ => false,
         }
     }
+}
+
+/// What it is doing, and for how long: ("Planning it · thinking", "2:14 · 3.2k tokens").
+fn clock(base: &str, doing: &str, secs: u64, thought: u64) -> (String, String) {
+    let doing = if doing.is_empty() {
+        "waiting for the model"
+    } else {
+        doing
+    };
+    let more = match thought {
+        t if doing != "thinking" || t < 100 => String::new(),
+        t if t < 1000 => format!(" · {t} tokens"),
+        t => format!(" · {:.1}k tokens", t as f64 / 1000.0),
+    };
+    (
+        format!("{base} · {doing}"),
+        format!("{}:{:02}{more}", secs / 60, secs % 60),
+    )
 }
 
 /// Split an unfinished answer into its words and the block being written.
@@ -529,8 +590,10 @@ fn writing(text: &str) -> (&str, Option<(&'static str, &str)>) {
 }
 
 /// One question to the model, and its answer.
+#[allow(clippy::too_many_arguments)]
 fn ask(
     job: &Job,
+    effort: &str,
     system: &str,
     prompt: &str,
     dir: &Path,
@@ -571,7 +634,7 @@ fn ask(
             "--include-partial-messages",
         ]);
         c.args(["--system-prompt", system]);
-        c.args(thinking(job));
+        c.args(thinking(job, effort));
     } else {
         text.push_str(system);
         text.push_str("\n\n---\n\n");
@@ -584,7 +647,7 @@ fn ask(
             "-o",
         ])
         .arg(&answer);
-        c.args(thinking(job));
+        c.args(thinking(job, effort));
         let search = if helped && job.web {
             "live"
         } else {
@@ -626,11 +689,15 @@ fn ask(
         s
     });
     let start = Instant::now();
+    let (mut heard_at, mut told) = (start, 0);
     let mut said = Reply::default();
     let status = loop {
         // Whatever came since the last look, told once.
         let mut fresh = false;
         let mut next = lines.recv_timeout(Duration::from_millis(60)).ok();
+        if next.is_some() {
+            heard_at = Instant::now();
+        }
         while let Some(l) = next {
             fresh |= said.take(&l);
             next = lines.try_recv().ok();
@@ -639,17 +706,31 @@ fn ask(
             hear(Heard::Text(&said.text));
         }
         said.used.drain(..).for_each(|u| hear(Heard::Used(u)));
+        let secs = start.elapsed().as_secs();
+        if secs != told {
+            told = secs;
+            hear(Heard::Clock(said.doing, secs, said.thought));
+        }
         if let Some(s) = child.try_wait().map_err(|e| e.to_string())? {
             break s;
         }
         let stop = job.cancel.load(Ordering::Relaxed);
-        if stop || start.elapsed() > REPLY_LIMIT {
+        // Codex says nothing while it reasons, so only the long limit holds for it.
+        let quiet = tool == "claude" && heard_at.elapsed() > QUIET_LIMIT;
+        if stop || quiet || start.elapsed() > REPLY_LIMIT {
             let _ = child.kill();
             let _ = child.wait();
             return Err(if stop {
                 "Stopped.".into()
+            } else if quiet {
+                format!(
+                    "{name} stopped answering: nothing came for five minutes. Send it again to retry."
+                )
             } else {
-                format!("{name} took more than ten minutes to answer.")
+                format!(
+                    "{name} took more than {} minutes to answer.",
+                    REPLY_LIMIT.as_secs() / 60
+                )
             });
         }
     };
@@ -983,14 +1064,12 @@ fn work(
     let step = Cell::new(0);
     let mut gets = 0;
     for turn in 0..MAX_TURNS {
-        tell(Event::Status(
-            if turn == 0 {
-                "Thinking it through"
-            } else {
-                "Looking at the result"
-            }
-            .into(),
-        ));
+        let base = if turn == 0 {
+            "Planning it".to_string()
+        } else {
+            format!("Round {}: checking the result", turn + 1)
+        };
+        tell(Event::Status(base.clone()));
         let prompt = if turn + 2 >= MAX_TURNS {
             format!("{talk}\n(You are almost out of turns: finish now with plain text.)")
         } else {
@@ -1028,8 +1107,17 @@ fn work(
                 f.1.push_str(&format!("{name}: {what}\n{kept}\n"));
                 tell(Event::StepDone(step, ok, what, out));
             }
+            Heard::Clock(doing, secs, thought) => {
+                let (what, time) = clock(&base, doing, secs, thought);
+                tell(Event::Clock(what, time));
+            }
         };
-        let reply = ask(job, &system, &prompt, dir, &seen, true, &hear)?;
+        let effort = if turn == 0 {
+            job.effort
+        } else {
+            lighter(job.effort)
+        };
+        let reply = ask(job, effort, &system, &prompt, dir, &seen, true, &hear)?;
         let (left, found) = found.into_inner();
         for (_, step, _, what) in left {
             tell(Event::StepDone(step, true, what, String::new()));
@@ -1224,7 +1312,16 @@ fn work(
             );
             let mut seen = pictures[..given].to_vec();
             seen.push(file.clone());
-            let mut verdict = ask(job, REVIEWER, &q, dir, &seen, false, &|_| {})?;
+            let mut verdict = ask(
+                job,
+                lighter(job.effort),
+                REVIEWER,
+                &q,
+                dir,
+                &seen,
+                false,
+                &|_| {},
+            )?;
             if let Some((what, _)) = fenced(&verdict, "look") {
                 let file = dir.join(format!("review-{turn}.png"));
                 let (shown, told) = shop
@@ -1236,7 +1333,16 @@ fn work(
                     seen.push(file);
                 }
                 q.push_str("\n\nNow give your verdict, without a block.");
-                verdict = ask(job, REVIEWER, &q, dir, &seen, false, &|_| {})?;
+                verdict = ask(
+                    job,
+                    lighter(job.effort),
+                    REVIEWER,
+                    &q,
+                    dir,
+                    &seen,
+                    false,
+                    &|_| {},
+                )?;
             }
             if !verdict.trim().starts_with("APPROVED") {
                 tell(Event::Say(Who::Reviewer, verdict.trim().to_string()));
@@ -1342,13 +1448,16 @@ mod tests {
             } else {
                 "-m m -c model_reasoning_effort=\"high\""
             };
-            assert_eq!(thinking(&job).join(" "), level);
+            assert_eq!(thinking(&job, job.effort).join(" "), level);
             assert!(
-                thinking(&Job {
-                    model: "",
-                    effort: "",
-                    ..job
-                })
+                thinking(
+                    &Job {
+                        model: "",
+                        effort: "",
+                        ..job
+                    },
+                    ""
+                )
                 .is_empty()
             );
             s
@@ -1378,6 +1487,46 @@ mod tests {
         assert!(matches!(&r.used[1], Used::Ended(id, true, s) if id == "a" && s == "text"));
         assert!(matches!(&r.used[3], Used::Ended(id, true, s) if id == "b" && s == "4.0 mm"));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn tells_what_it_is_doing_and_for_how_long() {
+        let mut r = Reply::default();
+        r.take(r#"{"type":"stream_event","event":{"type":"message_start"}}"#);
+        r.take(r#"{"type":"stream_event","event":{"type":"content_block_start","content_block":{"type":"thinking"}}}"#);
+        r.take(r#"{"type":"system","subtype":"thinking_tokens","estimated_tokens":3240}"#);
+        assert_eq!((r.doing, r.thought), ("thinking", 3240));
+        let at = |b: &str, d: &str, s, t| {
+            let (a, b) = clock(b, d, s, t);
+            format!("{a} {b}")
+        };
+        assert_eq!(
+            at("Planning it", r.doing, 134, r.thought),
+            "Planning it · thinking 2:14 · 3.2k tokens"
+        );
+        r.take(r#"{"type":"stream_event","event":{"type":"content_block_start","content_block":{"type":"text"}}}"#);
+        assert_eq!(
+            at("Round 2: checking the result", r.doing, 5, r.thought),
+            "Round 2: checking the result · writing 0:05"
+        );
+        assert_eq!(
+            at("Planning it", "", 61, 0),
+            "Planning it · waiting for the model 1:01"
+        );
+        // Codex's items.
+        let mut c = Reply::default();
+        c.take(r#"{"type":"item.started","item":{"type":"reasoning"}}"#);
+        assert_eq!(c.doing, "thinking");
+        // The plan keeps the chosen effort; checking rounds go no higher than high.
+        assert_eq!(
+            (
+                lighter("max"),
+                lighter("xhigh"),
+                lighter("high"),
+                lighter("")
+            ),
+            ("high", "high", "high", "")
+        );
     }
 
     #[test]

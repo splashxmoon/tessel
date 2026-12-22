@@ -112,7 +112,7 @@ export type Poll = {
   chat: {
     /** The chat on show, the one the agent works in, and one with an answer not seen yet. */
     id: string; title: string; work: { id: string; title: string } | null; news: { id: string; title: string } | null;
-    running: boolean; status: string; from: number; items: ChatItem[]; rev: number; script: string | null; draw: { id: number; script: string } | null;
+    running: boolean; status: string; clock?: string; from: number; items: ChatItem[]; rev: number; script: string | null; draw: { id: number; script: string } | null;
     /** The answer being written, the kind of block it is in, and a drawing's commands so far. */
     typing: string; kind: "" | "rhai" | "draft" | "flow"; sketching: string;
     /** The model being written: its text, the step on show, and the number of the picture of it. */

@@ -79,6 +79,8 @@ struct Flow {
 struct Chat {
     running: bool,
     status: String,
+    /// How long the agent has been at its status, and how much it has thought.
+    clock: String,
     chats: Chats,
     /// Bumped with each model an agent makes, so the editor picks it up.
     script_rev: u64,
@@ -894,6 +896,7 @@ impl App {
             c.sketching.clear();
             c.kind = "";
             c.status.clear();
+            c.clock.clear();
             let k = c.chats.work();
             match r {
                 Ok(text) => {
@@ -918,9 +921,11 @@ impl App {
             Event::Status(s) => {
                 // A new turn: nothing is being written yet.
                 (c.status, c.kind) = (s, "");
+                c.clock.clear();
                 c.typing.clear();
                 c.sketching.clear();
             }
+            Event::Clock(s, t) => (c.status, c.clock) = (s, t),
             Event::Typing(s) => c.typing = s,
             Event::Live(kind, body) => {
                 if c.kind != kind {
@@ -992,7 +997,7 @@ impl App {
                 .position(|i| i["state"] == "running")
                 .unwrap_or(here.items.len());
             let from = seen.min(changing).min(here.items.len());
-            json!({"running": c.running, "status": c.status, "from": from, "items": here.items[from..],
+            json!({"running": c.running, "status": c.status, "clock": c.clock, "from": from, "items": here.items[from..],
                    "id": here.id, "title": here.name(), "work": c.chats.working(), "news": c.chats.news(),
                    "rev": c.script_rev, "script": if c.script_rev > 0 { Some(&c.script) } else { None },
                    "draw": c.draw.as_ref().map(|(id, s)| json!({"id": id, "script": s})),

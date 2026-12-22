@@ -23,7 +23,7 @@ const DRAWINGS = [
   "Draw a flange: 100 mm across, a 40 mm bore and six 9 mm bolt holes, with dimensions",
   "Draw a floor plan of a 4 by 3 m room with a door and a window",
 ];
-const EFFORTS = [["", "Model default", "What the model does by itself."], ["low", "Low", "Quick, for small changes."], ["medium", "Medium", "Everyday parts."], ["high", "High", "Parts that fit together."], ["xhigh", "Extra high", "Mechanisms and assemblies."], ["max", "Max", "Slowest, and uses the most."]];
+const EFFORTS = [["", "Model default", "What the model does by itself."], ["low", "Low", "Quick, for small changes."], ["medium", "Medium", "Everyday parts."], ["high", "High", "Parts that fit together."], ["xhigh", "Extra high", "Mechanisms and assemblies. Plans slowly; checks at High."], ["max", "Max", "Slowest, and uses the most. Checks at High."]];
 
 /** A picture for each thing the agent does. */
 const STEPS: Record<string, ReactNode> = { Build: Icons.cube, Draw: Icons.pen, Airflow: Icons.wind, Inspect: Icons.eye, Download: Icons.save, "Search the web": Icons.search, "Read a page": Icons.globe, "Use a skill": Icons.book };
@@ -206,7 +206,7 @@ export function Chat({ items, chat, accounts, prefs, setPrefs, flat, draft, setD
             <pre>{tail.map((l, i) => <span key={i}>{l || " "}{"\n"}</span>)}</pre>
           </div>
         )}
-        {busy && !tail.length && <ThinkingLoader phases={[chat!.status || "Working"]} phase={0} variant="plain" size="sm" />}
+        {busy && !tail.length && <div className="working"><ThinkingLoader phases={[chat!.status || "Working"]} phase={0} variant="plain" size="sm" />{chat!.clock && <span className="working-clock">{chat!.clock}</span>}</div>}
         </div>
       </div>
       <footer className="chat-foot">

@@ -163,7 +163,7 @@ fn run() -> Result<(), String> {
             };
             let last = std::cell::RefCell::new(None);
             let end = agent::run(&job, &api::Bench::default(), &|e| match e {
-                agent::Event::Typing(_) | agent::Event::Live(..) => {}
+                agent::Event::Typing(_) | agent::Event::Live(..) | agent::Event::Clock(..) => {}
                 agent::Event::Status(s) => eprintln!("… {s}"),
                 agent::Event::Say(who, t) => eprintln!("{who:?}: {t}"),
                 agent::Event::Step(_, n, s, _) => eprintln!("→ {n}: {s}"),

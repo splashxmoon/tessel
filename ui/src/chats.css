@@ -83,3 +83,8 @@
 .chat .ideas button { min-height: 26px; padding: var(--s-1) var(--s-4); font-size: var(--t-2); }
 /* Code in a block has the block's ground, not a pill of its own. */
 .chat pre code { padding: 0; background: none; }
+
+/* The agent at work: its stage, then a quiet clock that ticks without moving the words. */
+.chat .working { display: flex; align-items: center; gap: var(--s-3); min-width: 0; }
+.chat .working .ui-tl { min-width: 0; }
+.chat .working-clock { flex: none; color: var(--aui-muted); font-size: var(--t-1); font-variant-numeric: tabular-nums; white-space: nowrap; }
