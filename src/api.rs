@@ -86,6 +86,9 @@ pub struct App {
     secrets: Secrets,
     model: Mutex<Option<Arc<Model>>>,
     pieces: Mutex<Arc<Vec<Mesh>>>,
+    /// What a tool in hand would make, shown before it is kept.
+    tried: Mutex<Option<Arc<Model>>>,
+    try_stop: Mutex<Arc<AtomicBool>>,
     pieces_stop: Mutex<Arc<AtomicBool>>,
     rev: AtomicU64,
     build_stop: Mutex<Arc<AtomicBool>>,
@@ -189,6 +192,8 @@ impl App {
             secrets,
             model: Default::default(),
             pieces: Default::default(),
+            tried: Default::default(),
+            try_stop: Default::default(),
             pieces_stop: Default::default(),
             rev: Default::default(),
             build_stop: Default::default(),
@@ -222,6 +227,7 @@ impl App {
         for s in [
             &self.build_stop,
             &self.pieces_stop,
+            &self.try_stop,
             &self.slice_stop,
             &self.flow_stop,
             &self.chat_stop,
@@ -286,6 +292,18 @@ impl App {
                 let info = model_json(&m);
                 let rev = self.show(m);
                 Ok(json!({"rev": rev, "model": info}))
+            }
+            // The same without keeping it: the model and its file stay as they are.
+            "try" => {
+                let src: String = arg(a, "script")?;
+                let stop = renew(&self.try_stop);
+                let m = script::build(&src, &HashMap::new(), stop.clone())?;
+                if stop.load(Ordering::Relaxed) {
+                    return Err("superseded".into());
+                }
+                let info = model_json(&m);
+                *lock(&self.tried) = Some(Arc::new(m));
+                Ok(info)
             }
             // Where each marked piece of a script ended up in the model.
             "pieces" => {
@@ -478,6 +496,11 @@ impl App {
                 for p in parts {
                     put(&mut out, &p.mesh);
                 }
+            }
+            "try" => {
+                let m = lock(&self.tried).clone().ok_or("Nothing is being tried.")?;
+                out.extend((m.parts.len() as u32).to_le_bytes());
+                m.parts.iter().for_each(|p| put(&mut out, &p.mesh));
             }
             // The marked pieces, in the order the "pieces" call listed them.
             "pieces" => {

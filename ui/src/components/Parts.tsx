@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { TOOLS } from "@/lib/tools";
 import { Button } from "@/components/ui/button";
 import { Dialog } from "@/components/ui/dialog";
 import { DropdownMenu, type DropdownMenuItem } from "@/components/ui/dropdown-menu";
@@ -12,7 +13,7 @@ import type { Handle, Unit, Viewport } from "@/lib/viewport";
 import { cap } from "./DesignPanel";
 import { Icons } from "./icons";
 
-export const SHAPES: [E.Shape, string][] = [["box", "Box"], ["cylinder", "Cylinder"], ["sphere", "Sphere"], ["tube", "Tube"]];
+export const SHAPES = TOOLS.filter((t) => t.group === "Create");
 export const COLOURS: [string, string][] = [["#7aa2d6", "Blue"], ["#e9a15f", "Orange"], ["#8fc79a", "Green"], ["#d78fb8", "Pink"], ["#d9c46e", "Yellow"], ["#9a8fe0", "Violet"], ["#c9ccd4", "Light grey"], ["#4a4d57", "Dark grey"]];
 const AXES = ["X", "Y", "Z"] as const;
 export const toUnit = (mm: number, u: Unit) => (u === "in" ? mm / 25.4 : mm);
@@ -25,6 +26,8 @@ type Ctx = {
   change: (src: string, label: string, pick?: string[]) => void;
   setSel: (l: number[]) => void; setHidden: (l: number[]) => void; setHandle: (h: Handle) => void;
   say: (t: string, bad?: boolean) => void;
+  /** Takes a tool in hand. */
+  start: (tool: string) => void;
 };
 export type Ask = { kind: "rename" | "pattern" | "colour"; list: number[] } | null;
 
@@ -102,7 +105,9 @@ export function useParts(c: Ctx) {
     const bad = found.find((f) => !f.ok);
     if (bad && !bad.ok) return c.say(bad.why, true);
     let src = c.script;
-    for (const t of found.map((f) => (f as { target: E.Target }).target).sort((a, b) => b.stmt.start - a.stmt.start)) src = E.remove(src, t);
+    // From the end of the script backwards, so that the places of the rest still hold.
+    const at = (t: E.Target) => (t.kind === "late" ? 1e9 + t.nth : t.stmt.start);
+    for (const t of found.map((f) => (f as { target: E.Target }).target).sort((a, b) => at(b) - at(a))) src = E.remove(src, t);
     c.change(src, `Deleted ${what(list)}`, []);
   };
   const combine = (list: number[], how: E.Combine) => {
@@ -112,20 +117,12 @@ export function useParts(c: Ctx) {
     const [a, ...rest] = list.map(said), others = rest.join(" and ");
     c.change(r.src, how === "join" ? `Joined ${a} and ${others}` : how === "cut" ? `Cut ${others} from ${a}` : `Kept where ${a} and ${others} overlap`, [names[list[0]] === "Model" ? "model" : names[list[0]]]);
   };
-  const add = (kind: E.Shape) => {
-    if (busy()) return;
-    const m = c.model, shown = m?.parts.map((_, i) => i).filter((i) => !c.hidden.includes(i)) ?? [];
-    const r = E.addShape(c.script, names, kind, m && shown.length ? m.min : null, m && shown.length ? m.max : null);
-    c.change(r.src, `Added a ${kind}`, [r.name]);
-    c.setHandle("move");
-  };
-
   /** The menu for parts: the same on a right-click in the view, in the list, and behind the More button. */
   const menu = (list: number[]): DropdownMenuItem[] => {
     const one = list.length === 1, i = list[0], off = c.locked, editable = list.every((j) => target(j));
-    const why = editable ? undefined : "Made in a loop or a function: change it in the script";
+    const tool = (id: string) => { const t = TOOLS.find((x) => x.id === id)!; return { label: t.label, icon: Icons[t.icon as "box"], onSelect: () => c.start(id) }; };
     return [
-      { label: "Move", icon: Icons.move, shortcut: "G", disabled: off || !editable, description: why, onSelect: () => c.setHandle("move") },
+      { label: "Move", icon: Icons.move, shortcut: "G", disabled: off || !editable, onSelect: () => c.setHandle("move") },
       { label: "Turn", icon: Icons.turn, shortcut: "R", disabled: off || !editable || !one, onSelect: () => c.setHandle("turn") },
       { label: "Scale", icon: Icons.scale, shortcut: "S", disabled: off || !editable || !one, onSelect: () => c.setHandle("scale") },
       { label: "Duplicate", icon: Icons.copy, shortcut: "⌘D", divider: true, disabled: off || !editable, onSelect: () => copies(list, "copy") },
@@ -134,7 +131,8 @@ export function useParts(c: Ctx) {
         { label: "Front to back, across Y", onSelect: () => copies(list, 1) },
         { label: "Top to bottom, across Z", onSelect: () => copies(list, 2) },
       ] },
-      { label: "Pattern", icon: Icons.pattern, disabled: off || !editable || !one, onSelect: () => setAsk({ kind: "pattern", list }) },
+      { label: "Arrange", icon: Icons.align, disabled: off || !editable, submenu: ["MOVE", "ROTATE", "SCALE", "ARRAY", "ARRAYPOLAR", "ALIGN", ...(one ? [] : ["DISTRIBUTE"]), "DROP"].map(tool) },
+      { label: "Change its shape", icon: Icons.round, disabled: off || !editable, submenu: ["PRESSPULL", "FILLET", "CHAMFER", "HOLE", "SHELL", "SLICE"].map(tool) },
       { label: "Combine", icon: Icons.join, disabled: off || list.length < 2, description: list.length < 2 ? "⇧-click to choose more" : undefined, submenu: [
         { label: "Join them", icon: Icons.join, onSelect: () => combine(list, "join") },
         { label: `Cut the others from ${list.length ? said(list[0]) : ""}`, icon: Icons.subtract, onSelect: () => combine(list, "cut") },
@@ -151,9 +149,9 @@ export function useParts(c: Ctx) {
       { label: "Delete", icon: Icons.trash, shortcut: "⌫", danger: true, divider: true, disabled: off || !editable, onSelect: () => remove(list) },
     ];
   };
-  const adds = (): DropdownMenuItem[] => SHAPES.map(([k, label]) => ({ label, icon: Icons[k], disabled: c.locked || !c.model, onSelect: () => add(k) }));
+  const adds = (): DropdownMenuItem[] => SHAPES.map((t) => ({ label: t.label, icon: Icons[t.icon as "box"], disabled: c.locked || !c.model, onSelect: () => c.start(t.id) }));
 
-  return { names, ask, setAsk, move, nudge, turn, scale, recolour, rename, copies, pattern, remove, combine, add, menu, adds, target, what };
+  return { names, ask, setAsk, move, nudge, turn, scale, recolour, rename, copies, pattern, remove, combine, menu, adds, target, what };
 }
 export type Parts = ReturnType<typeof useParts>;
 
@@ -234,7 +232,7 @@ export function PartBar({ parts, sel, handle, setHandle, snap, setSnap, unit, dr
           {AXES.map((a, k) => <Field key={a} axis={a} value={value(k)} unit={kind === "move" ? u : kind === "turn" ? "°" : "%"} onSet={(v) => set(k, v)} />)}
         </div>
       ) : (
-        <p className="part-bar-note">{locked ? "The agent is working on the model." : "Made in a loop or a function, so change it in the script or ask the agent."}</p>
+        <p className="part-bar-note">{locked ? "The agent is working on the model." : "Change this one in the script or ask the agent."}</p>
       )}
     </div>
   );

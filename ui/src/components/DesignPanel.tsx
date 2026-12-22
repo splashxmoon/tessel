@@ -9,8 +9,10 @@ import { length } from "@/lib/overlay";
 import type { Unit } from "@/lib/viewport";
 import { Editor } from "./Editor";
 import { Icons } from "./icons";
+import { Making } from "./Making";
 import { Section } from "./Section";
 import { Slider } from "./Slider";
+import type { Tools } from "./Tools";
 
 export type Tab = "sizes" | "script" | "versions" | "help";
 export type Version = { src: string; label: string; at: number; thumb?: string };
@@ -28,7 +30,7 @@ type Props = {
   live: Poll["chat"]["live"];
   /** The same, kept until the agent is done. */
   work: Poll["chat"]["live"];
-  agent: string;
+  agent: string; tools: Tools; onRow: (row: number) => void; row: number | null;
   onScript: (s: string) => void; onLive: (p: Param, v: number) => void; onCommit: (p: Param, v: number) => void;
   onReset: () => void; onFix: () => void; onCopy: (t: string, what: string) => void;
 };
@@ -86,6 +88,7 @@ export function DesignPanel(p: Props) {
               {!p.sel.length && !locked && <p className="note small">Click a part here or in the view to move it. ⇧‑click to choose more than one, right‑click for the rest.</p>}
             </Section>
           )}
+          {model && !error && <Making t={p.tools} script={script} sel={p.sel} locked={locked} onScript={p.onRow} />}
           {model && size && (
             <Section id="facts" title="Measures">
               <dl className="facts">
@@ -100,7 +103,7 @@ export function DesignPanel(p: Props) {
         </div>
       )}
       {tab === "script" && <>
-        <Editor value={live ? live.script : script} onChange={p.onScript} line={!live && line ? +line : null} readOnly={locked} follow={live ? live.row || null : null} />
+        <Editor value={live ? live.script : script} onChange={p.onScript} line={!live && line ? +line : !live ? p.row : null} readOnly={locked} follow={live ? live.row || null : null} />
         <footer className="strip" data-bad={(!!error && !live) || undefined}>
           <span title={error ?? undefined}>{live ? `Writing line ${live.script.split("\n").length}` : error ?? `Builds. ${script.split("\n").length} lines`}</span>
           {error && !live && !locked && <Button size="sm" variant="secondary" icon={Icons.spark} onClick={p.onFix}>Fix it</Button>}

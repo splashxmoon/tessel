@@ -48,7 +48,8 @@ WORKING ON A FACE OR AN EDGE (p = [x, y, z], a point on it where it is now; n = 
 PARTS AND MESSAGES
   part("lid", solid)   part("lid", solid, "#e08a3c")   print("text")
   made("leg", 2)              the second part named "leg" so far; redo("leg", 2, solid) puts another solid in its place (add a colour
-                              to change that too), drop_part("leg", 2) takes it out. The number can be left out for the first
+                              to change that too), drop_part("leg", 2) takes it out,
+                              rename_part("leg", 2, "back leg") names it. The number can be left out for the first
 
 LANGUAGE (Rhai)
   let x = 1.0;   x += 2.0;   if a > b { } else { }   for i in 0..6 { }   fn rib(h) { box(2, 20, h) }

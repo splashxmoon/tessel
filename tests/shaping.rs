@@ -342,3 +342,15 @@ fn marks_do_not_change_a_model() {
         assert!(!l.is_empty() || !a.contains("keep__"));
     }
 }
+
+/// What every tool of the Design tab writes builds
+/// (`TOOLS=dir node --test ui/src/lib/tools.test.ts`, then this with it set).
+#[test]
+fn what_the_tools_write_builds() {
+    let Ok(dir) = std::env::var("TOOLS") else {
+        return;
+    };
+    for f in std::fs::read_dir(dir).unwrap() {
+        ok(&std::fs::read_to_string(f.unwrap().path()).unwrap());
+    }
+}
