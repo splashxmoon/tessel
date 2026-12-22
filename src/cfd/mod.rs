@@ -1,8 +1,11 @@
 //! A wind tunnel on the CPU: a lattice-Boltzmann solver around a closed mesh.
 //!
 //! How it works:
-//! - D3Q19 lattice, regularised collision, Smagorinsky turbulence term above
-//!   Reynolds number 500, force on the body by momentum exchange.
+//! - D3Q19 lattice, regularised collision, force on the body by momentum
+//!   exchange.
+//! - Turbulence above Reynolds number 500: Smagorinsky's eddy viscosity in
+//!   the open flow, and in the cells that touch the body the WALE model with
+//!   a quarter of Smagorinsky's left on (see `WALE`).
 //! - Four to six grids inside each other, each with cells half the size of
 //!   the one around it (`ROOM`). The tunnel is 19 body lengths long and 12
 //!   wide, so its walls do not squeeze the flow; the fine cells are spent on
@@ -11,56 +14,77 @@
 //!   copy of the flow (the volumetric scheme of Rohde and others): a cell
 //!   beside a finer grid hands what it holds to the eight fine cells lying
 //!   in it, and takes back the average of what leaves the finer grid. Mass
-//!   and momentum crossing between grids are kept exactly. That is what lets
-//!   eddies leave a fine grid close behind the body: an earlier version set
-//!   the fine grid's edge to the smooth flow outside, which squashed them
-//!   and cost a cube a quarter of its drag.
+//!   and momentum crossing between grids are kept exactly.
 //! - The surface is where the mesh is, not where the cells are: each link
 //!   that crosses it bounces back from the true distance (Bouzidi).
-//! - The fluid's real viscosity is used up to a Reynolds number of about
-//!   40,000 per cell along the body. Boundary layers thinner than a cell are
-//!   not modelled: there is no wall function. One was tried (slip from
-//!   Spalding's law) and took a tenth off the drag of a cube, so it is out.
+//! - Friction (`surface.rs`). The cells are far thicker than a boundary
+//!   layer, so on a slender body the friction they give is their own, two
+//!   to four times the air's. There the drag's friction part is worked out
+//!   instead from the speed of the air along the skin, by the flat-plate
+//!   laws of Blasius and Prandtl with transition at a Reynolds number of
+//!   500,000 on the distance run. The flow itself is not changed by this,
+//!   and lift and side force stay as the cells gave them. `Options` can
+//!   switch it off or on.
+//! - The wind starts three percent askew and is straightened by the tunnel
+//!   within a few body lengths, so that wakes which shed eddies start to.
 //!
-//! How far to trust it, measured with this code (coefficients on the frontal
-//! area, air at 30 m/s unless the Reynolds number is given):
+//! How far to trust it, measured with this code by the ignored tests in
+//! `tests/cfd.rs` (air; coefficients on the frontal area unless said):
 //!
-//! | Case                                   | Cells | Here | Reference  |
-//! |----------------------------------------|-------|------|------------|
-//! | Sphere, Re 100, drag                   | 24    | 1.11 | 1.09       |
-//! | Sphere, Re 100,000, drag               | 48    | 0.49 | 0.47       |
-//! | The same                               | 96    | 0.53 | 0.47       |
-//! | Cube, face on, drag                    | 24    | 1.02 | 1.05       |
-//! | The same                               | 48    | 0.92 | 1.05       |
-//! | Square plate, face on, drag            | 48    | 1.11 | 1.17       |
-//! | Wing NACA 2412, 80 x 120 mm, 8 deg, lift | 60  | 1.44 | about 2.0  |
-//! | The same, lift                         | 120   | 1.92 | about 2.0  |
-//! | The same, lift                         | 168   | 2.11 | about 2.0  |
-//! | The same, drag                         | 60    | 0.61 | about 0.28 |
-//! | The same, drag                         | 120   | 0.48 | about 0.28 |
-//! | The same, drag                         | 168   | 0.43 | about 0.28 |
-//! | Spheroid 4 to 1, nose on, drag         | 96    | 0.34 | under 0.1  |
+//! | Case                                     | Cells | Here  | Reference    |
+//! |------------------------------------------|-------|-------|--------------|
+//! | Sphere, Re 10, drag                      | 24    | 4.36  | 4.15         |
+//! | Sphere, Re 100, drag                     | 24    | 1.11  | 1.09         |
+//! | Sphere, Re 1000, drag                    | 32    | 0.56  | 0.47         |
+//! | Sphere, Re 10,000, drag                  | 32    | 0.45  | 0.41         |
+//! | Sphere, Re 100,000, drag                 | 32    | 0.45  | 0.47         |
+//! | Cube, face on, drag                      | 30    | 1.03  | 1.05         |
+//! | Square plate, face on, drag              | 30    | 1.04  | 1.17         |
+//! | Spheroid 4 to 1, nose on, drag           | 96    | 0.12  | about 0.1    |
+//! | Flat plate edge on, friction (planform)  | 100   | 0.0093| 0.0103       |
+//! | Wing NACA 2412, 80 x 120 mm, 8 deg, lift | 120   | 1.95  | about 2.0    |
+//! | The same, drag                           | 120   | 0.39  | about 0.28   |
+//! | NACA 0012 wing, 0, 4, 8 deg, lift (planform) | 120 | 0.03, 0.15, 0.30 | 0, 0.15, 0.29 |
+//! | The same, drag (planform)                | 120   | 0.023, 0.031, 0.062 | 0.015, 0.020, 0.035 |
+//! | NACA 2412 wing, 0, 4, 8 deg, lift (planform) | 120 | 0.07, 0.16, 0.33 | 0.08, 0.22, 0.37 |
+//! | The same, drag (planform)                | 120   | 0.029, 0.035, 0.073 | 0.016, 0.027, 0.047 |
+//! | Cylinder 8 diameters long, Re 150, Strouhal | 80 | 0.12  | 0.13 to 0.18 |
+//! | Ahmed body, 25 degree slant, drag        | 96    | 0.44  | 0.285        |
+//! | Ahmed body, 35 degree slant, drag        | 96    | 0.44  | 0.26         |
 //!
 //! Cells are along the longest side. The cube's reference is Hoerner's, from
-//! a test on a floor, so it is a weak one, and the two cube runs show how
-//! much such a figure moves from run to run. The wing's are from lifting
-//! line theory for its span, not from a tunnel.
+//! a test on a floor, so it is a weak one. The wings' are Helmbold's formula
+//! for their aspect ratio of 1.5 with a section drag of 0.015, not a tunnel.
 //!
-//! So: blunt and sharp-edged bodies come out within about 5 to 10%. A wing's
-//! lift is within about 5% once it has some 15 cells across its thickness
-//! (the report says how many it had). The drag of slender, streamlined bodies
-//! is not to be trusted: half as high again for the wing at best, three
-//! times too high for the spheroid, because the friction of a boundary layer
-//! thinner than a cell is overstated and the flow lets go of the tail too
-//! early. Nothing here knows about transition: the drop in a sphere's drag
-//! near Reynolds number 300,000 is not predicted, and where the flow leaves
-//! a smooth blunt body depends on the cells (see the two sphere runs). High
-//! Reynolds number runs are unsteady and need three passes or more;
-//! `Report::settled` says when the average had not settled.
+//! So: blunt and sharp-edged bodies come out within about 5 to 10%, a
+//! sphere within 20% at any Reynolds number below its drag crisis. A wing's
+//! lift is within about 5 to 10% once it has some 12 cells across its
+//! thickness (the report says how many it had, and withholds the figures
+//! when it had fewer). The drag of slender bodies is the weak spot still:
+//! half as high again for a wing, because the boundary layer the cells can
+//! carry is thicker than the real one and so the pressure does not recover
+//! at the tail. Also not right yet:
+//! - Nothing knows about transition beyond the friction laws: the drop in
+//!   a sphere's drag near Reynolds number 300,000 is not predicted, and the
+//!   two slants of Ahmed's body, whose flow differs in kind, give one drag.
+//! - Above Reynolds number 500 or so the beat of a wake is drowned by the
+//!   shear layers rolling up at the scale of the cells, so `Report::strouhal`
+//!   is to be trusted at low Reynolds numbers only.
+//! - A gap to the floor of fewer than four cells chokes, and the body is
+//!   lifted by it. The report says so and withholds the lift.
+//! - Fast air: the run is of air that cannot be squeezed. From Mach 0.3 to
+//!   0.7 pressures are scaled by Prandtl and Glauert's rule; above 0.7 the
+//!   coefficients are withheld, because shock waves are not modelled.
+//!
+//! High Reynolds number runs are unsteady and need three passes or more;
+//! `Report::settled` says when the average had not settled, and `cd_error`
+//! how sure it is. `grid_study` runs three grids and gives Roache's grid
+//! convergence index.
 //!
 //! - Besides drag, lift and side force the report gives the force as a
-//!   vector, its moment about the middle of the body and the point it acts
-//!   through, all in model axes: what a mount, hinge or servo has to hold.
+//!   vector, its moment about the middle of the body or a chosen point, and
+//!   the point it acts through, all in model axes: what a mount, hinge or
+//!   servo has to hold.
 //! - The floor moves with the wind. Above Reynolds number 500 it is also free
 //!   of friction (see `Level::slippery`). The ground a body stands on counts
 //!   as undisturbed pressure underneath it, which adds to the lift.
