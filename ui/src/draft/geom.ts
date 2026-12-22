@@ -1,20 +1,24 @@
 /** Exact 2D drafting geometry. Millimetres, radians, y up. Nothing here changes its input. */
 export type P = [number, number];
-type Base = { id: number; layer: string; /** null: the layer's */ color: string | null; ltype: string | null; lw: number | null };
+type Base = { id: number; layer: string; /** null: the layer's */ color: string | null; ltype: string | null; lw: number | null; /** Dash size of this object alone. */ lts?: number; /** Objects with the same number are picked together. */ grp?: number };
+/** A named point of another object, which this one follows. */
+export type Tie = [id: number, at: string];
+/** Where text sits on its point: top, middle or baseline, then left, centre or right. */
+export type Just = "L" | "C" | "R" | "ML" | "MC" | "MR" | "TL" | "TC" | "TR";
 export type Shape =
   | { t: "line"; a: P; b: P }
-  | { t: "xline"; a: P; b: P }
+  | { t: "xline"; a: P; b: P; ray?: boolean }
   | { t: "circle"; c: P; r: number }
   | { t: "arc"; c: P; r: number; s: number; e: number }
   | { t: "ellipse"; c: P; major: P; ratio: number; s: number; e: number }
-  | { t: "pline"; pts: P[]; bulge: number[]; closed: boolean }
+  | { t: "pline"; pts: P[]; bulge: number[]; closed: boolean; /** Drawn width in drawing units. */ w?: number }
   | { t: "spline"; pts: P[]; closed: boolean }
   | { t: "point"; at: P }
-  | { t: "text"; at: P; h: number; rot: number; text: string }
-  | { t: "leader"; pts: P[]; text: string; h: number }
-  | { t: "dim"; kind: "linear" | "aligned" | "radius" | "diameter" | "angular"; a: P; b: P; c?: P; at: P; h: number; text?: string }
-  | { t: "hatch"; loops: P[][]; pattern: string; scale: number; angle: number }
-  | { t: "insert"; name: string; at: P; scale: number; rot: number; flip: boolean };
+  | { t: "text"; at: P; h: number; rot: number; text: string; just?: Just; /** Wraps at this width. */ w?: number; /** A blank to fill in when its symbol is placed. */ tag?: string; prompt?: string }
+  | { t: "leader"; pts: P[]; text: string; h?: number; style?: string; tie?: { a?: Tie } }
+  | { t: "dim"; kind: "linear" | "aligned" | "radius" | "diameter" | "angular" | "ordinate" | "arc"; a: P; b: P; c?: P; at: P; /** Own text height; else the style's. */ h?: number; text?: string; style?: string; /** Fixed direction of a linear one. */ rot?: number; /** Text moved here by hand. */ txt?: P; tie?: { a?: Tie; b?: Tie; c?: Tie } }
+  | { t: "hatch"; loops: P[][]; pattern: string; scale: number; angle: number; tie?: { ids: number[]; seed?: P } }
+  | { t: "insert"; name: string; at: P; scale: number; rot: number; flip: boolean; attrs?: Record<string, string> };
 export type Ent = Base & Shape;
 export type Seg = { k: "l"; a: P; b: P } | { k: "a"; c: P; r: number; s: number; sweep: number };
 export type Box = [number, number, number, number];
@@ -76,7 +80,7 @@ const lines = (p: P[]): Seg[] => p.slice(1).map((b, i) => ({ k: "l", a: p[i], b 
 export function segs(e: Shape): Seg[] {
   switch (e.t) {
     case "line": return [{ k: "l", a: e.a, b: e.b }];
-    case "xline": { const d = mul(unit(sub(e.b, e.a)), 1e6); return [{ k: "l", a: sub(e.a, d), b: add(e.a, d) }]; }
+    case "xline": { const d = mul(unit(sub(e.b, e.a)), 1e6); return [{ k: "l", a: e.ray ? e.a : sub(e.a, d), b: add(e.a, d) }]; }
     case "circle": return [{ k: "a", c: e.c, r: e.r, s: 0, sweep: TAU }];
     case "arc": return [{ k: "a", c: e.c, r: e.r, s: e.s, sweep: turn(e.s, e.e) }];
     case "ellipse": { const w = turn(e.s, e.e); return lines(Array.from({ length: ELL + 1 }, (_, i) => ellipseAt(e, e.s + (w * i) / ELL))); }
@@ -87,7 +91,8 @@ export function segs(e: Shape): Seg[] {
   }
 }
 export const isClosed = (e: Shape) => e.t === "circle" || (e.t === "ellipse" && turn(e.s, e.e) > TAU - 1e-6) || ((e.t === "pline" || e.t === "spline") && e.closed);
-export const isCurve = (e: Shape) => segs(e).length > 0 && e.t !== "leader";
+const CURVES = new Set(["line", "xline", "circle", "arc", "ellipse", "pline", "spline"]);
+export const isCurve = (e: Shape) => CURVES.has(e.t);
 
 /** Points along a segment, close enough to look and cut round. */
 export function flatSeg(s: Seg, tol = 0.02): P[] {
@@ -154,8 +159,10 @@ export function boxOf(p: P[]): Box {
 }
 export const boxHit = (a: Box, b: Box, m = 0) => a[0] <= b[2] + m && b[0] <= a[2] + m && a[1] <= b[3] + m && b[1] <= a[3] + m;
 export function intersect(a: Shape, b: Shape): P[] {
-  const out: P[] = [], B = segs(b).map((s) => [s, segBox(s)] as const);
-  for (const x of segs(a)) { const bx = segBox(x); for (const [y, by] of B) if (boxHit(bx, by, 1e-6)) for (const p of meet(x, y)) if (!out.some((q) => same(p, q))) out.push(p); }
+  const out: P[] = [], S = segs(a);
+  if (!S.length) return out;
+  const near = segs(b), B = near.map((s) => [s, segBox(s)] as const);
+  for (const x of S) { const bx = segBox(x); for (const [y, by] of B) if (boxHit(bx, by, 1e-6)) for (const p of meet(x, y)) if (!out.some((q) => same(p, q))) out.push(p); }
   return out;
 }
 const segBox = (s: Seg): Box => (s.k === "l" ? boxOf([s.a, s.b]) : [s.c[0] - s.r, s.c[1] - s.r, s.c[0] + s.r, s.c[1] + s.r]);
@@ -198,14 +205,22 @@ export function move<T extends Shape>(e: T, m: Move): T {
       case "circle": return { ...x, c: f(x.c), r: x.r * k };
       case "arc": return { ...x, c: f(x.c), r: x.r * k, s: norm(rot(m.flip ? x.e : x.s)), e: norm(rot(m.flip ? x.s : x.e)) };
       case "ellipse": return { ...x, c: f(x.c), major: sub(f(add(x.c, x.major)), f(x.c)), s: m.flip ? norm(-x.e) : x.s, e: m.flip ? norm(-x.s) || TAU : x.e };
-      case "pline": return { ...x, pts: x.pts.map(f), bulge: m.flip ? x.bulge.map((b) => -b) : x.bulge };
+      case "pline": return { ...x, pts: x.pts.map(f), bulge: m.flip ? x.bulge.map((b) => -b) : x.bulge, ...(x.w ? { w: x.w * k } : {}) };
       case "spline": return { ...x, pts: x.pts.map(f) };
-      case "leader": return { ...x, pts: x.pts.map(f), h: x.h * k };
+      case "leader": return { ...x, pts: x.pts.map(f), ...(x.h ? { h: x.h * k } : {}) };
       case "point": return { ...x, at: f(x.at) };
       // Mirrored text stays readable, as with MIRRTEXT 0.
-      case "text": return { ...x, at: f(x.at), h: x.h * k, rot: m.flip ? x.rot : norm(x.rot + r) };
-      case "dim": return { ...x, a: f(x.a), b: f(x.b), c: x.c && f(x.c), at: f(x.at) };
-      case "hatch": return { ...x, loops: x.loops.map((l) => l.map(f)), scale: x.scale * k, angle: rot(x.angle) };
+      case "text": {
+        const n = { ...x, at: f(x.at), h: x.h * k, ...(x.w ? { w: x.w * k } : {}) };
+        if (!m.flip) return { ...n, rot: norm(x.rot + r) };
+        const d = norm(r - x.rot), turned = d > Math.PI / 2 + 1e-9 && d <= 1.5 * Math.PI + 1e-9, j = x.just ?? "L";
+        if (turned) return { ...n, rot: norm(d + Math.PI), just: (j.slice(0, -1) + ({ L: "R", C: "C", R: "L" } as Record<string, string>)[j.at(-1)!]) as Just };
+        // Flipped top to bottom: the words keep their place, not their baseline.
+        const up = j[0] === "M" && j.length > 1 ? 0 : j[0] === "T" && j.length > 1 ? 1 : -1;
+        return { ...n, rot: d, at: add(n.at, mul(left([Math.cos(d), Math.sin(d)]), up * (textRows(n).length * 1.5 - 0.5) * n.h)) };
+      }
+      case "dim": return { ...x, a: f(x.a), b: f(x.b), ...(x.c ? { c: f(x.c) } : {}), at: f(x.at), ...(x.txt ? { txt: f(x.txt) } : {}), ...(x.rot !== undefined ? { rot: rot(x.rot) } : x.kind === "linear" ? { rot: rot(upright(x) ? Math.PI / 2 : 0) } : {}), ...((x.kind === "angular" || x.kind === "arc") && m.flip ? { a: f(x.b), b: f(x.a), ...(x.tie ? { tie: { ...x.tie, a: x.tie.b, b: x.tie.a } } : {}) } : {}) };
+      case "hatch": return { ...x, loops: x.loops.map((l) => l.map(f)), scale: x.scale * k, angle: rot(x.angle), ...(x.tie ? { tie: { ...x.tie, ...(x.tie.seed ? { seed: f(x.tie.seed) } : {}) } } : {}) };
       case "insert": return { ...x, at: f(x.at), scale: x.scale * k, rot: norm(rot(x.rot)), flip: x.flip !== m.flip };
     }
   })();
@@ -217,7 +232,7 @@ export function unpack(e: Extract<Ent, { t: "insert" }>, blocks: Blocks): Ent[] 
   if (!b) return [];
   const a = Math.cos(e.rot) * e.scale, s = Math.sin(e.rot) * e.scale, o = go({ a, b: s, x: 0, y: 0, flip: e.flip }, b.base);
   const m: Move = { a, b: s, x: e.at[0] - o[0], y: e.at[1] - o[1], flip: e.flip };
-  return b.ents.map((x) => ({ ...move(x, m), color: x.color ?? e.color, layer: x.layer === "0" ? e.layer : x.layer }));
+  return b.ents.map((x) => ({ ...move(x.t === "text" && x.tag ? { ...x, text: e.attrs?.[x.tag] ?? x.text } : x, m), color: x.color ?? e.color, layer: x.layer === "0" ? e.layer : x.layer }));
 }
 
 /** Points that can be dragged to change an entity. */
@@ -231,8 +246,8 @@ export function grips(e: Shape): P[] {
     case "pline": return [...e.pts, ...segs(e).map((s) => segAt(s, 0.5))];
     case "spline": case "leader": return e.pts;
     case "point": case "text": case "insert": return [e.at];
-    case "dim": return [e.a, e.b, e.at, ...(e.c ? [e.c] : [])];
-    case "hatch": return [];
+    case "dim": return [e.a, e.b, e.at, e.c ?? e.at, dimText(e)];
+    case "hatch": return e.loops.length ? [middle(e.loops[0])] : [];
   }
 }
 export function dragGrip<T extends Shape>(e: T, i: number, to: P): T {
@@ -256,12 +271,13 @@ export function dragGrip<T extends Shape>(e: T, i: number, to: P): T {
       }
       case "spline": case "leader": return { ...x, pts: set(x.pts, i) };
       case "point": case "text": case "insert": return { ...x, at: to };
-      case "dim": return i === 0 ? { ...x, a: to } : i === 1 ? { ...x, b: to } : i === 2 ? { ...x, at: to } : { ...x, c: to };
-      case "hatch": return x;
+      case "dim": return i === 0 ? { ...x, a: to } : i === 1 ? { ...x, b: to } : i === 2 ? { ...x, at: to } : i === 3 ? { ...x, c: to } : { ...x, txt: to };
+      case "hatch": { const { tie: _, ...free } = x; return move(free as Shape, shift(sub(to, middle(x.loops[0])))); }
     }
   })();
   return n as T;
 }
+const middle = (p: P[]): P => { const b = boxOf(p); return [(b[0] + b[2]) / 2, (b[1] + b[3]) / 2]; };
 export function arc3(a: P, b: P, c: P): Extract<Shape, { t: "arc" }> | null {
   const d = 2 * cross(sub(b, a), sub(c, a));
   if (Math.abs(d) < 1e-9) return null;
@@ -288,7 +304,7 @@ export function piece(e: Shape, from: number, to: number): Shape | null {
     bulge.push(s.k === "a" ? Math.tan((s.sweep * (b - a)) / 4) : 0);
     if (i + 1 >= to - 1e-9) pts.push(segAt(s, b));
   }
-  return pts.length > 1 ? { t: "pline", pts, bulge, closed: false } : null;
+  return pts.length > 1 ? { t: "pline", pts, bulge, closed: false, ...(e.t === "pline" && e.w ? { w: e.w } : {}) } : null;
 }
 function cuts(e: Shape, others: Shape[]): number[] {
   const n = segs(e).length, closed = isClosed(e), out: number[] = [];
@@ -378,7 +394,7 @@ export function offset(e: Shape, d: number, side: P): Shape | null {
   });
   // A side that came out backwards means the shape has closed up.
   if (kept.every(({ from, to }, j) => to.k === "l" && from.k === "l" && dot(sub(pts[(j + 1) % pts.length], pts[j]), sub(from.b, from.a)) <= 0)) return null;
-  return { t: "pline", pts, bulge, closed };
+  return { t: "pline", pts, bulge, closed, ...(e.t === "pline" && e.w ? { w: e.w } : {}) };
 }
 
 type Pick = { e: Shape; p: P };
@@ -392,6 +408,13 @@ function endAt(e: Shape, pick: P, q: P): Shape {
 export function fillet(x: Pick, y: Pick, r: number): { a: Shape; b: Shape; arc: Shape | null } | null {
   const s = single(x.e), t = single(y.e);
   if (!s || !t) return null;
+  if (s.k === "l" && t.k === "l" && Math.abs(cross(unit(sub(s.b, s.a)), unit(sub(t.b, t.a)))) < 1e-9) {
+    // Side by side: a half circle closes the ends nearest the first pick, whatever the radius.
+    const p = dist(x.p, s.a) < dist(x.p, s.b) ? s.a : s.b, u = unit(sub(t.b, t.a)), q = add(t.a, mul(u, dot(sub(p, t.a), u))), d = dist(p, q);
+    if (d < 1e-9) return null;
+    const o = mid(p, q), out = sub(p, p === s.a ? s.b : s.a), a = angle(o, p), ccw = cross(sub(p, o), out) > 0;
+    return { a: x.e, b: endAt(y.e, dist(y.p, q) < 1e-9 ? mid(t.a, t.b) : y.p, q), arc: { t: "arc", c: o, r: d / 2, s: norm(ccw ? a : a + Math.PI), e: norm(ccw ? a + Math.PI : a) } };
+  }
   if (r < 1e-9) {
     const q = meet(s, t, true, true).sort((a, b) => dist(a, x.p) + dist(a, y.p) - dist(b, x.p) - dist(b, y.p))[0];
     return q ? { a: endAt(x.e, x.p, q), b: endAt(y.e, y.p, q), arc: null } : null;
@@ -433,24 +456,28 @@ export function cornersOf(e: Extract<Shape, { t: "pline" }>, size: number, round
 // ---- Joining, exploding, boundaries ----
 
 export function join(list: Shape[]): Shape[] {
-  const open = list.filter((e) => ["line", "arc", "pline"].includes(e.t) && !isClosed(e)).map((e) => segs(e)), out: Shape[] = list.filter((e) => !["line", "arc", "pline"].includes(e.t) || isClosed(e));
+  const fits = (e: Shape) => ["line", "arc", "pline"].includes(e.t) && !isClosed(e), open = list.filter(fits).map((e) => segs(e)).filter((r) => r.length), out: Shape[] = list.filter((e) => !fits(e));
   const back = (s: Seg[]): Seg[] => [...s].reverse().map((g) => (g.k === "l" ? { k: "l", a: g.b, b: g.a } : { ...g, s: g.s + g.sweep, sweep: -g.sweep }));
-  while (open.length) {
-    let run = open.shift()!;
-    for (let more = true; more; ) {
-      more = false;
-      const tip = segAt(run[run.length - 1], 1), root = segAt(run[0], 0);
-      for (let i = 0; i < open.length; i++) {
-        const o = open[i], a = segAt(o[0], 0), b = segAt(o[o.length - 1], 1);
-        const next = same(a, tip, 1e-4) ? [...run, ...o] : same(b, tip, 1e-4) ? [...run, ...back(o)] : same(b, root, 1e-4) ? [...o, ...run] : same(a, root, 1e-4) ? [...back(o), ...run] : null;
-        if (next) { run = next; open.splice(i, 1); more = true; break; }
-      }
+  const tol = 1e-4, cell = (p: P, i = 0, j = 0) => `${Math.floor(p[0] / 1e-3) + i},${Math.floor(p[1] / 1e-3) + j}`, ends = new Map<string, number[]>(), used = new Set<number>();
+  const from = (r: Seg[]) => segAt(r[0], 0), to = (r: Seg[]) => segAt(r[r.length - 1], 1);
+  open.forEach((r, i) => { for (const p of [from(r), to(r)]) { const k = cell(p), l = ends.get(k); if (l) l.push(i); else ends.set(k, [i]); } });
+  const next = (p: P): Seg[] | null => {
+    for (let i = -1; i <= 1; i++) for (let j = -1; j <= 1; j++) for (const n of ends.get(cell(p, i, j)) ?? []) {
+      if (used.has(n)) continue;
+      if (same(from(open[n]), p, tol)) { used.add(n); return open[n]; }
+      if (same(to(open[n]), p, tol)) { used.add(n); return back(open[n]); }
     }
-    const closed = run.length > 1 && same(segAt(run[0], 0), segAt(run[run.length - 1], 1), 1e-4);
-    const pts = run.map((s) => segAt(s, 0));
-    if (!closed) pts.push(segAt(run[run.length - 1], 1));
+    return null;
+  };
+  open.forEach((first, i) => {
+    if (used.has(i)) return;
+    used.add(i);
+    let run = first; const shut = () => run.length > 1 && same(from(run), to(run), tol);
+    for (const way of [0, 1]) { const more: Seg[] = []; for (let tip = to(run), n; !shut() && (n = next(tip)); ) { more.push(...n); tip = to(n); if (same(tip, from(run), tol)) break; } run = [...run, ...more]; if (!way || !shut()) run = back(run); }
+    const closed = shut(), pts = run.map((s) => segAt(s, 0));
+    if (!closed) pts.push(to(run));
     out.push({ t: "pline", pts, bulge: run.map((s) => (s.k === "a" ? Math.tan(s.sweep / 4) : 0)), closed });
-  }
+  });
   return out;
 }
 export const loose = (s: Seg): Shape => (s.k === "l" ? { t: "line", a: s.a, b: s.b } : { t: "arc", c: s.c, r: s.r, s: norm(s.sweep > 0 ? s.s : s.s + s.sweep), e: norm(s.sweep > 0 ? s.s + s.sweep : s.s) });
@@ -460,18 +487,19 @@ export function boundary(at: P, ents: Shape[]): P[][] | null {
   // Cut every edge where another crosses it.
   const raw: [P, P][] = [];
   for (const e of ents) if (e.t !== "xline" && isCurve(e)) { const f = flatten(e, 0.01); for (let i = 1; i < f.length; i++) raw.push([f[i - 1], f[i]]); }
-  if (raw.length > 20000) return null;
+  if (raw.length > 200000) return null;
   const order = raw.map((s) => ({ s, b: boxOf(s) })).sort((x, y) => x.b[0] - y.b[0]), split = order.map(() => [0, 1]);
   for (let i = 0; i < order.length; i++) for (let j = i + 1; j < order.length && order[j].b[0] <= order[i].b[2] + 1e-6; j++) {
     if (!boxHit(order[i].b, order[j].b, 1e-6)) continue;
     const x: Seg = { k: "l", a: order[i].s[0], b: order[i].s[1] }, y: Seg = { k: "l", a: order[j].s[0], b: order[j].s[1] };
     for (const p of meet(x, y)) { split[i].push(nearSeg(x, p).t); split[j].push(nearSeg(y, p).t); }
   }
-  const nodes: P[] = [], key = new Map<string, number>(), links: Set<number>[] = [];
+  const nodes: P[] = [], key = new Map<number, number>(), links: Set<number>[] = [];
   const node = (p: P) => {
     const [x, y] = [Math.round(p[0] * 1e3), Math.round(p[1] * 1e3)];
-    for (let i = -1; i <= 1; i++) for (let j = -1; j <= 1; j++) { const k = key.get(`${x + i},${y + j}`); if (k !== undefined && dist(nodes[k], p) < 1.5e-3) return k; }
-    key.set(`${x},${y}`, nodes.length); links.push(new Set()); return nodes.push(p) - 1;
+    const own = key.get(x * 0x4000000 + y); if (own !== undefined && dist(nodes[own], p) < 1.5e-3) return own;
+    for (let i = -1; i <= 1; i++) for (let j = -1; j <= 1; j++) { const k = key.get((x + i) * 0x4000000 + y + j); if (k !== undefined && dist(nodes[k], p) < 1.5e-3) return k; }
+    key.set(x * 0x4000000 + y, nodes.length); links.push(new Set()); return nodes.push(p) - 1;
   };
   order.forEach(({ s }, i) => {
     const ids = split[i].sort((a, b) => a - b).map((t) => node([s[0][0] + (s[1][0] - s[0][0]) * t, s[0][1] + (s[1][1] - s[0][1]) * t]));
@@ -522,64 +550,268 @@ export function hatchLines(h: Extract<Shape, { t: "hatch" }>): [P, P][] {
   return out;
 }
 
+// ---- Text ----
+
+export const textWidth = (s: string, h: number) => Math.max(...s.split("\n").map((l) => l.length)) * h * 0.78;
+/** The lines of a text, wrapped at its width. */
+export function textRows(t: { text: string; h: number; w?: number }): string[] {
+  const rows = t.text.split("\n");
+  if (!t.w) return rows;
+  const most = Math.max(1, Math.floor(t.w / (t.h * 0.78)));
+  return rows.flatMap((r) => { const o = [""]; for (const w of r.split(" ")) { const l = o.at(-1)!; if (l && l.length + 1 + w.length > most) o.push(w); else o[o.length - 1] = l ? `${l} ${w}` : w; } return o; });
+}
+/** Words to draw: `at` is on the first baseline; align is 0 left, 0.5 centre, 1 right. */
+export type Words = { at: P; h: number; rot: number; text: string; align?: number };
+export function layText(t: Extract<Shape, { t: "text" }>): Words {
+  const rows = textRows(t), j = t.just ?? "L", tall = t.h * (1 + (rows.length - 1) * 1.5), down = j.length < 2 ? 0 : j[0] === "T" ? t.h : t.h - tall / 2;
+  return { at: add(t.at, polar([0, 0], t.rot - Math.PI / 2, down)), h: t.h, rot: t.rot, text: rows.join("\n"), align: { L: 0, C: 0.5, R: 1 }[j.at(-1) as "L"] };
+}
+/** The corners round some words; the width is an estimate. */
+export function wordsBox(t: Words): P[] {
+  const w = textWidth(t.text, t.h), x = -w * (t.align ?? 0), low = -(t.text.split("\n").length - 1) * t.h * 1.5, m = spin([0, 0], t.rot);
+  return ([[x, low], [x + w, low], [x + w, t.h], [x, t.h]] as P[]).map((p) => add(t.at, go(m, p)));
+}
+
 // ---- Dimensions ----
 
-export type Drawn = { lines: P[][]; fills: P[][]; text?: { at: P; h: number; rot: number; text: string } };
+export type Drawn = { lines: P[][]; fills: P[][]; text?: Words };
+export type LengthKind = "decimal" | "fraction" | "feet";
+export type DimStyle = {
+  /** Text height, arrow size, gap at the object and length past the line. */
+  h: number; arrow: number; gap: number; past: number;
+  head: "arrow" | "open" | "tick" | "dot" | "none"; over: boolean;
+  prec: number; aprec: number; kind: LengthKind; zeros: boolean; pre: string; post: string;
+  /** Measured sizes are multiplied by `times`; everything drawn, by `all`. */
+  times: number; all: number;
+  tol: "none" | "equal" | "apart" | "limits"; up: number; low: number;
+};
+export const STANDARD: DimStyle = { h: 3.5, arrow: 3.5, gap: 1.4, past: 1.75, head: "arrow", over: true, prec: 2, aprec: 1, kind: "decimal", zeros: false, pre: "", post: "", times: 1, all: 1, tol: "none", up: 0.1, low: 0.1 };
+/** What entities need to know about the drawing to be drawn. */
+export type Look = { dims?: Record<string, DimStyle>; ptype?: number; psize?: number };
 export const fmt = (n: number, d = 2) => (Math.round(n * 10 ** d) / 10 ** d).toString();
-export function measure(e: Extract<Shape, { t: "dim" }>): number {
-  if (e.kind === "aligned") return dist(e.a, e.b);
-  if (e.kind === "radius") return dist(e.a, e.b);
+/** A length as people write it. Fractions are of an inch, to the nearest 1 / 2^prec. */
+export function sayLength(n: number, prec = 2, kind: LengthKind = "decimal", zeros = false): string {
+  if (kind === "decimal") return zeros ? n.toFixed(prec) : fmt(n, prec);
+  const part = 2 ** Math.min(8, Math.max(0, prec)), all = Math.round(Math.abs(n) * part), sign = n < 0 && all ? "-" : "";
+  let feet = 0, whole = Math.floor(all / part), top = all % part, low = part;
+  while (top && top % 2 === 0) { top /= 2; low /= 2; }
+  if (kind === "feet") { feet = Math.floor(whole / 12); whole %= 12; }
+  const inch = top ? `${whole ? `${whole} ` : ""}${top}/${low}` : `${whole}`;
+  return kind === "feet" ? `${sign}${feet}'-${top && !whole ? "0 " : ""}${inch}"` : `${sign}${inch}`;
+}
+type Dim = Extract<Shape, { t: "dim" }>;
+export function measure(e: Dim): number {
+  if (e.kind === "aligned" || e.kind === "radius") return dist(e.a, e.b);
   if (e.kind === "diameter") return dist(e.a, e.b) * 2;
+  if (e.kind === "arc") return turn(angle(e.c!, e.a), angle(e.c!, e.b)) * dist(e.c!, e.a);
+  if (e.kind === "ordinate") { const o = e.c ?? [0, 0]; return ordinateX(e) ? e.a[0] - o[0] : e.a[1] - o[1]; }
   if (e.kind === "angular") { const s = angle(e.c!, e.a), w = norm(angle(e.c!, e.b) - s), on = norm(angle(e.c!, e.at) - s) <= w; return ((on ? w : TAU - w) * 180) / Math.PI; }
+  if (e.rot !== undefined) return Math.abs(dot(sub(e.b, e.a), [Math.cos(e.rot), Math.sin(e.rot)]));
   return upright(e) ? Math.abs(e.a[1] - e.b[1]) : Math.abs(e.a[0] - e.b[0]);
 }
+/** An ordinate pulled up or down reads X; pulled sideways, Y. */
+export const ordinateX = (e: Dim) => (e.rot !== undefined ? e.rot === 0 : Math.abs(e.at[1] - e.a[1]) >= Math.abs(e.at[0] - e.a[0]));
 /** A linear dimension measures height when it is pulled out sideways. */
-function upright(e: { a: P; b: P; at: P }) {
+export function upright(e: { a: P; b: P; at: P }) {
   const b = boxOf([e.a, e.b]), dx = Math.max(b[0] - e.at[0], e.at[0] - b[2], 0), dy = Math.max(b[1] - e.at[1], e.at[1] - b[3], 0);
   return dx === dy ? b[3] - b[1] > b[2] - b[0] : dx > dy;
 }
-const arrow = (tip: P, dir: P, h: number): P[] => { const u = unit(dir), b = add(tip, mul(u, h)), n = mul(left(u), h / 6); return [tip, add(b, n), sub(b, n)]; };
+/** The words of a dimension: its size as its style writes it, inside any text of its own. */
+export function dimLabel(e: Dim, st: DimStyle = STANDARD): string {
+  const v = measure(e), turned = e.kind === "angular", len = (n: number) => (turned ? `${zero(n, st.aprec)}°` : sayLength(n * st.times, st.prec, st.kind, st.zeros)), zero = (n: number, d: number) => (st.zeros ? n.toFixed(d) : fmt(n, d)), step = turned ? 1 : 1 / (st.times || 1);
+  const size = st.tol === "limits" ? `${len(v + st.up * step)} / ${len(v - st.low * step)}` : len(v) + (st.tol === "equal" ? ` ±${zero(st.up, Math.max(st.prec, 2))}` : st.tol === "apart" ? ` +${zero(st.up, Math.max(st.prec, 2))} / -${zero(st.low, Math.max(st.prec, 2))}` : "");
+  return (e.text ?? "<>").replace("<>", `${e.kind === "radius" ? "R" : e.kind === "diameter" ? "⌀" : ""}${st.pre}${size}${turned ? "" : st.post}`);
+}
 const readable = (a: number) => { const n = norm(a); return n > Math.PI / 2 + 1e-6 && n <= 1.5 * Math.PI + 1e-6 ? n - Math.PI : n; };
-export function drawDim(e: Extract<Shape, { t: "dim" }>): Drawn {
-  const h = e.h, v = measure(e);
-  const label = (e.text ?? "<>").replace("<>", e.kind === "radius" ? `R${fmt(v)}` : e.kind === "diameter" ? `⌀${fmt(v)}` : e.kind === "angular" ? `${fmt(v, 1)}°` : fmt(v));
+/** An arrow head at `tip`, its body lying towards `dir`. */
+function head(tip: P, dir: P, st: { arrow: number; head: DimStyle["head"] }): { line?: P[]; fill?: P[] } {
+  const h = st.arrow, u = unit(dir), b = add(tip, mul(u, h)), n = mul(left(u), h / 6);
+  switch (st.head) {
+    case "none": return {};
+    case "open": return { line: [add(b, mul(n, 1.6)), tip, sub(b, mul(n, 1.6))] };
+    case "tick": { const d = mul(add(u, left(u)), h * 0.35); return { line: [sub(tip, d), add(tip, d)] }; }
+    case "dot": return { fill: Array.from({ length: 16 }, (_, i) => polar(tip, (i * TAU) / 16, h * 0.18)) };
+    default: return { fill: [tip, add(b, n), sub(b, n)] };
+  }
+}
+const dimText = (e: Dim): P => e.txt ?? drawDim(e).text!.at;
+export function drawDim(e: Dim, style: DimStyle = STANDARD): Drawn {
+  const k = style.all * (e.h ? e.h / style.h : 1), h = style.h * k, st = { ...style, arrow: style.arrow * k }, gap = style.gap * k, past = style.past * k, text = dimLabel(e, style);
+  const out: Drawn = { lines: [], fills: [] }, line = (...p: P[]) => { if (p.length > 1) out.lines.push(p); }, tip = (p: P, d: P) => { const x = head(p, d, st); if (x.line) out.lines.push(x.line); if (x.fill) out.fills.push(x.fill); };
+  /** Words beside a point of the line, above it or in it. */
+  const words = (p: P, rot: number, above = style.over) => { const q = e.txt ?? add(p, polar([0, 0], rot + Math.PI / 2, above ? h * 0.45 : -h / 2)); out.text = { at: q, h, rot, text, align: 0.5 }; };
+  /** A line with a hole for words that sit in it. */
+  const split = (a: P, b: P, rot: number) => { const w = textWidth(text, h) / 2 + h * 0.4, m = mid(a, b), u = unit(sub(b, a)); if (style.over || e.txt || dist(a, b) < 2 * w + h) line(a, b); else { line(a, sub(m, mul(u, w))); line(add(m, mul(u, w)), b); } words(m, rot, style.over || dist(a, b) < 2 * w + h); };
   if (e.kind === "radius" || e.kind === "diameter") {
-    const u = unit(sub(e.at, e.a)), r = dist(e.a, e.b), rim = add(e.a, mul(u, r)), out = dist(e.at, e.a) > r, far = e.kind === "diameter" ? sub(e.a, mul(u, r)) : e.a;
-    const rot = readable(Math.atan2(u[1], u[0]));
-    return { lines: [[far, out ? e.at : rim]], fills: [arrow(rim, mul(u, -1), h), ...(e.kind === "diameter" ? [arrow(far, u, h)] : [])], text: { at: add(e.at, mul(left([Math.cos(rot), Math.sin(rot)]), h * 0.9)), h, rot, text: label } };
+    const u = unit(sub(e.at, e.a)), r = dist(e.a, e.b), rim = add(e.a, mul(u, r)), far = e.kind === "diameter" ? sub(e.a, mul(u, r)) : e.a, rot = readable(Math.atan2(u[1], u[0])), beyond = dist(e.at, e.a) > r;
+    line(far, beyond ? e.at : rim); tip(rim, mul(u, -1)); if (e.kind === "diameter") tip(far, u);
+    words(e.at, rot, true); return out;
   }
-  if (e.kind === "angular") {
-    const c = e.c!, r = dist(c, e.at), s0 = angle(c, e.a), w0 = norm(angle(c, e.b) - s0), on = norm(angle(c, e.at) - s0) <= w0;
-    const s = on ? s0 : s0 + w0, w = on ? w0 : TAU - w0, p = flatSeg({ k: "a", c, r, s, sweep: w }, 0.05), m = s + w / 2;
-    const arm = (q: P) => { const d = dist(c, q), u = unit(sub(q, c)); return d < r ? [add(q, mul(u, h * 0.3)), add(c, mul(u, r + h * 0.5))] : []; };
-    return { lines: [p, arm(e.a), arm(e.b)].filter((x) => x.length) as P[][], fills: [arrow(p[0], left(unit(sub(p[0], c))), h), arrow(p[p.length - 1], mul(left(unit(sub(p[p.length - 1], c))), -1), h)], text: { at: polar(c, m, r + h), h, rot: readable(m - Math.PI / 2), text: label } };
+  if (e.kind === "ordinate") {
+    const x = ordinateX(e), d = sub(e.at, e.a), s: P = x ? [0, Math.sign(d[1]) || 1] : [Math.sign(d[0]) || 1, 0], run = Math.abs(x ? d[1] : d[0]), bend = Math.abs(x ? d[0] : d[1]) > 1e-6 && run > h * 2;
+    const from = add(e.a, mul(s, gap)), k1 = add(e.a, mul(s, run * 0.4)), k2: P = x ? [e.at[0], e.at[1] - s[1] * run * 0.25] : [e.at[0] - s[0] * run * 0.25, e.at[1]];
+    line(...(bend ? [from, k1, k2, e.at] : [from, e.at])); const rot = x ? Math.PI / 2 : 0, on = (x ? s[1] : s[0]) > 0;
+    out.text = { at: e.txt ?? add(add(e.at, mul(s, h * 0.5)), polar([0, 0], rot - Math.PI / 2, h / 2)), h, rot, text, align: e.txt ? 0.5 : on ? 0 : 1 }; return out;
   }
-  const dir: P = e.kind === "aligned" ? unit(sub(e.b, e.a)) : upright(e) ? [0, 1] : [1, 0], n = left(dir);
-  const on = (p: P) => add(p, mul(n, dot(sub(e.at, p), n))), p = on(e.a), q = on(e.b), gap = h * 0.4;
-  const ext = (a: P, b: P) => { const u = unit(sub(b, a)); return dist(a, b) < gap ? [] : [add(a, mul(u, gap)), add(b, mul(u, h * 0.5))]; };
-  const u = unit(sub(q, p)), tight = dist(p, q) < h * 3, rot = readable(Math.atan2(dir[1], dir[0]));
-  return {
-    lines: [[p, q], ext(e.a, p), ext(e.b, q), ...(tight ? [[p, sub(p, mul(u, h * 2))], [q, add(q, mul(u, h * 2))]] : [])].filter((l) => l.length) as P[][],
-    fills: [arrow(p, tight ? mul(u, -1) : u, h), arrow(q, tight ? u : mul(u, -1), h)],
-    text: { at: add(mid(p, q), mul(left([Math.cos(rot), Math.sin(rot)]), h * 0.95)), h, rot, text: label },
-  };
+  if (e.kind === "angular" || e.kind === "arc") {
+    const c = e.c!, r = dist(c, e.at), s0 = angle(c, e.a), w0 = turn(s0, angle(c, e.b)), on = e.kind === "arc" || norm(angle(c, e.at) - s0) <= w0;
+    const s = on ? s0 : s0 + w0, w = on ? w0 : TAU - w0, p = flatSeg({ k: "a", c, r, s, sweep: w }, 0.05), m = s + w / 2, z = p.length - 1;
+    line(...p); for (const q of [e.a, e.b]) { const d = dist(c, q), u = unit(sub(q, c)); if (d < r - gap) line(add(q, mul(u, gap)), add(c, mul(u, r + past))); }
+    tip(p[0], left(unit(sub(p[0], c)))); tip(p[z], mul(left(unit(sub(p[z], c))), -1));
+    const rot = readable(m - Math.PI / 2), low = Math.abs(norm(rot - (m - Math.PI / 2)) - Math.PI) < 1e-3;
+    out.text = { at: e.txt ?? polar(c, m, r + h * (low ? 1.45 : 0.45)), h, rot, text: e.kind === "arc" ? `⌒${text}` : text, align: 0.5 }; return out;
+  }
+  const dir: P = e.kind === "aligned" ? unit(sub(e.b, e.a)) : e.rot !== undefined ? [Math.cos(e.rot), Math.sin(e.rot)] : upright(e) ? [0, 1] : [1, 0], n = left(dir);
+  const on = (p: P) => add(p, mul(n, dot(sub(e.at, p), n))), p = on(e.a), q = on(e.b);
+  const ext = (a: P, b: P) => { const u = unit(sub(b, a)); if (dist(a, b) >= gap) line(add(a, mul(u, gap)), add(b, mul(u, past))); };
+  const u = same(p, q) ? dir : unit(sub(q, p)), tight = dist(p, q) < st.arrow * 3, rot = readable(Math.atan2(dir[1], dir[0]));
+  split(p, q, rot); ext(e.a, p); ext(e.b, q);
+  if (tight && st.head !== "tick" && st.head !== "none") { line(p, sub(p, mul(u, st.arrow * 2))); line(q, add(q, mul(u, st.arrow * 2))); }
+  tip(p, tight ? mul(u, -1) : u); tip(q, tight ? u : mul(u, -1));
+  return out;
 }
 /** Everything to draw for an entity, as plain lines, filled shapes and text. */
-export function draw(e: Ent, blocks: Blocks, tol?: number): (Drawn & { ent: Ent })[] {
+export function draw(e: Ent, blocks: Blocks, tol?: number, look?: Look): (Drawn & { ent: Ent })[] {
   switch (e.t) {
-    case "insert": return unpack(e, blocks).flatMap((x) => (x.t === "insert" && x.name === e.name ? [] : draw(x, blocks, tol)));
-    case "dim": return [{ ...drawDim(e), ent: e }];
-    case "text": return [{ lines: [], fills: [], text: { at: e.at, h: e.h, rot: e.rot, text: e.text }, ent: e }];
-    case "leader": return [{ lines: [e.pts], fills: e.pts.length > 1 ? [arrow(e.pts[0], sub(e.pts[1], e.pts[0]), e.h)] : [], text: { at: add(e.pts[e.pts.length - 1], [e.pts.length > 1 && e.pts[e.pts.length - 1][0] < e.pts[e.pts.length - 2][0] - 1e-6 ? -textWidth(e.text, e.h) - e.h * 0.4 : e.h * 0.4, -e.h / 2]), h: e.h, rot: 0, text: e.text }, ent: e }];
+    case "insert": return unpack(e, blocks).flatMap((x) => (x.t === "insert" && x.name === e.name ? [] : draw(x, blocks, tol, look)));
+    case "dim": return [{ ...drawDim(e, look?.dims?.[e.style ?? "Standard"]), ent: e }];
+    case "text": return [{ lines: [], fills: [], text: layText(e), ent: e }];
+    case "leader": {
+      const st = look?.dims?.[e.style ?? "Standard"] ?? STANDARD, k = st.all * (e.h ? e.h / st.h : 1), h = st.h * k, n = e.pts.length, z = e.pts[n - 1], back = n > 1 && z[0] < e.pts[n - 2][0] - 1e-6;
+      const a = n > 1 ? head(e.pts[0], sub(e.pts[1], e.pts[0]), { arrow: st.arrow * k, head: st.head === "tick" ? "arrow" : st.head }) : {}, rows = e.text.split("\n").length;
+      return [{ lines: [e.pts, ...(a.line ? [a.line] : [])], fills: a.fill ? [a.fill] : [], ...(e.text ? { text: { at: add(z, [back ? -h * 0.4 : h * 0.4, -h / 2 + (rows - 1) * h * 0.75]), h, rot: 0, text: e.text, align: back ? 1 : 0 } } : {}), ent: e }];
+    }
     case "hatch": return [{ lines: e.pattern === "SOLID" ? [] : hatchLines(e), fills: e.pattern === "SOLID" ? e.loops : [], ent: e }];
-    case "point": return [{ lines: [[add(e.at, [-1, 0]), add(e.at, [1, 0])], [add(e.at, [0, -1]), add(e.at, [0, 1])]], fills: [], ent: e }];
+    case "point": return [{ lines: pointMark(e.at, look?.ptype ?? 2, (look?.psize ?? 2) / 2), fills: [], ent: e }];
+    case "pline": if (e.w) return [{ lines: [], fills: thick(e, e.w, tol), ent: e }]; // falls through
     default: return [{ lines: [flatten(e, tol)], fills: [], ent: e }];
   }
 }
-/** Centred for dimensions, from the left for plain text; width is an estimate. */
-export const textWidth = (s: string, h: number) => Math.max(...s.split("\n").map((l) => l.length)) * h * 0.78;
-export function bounds(e: Ent, blocks: Blocks): Box {
+/** Point marks, numbered as AutoCAD's PDMODE: 0 dot, 2 plus, 3 cross, 4 tick; plus 32 a circle, plus 64 a square. */
+function pointMark(p: P, type: number, r: number): P[][] {
+  const at = (x: number, y: number): P => [p[0] + x * r, p[1] + y * r], out: P[][] = [], k = type & 7;
+  if (k === 0) out.push([at(-0.1, 0), at(0.1, 0)]); if (k === 2) out.push([at(-1, 0), at(1, 0)], [at(0, -1), at(0, 1)]); if (k === 3) out.push([at(-1, -1), at(1, 1)], [at(-1, 1), at(1, -1)]); if (k === 4) out.push([at(0, 0), at(0, 1)]);
+  if (type & 32) out.push(flatten({ t: "circle", c: p, r: r * 0.7 }, r / 50)); if (type & 64) out.push([at(-0.7, -0.7), at(0.7, -0.7), at(0.7, 0.7), at(-0.7, 0.7), at(-0.7, -0.7)]);
+  return out;
+}
+/** The filled shape of a wide polyline: a ring for a closed one. */
+function thick(e: Extract<Shape, { t: "pline" }>, w: number, tol?: number): P[][] {
+  const p = flatten(e, tol), closed = e.closed; if (closed && p.length > 1 && same(p[0], p[p.length - 1])) p.pop();
+  const n = p.length; if (n < 2) return [];
+  const side = (k: number): P[] => p.map((q, i) => {
+    const a = i || closed ? unit(sub(q, p[(i - 1 + n) % n])) : null, b = i < n - 1 || closed ? unit(sub(p[(i + 1) % n], q)) : null, u = left(a ?? b!), v = left(b ?? a!), m = add(u, v), l = dot(m, m);
+    return add(q, mul(l < 0.2 ? u : m, (k * w) / (l < 0.2 ? 1 : l)));
+  });
+  const L = side(1), R = side(-1); return closed ? [L, R] : [[...L, ...R.reverse()]];
+}
+export function bounds(e: Ent, blocks: Blocks, look?: Look): Box {
   if (e.t === "xline") return boxOf([e.a, e.b]);
-  const p = draw(e, blocks, 0.5).flatMap((d) => [...d.lines.flat(), ...d.fills.flat(), ...(d.text ? [d.text.at, add(d.text.at, go(spin([0, 0], d.text.rot), [d.ent.t === "dim" ? 0 : textWidth(d.text.text, d.text.h), d.text.h]))] : [])]);
-  return boxOf(p);
+  if (e.t === "line") return boxOf([e.a, e.b]);
+  if (e.t === "circle") return [e.c[0] - e.r, e.c[1] - e.r, e.c[0] + e.r, e.c[1] + e.r];
+  if (e.t === "hatch") return boxOf(e.loops.flat());
+  const b = boxOf(draw(e, blocks, 0.05, look).flatMap((d) => [...d.lines.flat(), ...d.fills.flat(), ...(d.text ? wordsBox(d.text) : [])]));
+  return b[0] <= b[2] ? b : e.t === "insert" ? boxOf([e.at]) : b;
+}
+
+// ---- Named points, which dimensions hold on to ----
+
+export function anchors(e: Shape): [string, P][] {
+  switch (e.t) {
+    case "line": return [["a", e.a], ["b", e.b], ["m", mid(e.a, e.b)]];
+    case "circle": return [["c", e.c], ...[0, 1, 2, 3].map((i): [string, P] => [`q${i}`, polar(e.c, (i * Math.PI) / 2, e.r)])];
+    case "arc": { const w = turn(e.s, e.e); return [["a", polar(e.c, e.s, e.r)], ["b", polar(e.c, e.e, e.r)], ["m", polar(e.c, e.s + w / 2, e.r)], ["c", e.c]]; }
+    case "ellipse": return [["c", e.c], ...[0, 1, 2, 3].map((i): [string, P] => [`q${i}`, ellipseAt(e, (i * Math.PI) / 2)])];
+    case "pline": return [...e.pts.map((p, i): [string, P] => [`p${i}`, p]), ...segs(e).flatMap((s, i): [string, P][] => [[`m${i}`, segAt(s, 0.5)], ...(s.k === "a" ? [[`c${i}`, s.c] as [string, P]] : [])])];
+    case "spline": return e.pts.map((p, i) => [`p${i}`, p]);
+    case "point": case "text": case "insert": return [["at", e.at]];
+    default: return [];
+  }
+}
+
+// ---- Along a curve ----
+
+/** The point and direction a distance along a curve. */
+export function along(e: Shape, d: number): { p: P; dir: P } {
+  const S = segs(e); let i = 0;
+  for (; i < S.length - 1 && d > segLen(S[i]) + 1e-9; i++) d -= segLen(S[i]);
+  const s = S[i], t = Math.min(1, Math.max(0, d / Math.max(1e-12, segLen(s)))), p = segAt(s, t);
+  return { p, dir: s.k === "l" ? unit(sub(s.b, s.a)) : mul(left(unit(sub(p, s.c))), Math.sign(s.sweep)) };
+}
+/** A revision cloud round a closed outline. */
+export function cloud(e: Shape, size: number): Shape {
+  const n = Math.max(3, Math.min(5000, Math.round(length(e) / size))), l = length(e), way = ringArea(flatten(e, 0.05)) < 0 ? -1 : 1;
+  return { t: "pline", closed: true, pts: Array.from({ length: n }, (_, i) => along(e, (l * i) / n).p), bulge: Array(n).fill(0.52 * way) };
+}
+/** The circle touching three lines or circles, nearest to where they were picked. */
+export function touch3(picks: { e: Shape; p: P }[]): { c: P; r: number } | null {
+  const S = picks.map(({ e, p }) => { const l = segs(e); return l[Math.min(l.length - 1, Math.floor(nearest(e, p).t))]; });
+  if (S.length !== 3 || S.some((s) => !s)) return null;
+  const forms = S.map((s): [number, number][] => (s.k === "l" ? [[1, 0], [-1, 0]] : [[1, s.r], [-1, s.r], [1, -s.r]]));
+  let best: { c: P; r: number; d: number } | null = null; const mid3: P = [0, 1].map((i) => picks.reduce((n, q) => n + q.p[i] / 3, 0)) as P;
+  for (const f of forms[0]) for (const g of forms[1]) for (const h of forms[2]) {
+    let x = mid3[0], y = mid3[1], r = picks.reduce((n, q) => n + dist(q.p, mid3) / 3, 0) || 1, off = 1;
+    for (let k = 0; k < 40 && off > 1e-11; k++) {
+      const M = S.map((s, i) => {
+        const [sg, R] = [f, g, h][i];
+        if (s.k === "l") { const n = left(unit(sub(s.b, s.a))); return [n[0], n[1], -sg, -(dot(n, sub([x, y], s.a)) - sg * r)]; }
+        const d = sub([x, y], s.c), l = Math.max(1e-9, len(d)); return [d[0] / l, d[1] / l, -sg, -(l - R - sg * r)];
+      });
+      const det = (a: number[], b: number[], c: number[]) => a[0] * (b[1] * c[2] - b[2] * c[1]) - a[1] * (b[0] * c[2] - b[2] * c[0]) + a[2] * (b[0] * c[1] - b[1] * c[0]), col = (q: number) => M.map((m) => [0, 1, 2].map((j) => m[j === q ? 3 : j])), D = det(M[0], M[1], M[2]);
+      if (Math.abs(D) < 1e-12) { off = 1; break; }
+      const [dx, dy, dr] = [0, 1, 2].map((q) => { const c = col(q); return det(c[0], c[1], c[2]) / D; }); x += dx; y += dy; r += dr; off = Math.abs(dx) + Math.abs(dy) + Math.abs(dr);
+    }
+    if (off > 1e-6 || !(r > 1e-6) || r > 1e7) continue;
+    const c: P = [x, y], d = S.reduce((n, s, i) => { const q = s.k === "l" ? add(s.a, mul(unit(sub(s.b, s.a)), dot(sub(c, s.a), unit(sub(s.b, s.a))))) : [polar(s.c, angle(s.c, c), s.r), polar(s.c, angle(c, s.c), s.r)].sort((a, b) => Math.abs(dist(a, c) - r) - Math.abs(dist(b, c) - r))[0]; return n + dist(q, picks[i].p); }, 0);
+    if (!best || d < best.d - 1e-9) best = { c, r, d };
+  }
+  return best;
+}
+
+// ---- Clearing up ----
+
+/** Drops doubles and merges lines and arcs that lie on each other. Returns what each kept object becomes; the rest go. */
+export function overkill(list: Ent[]): { keep: Map<number, Shape>; gone: number[] } {
+  const keep = new Map<number, Shape>(), gone: number[] = [], r = (n: number) => Math.round(n * 1e4 + 0.31), style = (e: Ent) => [e.layer, e.color, e.ltype, e.lw].join("|"), rows = new Map<string, Ent[]>(), put = (k: string, e: Ent) => { const l = rows.get(k); if (l) l.push(e); else rows.set(k, [e]); };
+  for (const e of list) {
+    if (e.t === "line") { if (same(e.a, e.b, 1e-9)) { gone.push(e.id); continue; } let u = unit(sub(e.b, e.a)); if (u[0] < -1e-9 || (Math.abs(u[0]) <= 1e-9 && u[1] < 0)) u = mul(u, -1); put(`line ${r(u[0])} ${r(u[1])} ${r(cross(u, e.a))} ${style(e)}`, e); }
+    else if (e.t === "arc" || e.t === "circle") put(`arc ${r(e.c[0])} ${r(e.c[1])} ${r(e.r)} ${style(e)}`, e);
+    else { const { id: _, grp: _g, ...rest } = e; put(`same ${JSON.stringify(rest, (_k, v) => (typeof v === "number" ? Math.round(v * 1e5) / 1e5 : v))}`, e); }
+  }
+  for (const [k, l] of rows) {
+    if (l.length < 2) continue;
+    if (k.startsWith("same")) { gone.push(...l.slice(1).map((e) => e.id)); continue; }
+    if (k.startsWith("line")) {
+      const f = l[0] as Extract<Ent, { t: "line" }>, u = unit(sub(f.b, f.a)), at = (p: P) => dot(sub(p, f.a), u), spans = (l as (typeof f)[]).map((e) => ({ e, a: Math.min(at(e.a), at(e.b)), b: Math.max(at(e.a), at(e.b)) })).sort((x, y) => x.a - y.a);
+      let run = spans[0], from = run.a, to = run.b, n = 1; const done = () => { if (n > 1) keep.set(run.e.id, { t: "line", a: add(f.a, mul(u, from)), b: add(f.a, mul(u, to)) }); };
+      for (const s of spans.slice(1)) if (s.a <= to + 1e-4) { gone.push(s.e.id); to = Math.max(to, s.b); n++; } else { done(); run = s; from = s.a; to = s.b; n = 1; } done(); continue;
+    }
+    const whole = l.find((e) => e.t === "circle"); if (whole) { gone.push(...l.filter((e) => e !== whole).map((e) => e.id)); continue; }
+    const m = joinArcs(l as Extract<Ent, { t: "arc" }>[], false); m.forEach((g) => { gone.push(...g.from.slice(1).map((e) => e.id)); if (g.from.length > 1) keep.set(g.from[0].id, g.to); });
+  }
+  return { keep, gone };
+}
+/** Arcs of one circle, merged where they meet; with `bridge`, across the gaps too, leaving the widest open. */
+export function joinArcs<T extends Extract<Shape, { t: "arc" }>>(l: T[], bridge: boolean): { to: Shape; from: T[] }[] {
+  const f = l[0], s = l.map((e) => ({ e, a: norm(e.s), w: turn(e.s, e.e) })).sort((x, y) => x.a - y.a), runs: { a: number; b: number; from: T[] }[] = [];
+  for (const x of s) { const r = runs.at(-1); if (r && x.a <= r.b + 1e-6) { r.b = Math.max(r.b, x.a + x.w); r.from.push(x.e); } else runs.push({ a: x.a, b: x.a + x.w, from: [x.e] }); }
+  while (runs.length > 1 && runs.at(-1)!.b >= runs[0].a + TAU - 1e-6) { const z = runs.pop()!; runs[0] = { a: z.a - TAU, b: Math.max(z.b - TAU, runs[0].b), from: [...z.from, ...runs[0].from] }; }
+  if (bridge && runs.length > 1) { const gaps = runs.map((r, i) => (i + 1 < runs.length ? runs[i + 1].a : runs[0].a + TAU) - r.b), k = gaps.indexOf(Math.max(...gaps)), a = runs[(k + 1) % runs.length].a, b = runs[k].b; return [{ to: { t: "arc", c: f.c, r: f.r, s: norm(a), e: norm(b) }, from: l }]; }
+  return runs.map((r) => ({ to: r.b - r.a >= TAU - 1e-6 ? { t: "circle", c: f.c, r: f.r } : { t: "arc", c: f.c, r: f.r, s: norm(r.a), e: norm(r.b) }, from: r.from }));
+}
+/** The pieces of a smooth curve as Bézier control points, end to end. */
+export function beziers(pts: P[], closed: boolean): P[] {
+  const n = pts.length, g = (i: number): P => closed ? pts[(i + n) % n] : i < 0 ? sub(mul(pts[0], 2), pts[1]) : i >= n ? sub(mul(pts[n - 1], 2), pts[n - 2]) : pts[i], out: P[] = [pts[0]];
+  if (n < 3) return [pts[0], add(pts[0], mul(sub(pts[1], pts[0]), 1 / 3)), add(pts[0], mul(sub(pts[1], pts[0]), 2 / 3)), pts[1]];
+  for (let i = 0; i < (closed ? n : n - 1); i++) out.push(add(g(i), mul(sub(g(i + 1), g(i - 1)), 1 / 6)), sub(g(i + 1), mul(sub(g(i + 2), g(i)), 1 / 6)), g(i + 1));
+  return out;
+}
+/** The line touching two circles (or a circle and a point, radius 0), nearest to two picks. */
+export function tangent(c1: P, r1: number, p1: P, c2: P, r2: number, p2: P): [P, P] | null {
+  const D = sub(c2, c1), d = len(D); let best: [P, P] | null = null, least = Infinity; if (d < 1e-9) return null;
+  for (const s1 of [1, -1]) for (const s2 of [1, -1]) for (const w of [1, -1]) {
+    const k = (s2 * r2 - s1 * r1) / d; if (Math.abs(k) > 1) continue;
+    const u = unit(D), n = add(mul(u, k), mul(left(u), w * Math.sqrt(1 - k * k))), a = sub(c1, mul(n, s1 * r1)), b = sub(c2, mul(n, s2 * r2)), m = dist(a, p1) + dist(b, p2);
+    if (m < least) { least = m; best = [a, b]; }
+  }
+  return best;
 }
