@@ -70,6 +70,10 @@ use serde::{Deserialize, Serialize};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
 
+mod stats;
+mod surface;
+use stats::mean;
+
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Settings {
     /// Where the air goes: "+x", "-x", "+y", "-y", "+z" or "-z".
@@ -84,6 +88,31 @@ pub struct Settings {
     pub ground: bool,
     /// How many times the wind crosses the whole tunnel.
     pub passes: f64,
+}
+
+/// What may be chosen beyond `Settings`. Everything left out is worked out
+/// from the shape.
+#[derive(Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Options {
+    /// The area the coefficients are divided by, in mm2: a wing's planform,
+    /// say. Left out, the frontal area.
+    pub ref_area_mm2: Option<f64>,
+    /// The length moment coefficients are divided by, in mm: a wing's chord.
+    /// Left out, the body's length along the wind.
+    pub ref_length_mm: Option<f64>,
+    /// The point moments are taken about, in model axes and mm: a quarter
+    /// chord, a hinge, a centre of gravity. Left out, the middle of the body.
+    pub moment_about_mm: Option<[f64; 3]>,
+    /// Where friction comes from: "model" (the boundary layer laws, see
+    /// `Report::cd_friction`), "grid" (what the cells themselves give) or
+    /// left empty to let the grid decide: the model where a boundary layer
+    /// is thinner than a few cells.
+    pub friction: String,
+    /// The Reynolds number, on the distance the air has run along the body,
+    /// at which the boundary layer turns turbulent. Left out, 500,000: a
+    /// smooth body in clean air. A rough body or gusty air: 100,000 or less.
+    pub transition_reynolds: Option<f64>,
 }
 
 #[derive(Clone, Serialize)]
@@ -123,6 +152,60 @@ pub struct Report {
     /// `moment_about_mm`. A part held there feels no turning from the wind
     /// about the two axes across the force.
     pub centre_of_pressure_mm: [f64; 3],
+    /// The area `cd`, `cl` and `cs` are divided by: the frontal area unless
+    /// another was chosen.
+    pub ref_area_mm2: f64,
+    /// The length `cm` is divided by, and the Strouhal number's own.
+    pub ref_length_mm: f64,
+    /// Side force coefficient, like `side_n`.
+    pub cs: f64,
+    /// Moment coefficients around the model's x, y and z, about
+    /// `moment_about_mm`: the moment over dynamic pressure, reference area
+    /// and reference length.
+    pub cm: [f64; 3],
+    /// Lift over drag.
+    pub ld: f64,
+    /// Wind speed over the speed of sound.
+    pub mach: f64,
+    /// The part of `cd` that comes from pressure, and the part from friction.
+    pub cd_pressure: f64,
+    pub cd_friction: f64,
+    /// The friction the grid's own cells gave, which `cd_friction` replaces
+    /// where a boundary layer is too thin for them.
+    pub cd_friction_grid: f64,
+    /// How sure the averages are: the standard error of the mean of the drag
+    /// and lift coefficients over the time they were averaged.
+    pub cd_error: f64,
+    pub cl_error: f64,
+    /// Body lengths of wind after which the averages were taken.
+    pub averaged_from: f64,
+    /// Time in body lengths, then the drag, lift and side force
+    /// coefficients on the frontal area, as the grid gave them.
+    pub forces: Vec<[f32; 4]>,
+    /// The beat of the wake, if it has one: frequency times the body's
+    /// width across the wind (`strouhal_length_mm`) over the wind speed.
+    pub strouhal: Option<f64>,
+    pub strouhal_length_mm: f64,
+    /// That beat in hertz at the real wind speed.
+    pub shedding_hz: Option<f64>,
+    /// The height of the first cell in wall units, averaged over the skin
+    /// and at its largest. An estimate: under 5 means the cells resolve the
+    /// boundary layer, 30 to 300 suits a wall law, more is too coarse.
+    pub y_plus: f64,
+    pub y_plus_max: f64,
+    /// The pressure coefficient at each corner of the mesh, in the order of
+    /// the mesh's corners, and the size of the friction coefficient there.
+    pub cp_vertex: Vec<f32>,
+    pub cf_vertex: Vec<f32>,
+    /// From `grid_study`: how far the drag coefficient may still be from
+    /// that of an endlessly fine grid, in percent (Roache's grid
+    /// convergence index over three grids).
+    pub gci: Option<f64>,
+    /// Figures this run cannot stand behind, each as "name: why". They are
+    /// still filled in, so that nothing breaks, but are not to be quoted.
+    pub withheld: Vec<String>,
+    /// Cell updates per second, in millions.
+    pub updates_per_second: f64,
 }
 
 #[derive(Clone)]
@@ -195,7 +278,19 @@ const FIELD_CELLS: usize = 6_000_000;
 const LATTICE_SPEED: f64 = 0.08;
 /// Above this lattice speed the flow is nowhere near physical.
 const ABSURD_SPEED: f32 = 0.4;
-const SMAGORINSKY: f64 = 0.12;
+/// Planes of numbers kept per cell: the populations, then the velocity they
+/// carry and the eddy viscosity their last collision used.
+const P: usize = Q + 4;
+const VEL: usize = Q;
+const NUT: usize = Q + 3;
+/// The constant of the WALE model of the eddies smaller than a cell
+/// (Nicoud and Ducros 1999). Unlike Smagorinsky's, its viscosity is zero in
+/// plain shear, so a smooth boundary layer is not thickened by it.
+const WALE: f64 = 0.325;
+/// How much of the friction stress is taken from the populations; the rest
+/// from the velocities of the cells around (Jacob, Malaspinas and Sagaut
+/// 2018). The blend is what keeps thin fluids stable without thickening them.
+const HYBRID: f32 = 0.98;
 /// The thinnest and thickest fluid, in the units of the finest grid. Thinner
 /// than this the relaxation time is 0.5 to the last digit a float holds.
 /// Thicker, and a grid would relax at 1 or close to it, where a collision
@@ -295,6 +390,8 @@ struct Link {
     far: bool,
     /// How far along the link the wall is, from the fluid cell: 0 to 1.
     q: f32,
+    /// Which way the wall it meets faces.
+    n: [f32; 3],
 }
 
 /// One grid of the nest. Each is a box of cells half the size of those of the
@@ -334,7 +431,7 @@ struct Level {
     speed: f32,
     /// Relaxation time per column: thicker towards the outlet to swallow wakes.
     tau: Vec<f32>,
-    /// Smagorinsky term, 0 when switched off.
+    /// The WALE constant squared, 0 when the flow is smooth.
     les: f32,
 }
 
@@ -342,7 +439,13 @@ struct Level {
 /// Volume viscosity is set so that the stress's trace relaxes at once, which
 /// damps sound waves and keeps thin fluids stable.
 #[inline(always)]
-fn collide(f: &mut [[f32; B]; Q], tau: &[f32; B], les: &[f32; B]) {
+fn collide(
+    f: &mut [[f32; B]; Q],
+    tau: &[f32; B],
+    u: &mut [[f32; B]; 3],
+    strain: Option<&[[f32; B]; 6]>,
+    hybrid: &[f32; B],
+) {
     for k in 0..B {
         let s = |i: usize| f[i][k] + f[i + 1][k];
         let d = |i: usize| f[i][k] - f[i + 1][k];
@@ -369,11 +472,22 @@ fn collide(f: &mut [[f32; B]; Q], tau: &[f32; B], les: &[f32; B]) {
         let nyz = s15 - s17 - eyz;
         let mean = (nxx + nyy + nzz) * (1.0 / 3.0);
         let (nxx, nyy, nzz) = (nxx - mean, nyy - mean, nzz - mean);
-        let size =
-            (nxx * nxx + nyy * nyy + nzz * nzz + 2.0 * (nxy * nxy + nxz * nxz + nyz * nyz)).sqrt();
-        let t = tau[k];
-        let t = 0.5 * (t + (t * t + les[k] * size * inv).sqrt());
-        let keep = 1.0 - 1.0 / t;
+        let keep = 1.0 - 1.0 / tau[k];
+        (u[0][k], u[1][k], u[2][k]) = (jx * inv, jy * inv, jz * inv);
+        let (nxx, nyy, nzz, nxy, nxz, nyz) = match strain {
+            Some(s) => {
+                let w = (hybrid[k] - 1.0) * (2.0 / 3.0) * rho * tau[k];
+                (
+                    hybrid[k] * nxx + w * s[0][k],
+                    hybrid[k] * nyy + w * s[1][k],
+                    hybrid[k] * nzz + w * s[2][k],
+                    hybrid[k] * nxy + w * s[3][k],
+                    hybrid[k] * nxz + w * s[4][k],
+                    hybrid[k] * nyz + w * s[5][k],
+                )
+            }
+            None => (nxx, nyy, nzz, nxy, nxz, nyz),
+        };
         let axx = 4.5 * (exx + keep * nxx);
         let ayy = 4.5 * (eyy + keep * nyy);
         let azz = 4.5 * (ezz + keep * nzz);
@@ -404,14 +518,10 @@ fn collide(f: &mut [[f32; B]; Q], tau: &[f32; B], les: &[f32; B]) {
 /// Grids hand the flow to each other in this form, because the strain is what
 /// differs between a coarse cell and a fine one.
 #[inline]
-fn populations(dr: f32, u: [f32; 3], s: [f32; 6], tau: f32, smagorinsky: f32) -> [f32; Q] {
+fn populations(dr: f32, u: [f32; 3], s: [f32; 6], tau: f32) -> [f32; Q] {
     let rho = 1.0 + dr;
     let trace = (s[0] + s[1] + s[2]) / 3.0;
     let s = [s[0] - trace, s[1] - trace, s[2] - trace, s[3], s[4], s[5]];
-    let size = (2.0 * (s[0] * s[0] + s[1] * s[1] + s[2] * s[2])
-        + 4.0 * (s[3] * s[3] + s[4] * s[4] + s[5] * s[5]))
-        .sqrt();
-    let tau = tau + 3.0 * smagorinsky * size;
     // Friction stress left after a collision.
     let k = -2.0 / 3.0 * rho * (tau - 1.0);
     let j = [rho * u[0], rho * u[1], rho * u[2]];
@@ -471,7 +581,7 @@ fn to_triangle(p: V3, [a, b, c]: [V3; 3]) -> f32 {
 
 impl Level {
     fn slab(&self) -> usize {
-        Q * self.n[0] * self.n[1]
+        P * self.n[0] * self.n[1]
     }
 
     fn cells(&self) -> usize {
@@ -509,15 +619,13 @@ impl Level {
                         ^ (z as u32).wrapping_mul(83492791);
                     let hash = hash.wrapping_mul(2654435761);
                     let part = |bits: u32| ((bits & 0xffff) as f32 / 32768.0 - 1.0) * uneven;
-                    let wind = populations(
-                        0.0,
-                        [self.speed, part(hash), part(hash >> 16)],
-                        [0.0; 6],
-                        1.0,
-                        0.0,
-                    );
+                    let u = [self.speed, part(hash), part(hash >> 16)];
+                    let wind = populations(0.0, u, [0.0; 6], 1.0);
                     for i in 0..Q {
                         slab[i * plane + j] = wind[i];
+                    }
+                    for a in 0..3 {
+                        slab[(VEL + a) * plane + j] = u[a];
                     }
                 }
             });
@@ -558,9 +666,12 @@ impl Level {
                         ];
                         let u2 = u[0] * u[0] + u[1] * u[1] + u[2] * u[2];
                         let dr = 1.5 * (self.speed * self.speed - u2);
-                        let p = populations(dr, u, [0.0; 6], 1.0, 0.0);
+                        let p = populations(dr, u, [0.0; 6], 1.0);
                         for i in 0..Q {
                             slab[(i * ny + y) * nx + x] = p[i];
+                        }
+                        for a in 0..3 {
+                            slab[((VEL + a) * ny + y) * nx + x] = u[a];
                         }
                     }
                 }
@@ -569,7 +680,7 @@ impl Level {
 
     /// One time step from `src` into `dst`. Returns the force on the body and
     /// its moment about `pivot`.
-    fn step(&self, src: &[f32], dst: &mut [f32]) -> [f64; 6] {
+    fn step(&self, src: &[f32], dst: &mut [f32]) -> [f64; 9] {
         dst.par_chunks_mut(self.slab())
             .enumerate()
             .map(|(z, out)| {
@@ -579,10 +690,10 @@ impl Level {
                 if (self.lo[2]..self.hi[2]).contains(&z) {
                     self.step_slab(src, out, z)
                 } else {
-                    [0.0; 6]
+                    [0.0; 9]
                 }
             })
-            .reduce(|| [0.0; 6], |a, b| std::array::from_fn(|k| a[k] + b[k]))
+            .reduce(|| [0.0; 9], |a, b| std::array::from_fn(|k| a[k] + b[k]))
     }
 
     /// Where a population reaching a cell just above the floor from below
@@ -615,6 +726,22 @@ impl Level {
             return;
         }
         let lid = z < self.lo[2] || z >= self.hi[2];
+        // The velocity the grid around handed down with them stays put.
+        for i in Q..P {
+            for y in 0..ny {
+                let row = (i * ny + y) * nx;
+                let whole = lid || y < self.lo[1] || y >= self.hi[1];
+                let spans = if whole {
+                    [(0, nx), (0, 0)]
+                } else {
+                    [(0, self.lo[0]), (self.hi[0], nx)]
+                };
+                for (a, b) in spans {
+                    out[row + a..row + b]
+                        .copy_from_slice(&src[z * slab + row + a..z * slab + row + b]);
+                }
+            }
+        }
         for i in 0..Q {
             let c = C[i];
             let (from, same, add) = self.off_floor(z, i).unwrap_or((i, false, 0.0));
@@ -675,12 +802,15 @@ impl Level {
         }
     }
 
-    fn step_slab(&self, src: &[f32], out: &mut [f32], z: usize) -> [f64; 6] {
+    fn step_slab(&self, src: &[f32], out: &mut [f32], z: usize) -> [f64; 9] {
         let [nx, ny, _] = self.n;
         let slab = self.slab();
         let plane = nx * ny;
-        let mut force = [0.0f64; 6];
+        let mut force = [0.0f64; 9];
         let mut f = [[0.0f32; B]; Q];
+        let mut u = [[0.0f32; B]; 3];
+        let mut strain = [[0.0f32; B]; 6];
+        let mut blend = [1.0f32; B];
         let hole = self.hole.filter(|[a, b]| (a[2]..b[2]).contains(&z));
         for y in self.lo[1]..self.hi[1] {
             let hole = hole.filter(|[a, b]| (a[1]..b[1]).contains(&y));
@@ -751,19 +881,44 @@ impl Level {
                     // is along the push and adds no moment.
                     let arm = [lx as f64, y as f64, z as f64];
                     let arm: [f64; 3] = std::array::from_fn(|a| arm[a] - self.pivot[a]);
+                    // The part of the push that goes straight through the
+                    // wall is pressure; what is left, along it, is friction.
+                    let n = l.n.map(|v| v as f64);
+                    let through = push[0] * n[0] + push[1] * n[1] + push[2] * n[2];
                     for a in 0..3 {
                         let (b, c) = ((a + 1) % 3, (a + 2) % 3);
                         force[a] += push[a];
                         force[3 + a] += arm[b] * push[c] - arm[c] * push[b];
+                        if a < axes {
+                            force[6 + a] += through * n[a];
+                        }
                     }
                 }
-                let tau: &[f32; B] = self.tau[x..x + B].try_into().unwrap();
-                let les = [self.les; B];
-                collide(&mut f, tau, &les);
+                let mut tau: [f32; B] = self.tau[x..x + B].try_into().unwrap();
+                let mut nut = [0.0f32; B];
+                if self.les > 0.0 {
+                    self.eddies(src, [x, y, z], &mut nut, &mut strain, &mut blend);
+                    for k in 0..B {
+                        tau[k] += 3.0 * nut[k];
+                    }
+                }
+                collide(
+                    &mut f,
+                    &tau,
+                    &mut u,
+                    (self.les > 0.0).then_some(&strain),
+                    &blend,
+                );
                 for i in 0..Q {
                     let at = (i * ny + y) * nx + x;
                     out[at..at + B].copy_from_slice(&f[i]);
                 }
+                for a in 0..3 {
+                    let at = ((VEL + a) * ny + y) * nx + x;
+                    out[at..at + B].copy_from_slice(&u[a]);
+                }
+                let at = (NUT * ny + y) * nx + x;
+                out[at..at + B].copy_from_slice(&nut);
             }
             if self.outer {
                 // Outlet: copy the last column, at the reference density.
@@ -772,10 +927,13 @@ impl Level {
                 for i in 0..Q {
                     out[last(i) + 1] = out[last(i)] - W[i] * dr;
                 }
+                for i in Q..P {
+                    out[last(i) + 1] = out[last(i)];
+                }
             }
         }
         for [y, a, b] in &self.runs[z] {
-            for i in 0..Q {
+            for i in 0..P {
                 let row = (i * ny + *y as usize) * nx;
                 out[row + *a as usize..row + *b as usize].fill(0.0);
             }
@@ -789,6 +947,105 @@ impl Level {
             }
         }
         force
+    }
+
+    /// For B cells of a row from `x` on, from the velocities of the cells
+    /// around them one step ago: the eddy viscosity by the WALE model, the
+    /// rate of strain (xx, yy, zz, xy, xz, yz), and how much of the friction
+    /// stress to take from the populations (all of it beside the body,
+    /// where the cells around are no guide to the strain).
+    #[inline(always)]
+    fn eddies(
+        &self,
+        src: &[f32],
+        [x, y, z]: [usize; 3],
+        nut: &mut [f32; B],
+        strain: &mut [[f32; B]; 6],
+        blend: &mut [f32; B],
+    ) {
+        let [nx, ny, _] = self.n;
+        let slab = self.slab();
+        let row = |a: usize, dz: i32, dy: i32| -> &[f32] {
+            let at = (z as i32 + dz) as usize * slab
+                + ((VEL + a) * ny + (y as i32 + dy) as usize) * nx
+                + x;
+            &src[at - 1..at + B + 1]
+        };
+        let floor = self.ground && z == 1;
+        let body = !self.solid.is_empty();
+        // g[a][b]: how fast velocity a changes along b.
+        let mut g = [[[0.0f32; B]; 3]; 3];
+        // Whether each of the six cells around holds any velocity at all:
+        // a cell of the body holds exactly none.
+        let mut moving = [[false; B]; 6];
+        for a in 0..3 {
+            let here = row(a, 0, 0);
+            let (north, south) = (row(a, 0, 1), row(a, 0, -1));
+            let (up, down) = (row(a, 1, 0), row(a, -1, 0));
+            // Under the floor is its mirror image, or for a floor that
+            // grips, air moving so that the floor itself moves with the wind.
+            let (keep, add) = match (floor, self.slippery, a) {
+                (false, ..) => (0.0, 0.0),
+                (true, true, 2) => (-1.0, 0.0),
+                (true, true, _) => (1.0, 0.0),
+                (true, false, 0) => (-1.0, 2.0 * self.speed),
+                (true, false, _) => (-1.0, 0.0),
+            };
+            for k in 0..B {
+                let below = if floor {
+                    keep * here[k + 1] + add
+                } else {
+                    down[k + 1]
+                };
+                g[a][0][k] = 0.5 * (here[k + 2] - here[k]);
+                g[a][1][k] = 0.5 * (north[k + 1] - south[k + 1]);
+                g[a][2][k] = 0.5 * (up[k + 1] - below);
+                moving[0][k] |= here[k + 2] != 0.0;
+                moving[1][k] |= here[k] != 0.0;
+                moving[2][k] |= north[k + 1] != 0.0;
+                moving[3][k] |= south[k + 1] != 0.0;
+                moving[4][k] |= up[k + 1] != 0.0;
+                moving[5][k] |= floor || down[k + 1] != 0.0;
+            }
+        }
+        for k in 0..B {
+            let free = moving.iter().all(|m| m[k]) || !body;
+            blend[k] = if free { HYBRID } else { 1.0 };
+            let (gxx, gxy, gxz) = (g[0][0][k], g[0][1][k], g[0][2][k]);
+            let (gyx, gyy, gyz) = (g[1][0][k], g[1][1][k], g[1][2][k]);
+            let (gzx, gzy, gzz) = (g[2][0][k], g[2][1][k], g[2][2][k]);
+            let spread = (gxx + gyy + gzz) * (1.0 / 3.0);
+            let (sxy, sxz, syz) = (0.5 * (gxy + gyx), 0.5 * (gxz + gzx), 0.5 * (gyz + gzy));
+            strain[0][k] = gxx - spread;
+            strain[1][k] = gyy - spread;
+            strain[2][k] = gzz - spread;
+            strain[3][k] = sxy;
+            strain[4][k] = sxz;
+            strain[5][k] = syz;
+            // The square of the gradient, and its symmetric part less the trace.
+            let qxx = gxx * gxx + gxy * gyx + gxz * gzx;
+            let qyy = gyx * gxy + gyy * gyy + gyz * gzy;
+            let qzz = gzx * gxz + gzy * gyz + gzz * gzz;
+            let qxy = gxx * gxy + gxy * gyy + gxz * gzy;
+            let qyx = gyx * gxx + gyy * gyx + gyz * gzx;
+            let qxz = gxx * gxz + gxy * gyz + gxz * gzz;
+            let qzx = gzx * gxx + gzy * gyx + gzz * gzx;
+            let qyz = gyx * gxz + gyy * gyz + gyz * gzz;
+            let qzy = gzx * gxy + gzy * gyy + gzz * gzy;
+            let third = (qxx + qyy + qzz) * (1.0 / 3.0);
+            let (dxx, dyy, dzz) = (qxx - third, qyy - third, qzz - third);
+            let (dxy, dxz, dyz) = (0.5 * (qxy + qyx), 0.5 * (qxz + qzx), 0.5 * (qyz + qzy));
+            let dd = dxx * dxx + dyy * dyy + dzz * dzz + 2.0 * (dxy * dxy + dxz * dxz + dyz * dyz);
+            let ss = gxx * gxx + gyy * gyy + gzz * gzz + 2.0 * (sxy * sxy + sxz * sxz + syz * syz);
+            let root = dd.sqrt();
+            let top = dd * root;
+            let bottom = ss * ss * ss.sqrt() + dd * root.sqrt();
+            nut[k] = if bottom > 1e-30 {
+                self.les * top / bottom
+            } else {
+                0.0
+            };
+        }
     }
 
     /// Velocity and change of density of one cell, in lattice units.
@@ -863,7 +1120,7 @@ impl Level {
                     return;
                 }
                 let lid = z < child.lo[2] || z >= child.hi[2];
-                for i in 0..Q {
+                for i in 0..P {
                     for y in 0..cny {
                         let from =
                             &f[mine(2, z) * self.slab() + (i * ny + mine(1, y)) * nx..][..nx];
@@ -913,6 +1170,22 @@ impl Level {
                     for (from, to) in spans {
                         for x in from..to {
                             let cell = [x, y, z];
+                            // The velocity there, for the cells beside it to
+                            // take their gradients from.
+                            let first: [usize; 3] =
+                                std::array::from_fn(|k| child.lo[k] + 2 * (cell[k] - a[k]));
+                            for i in VEL..VEL + 3 {
+                                let at = first[2] * cslab + i * cplane + first[1] * cnx + first[0];
+                                slab[(i * ny + y) * nx + x] = (fine[at]
+                                    + fine[at + 1]
+                                    + fine[at + cnx]
+                                    + fine[at + cnx + 1]
+                                    + fine[at + cslab]
+                                    + fine[at + cslab + 1]
+                                    + fine[at + cslab + cnx]
+                                    + fine[at + cslab + cnx + 1])
+                                    / 8.0;
+                            }
                             for i in 1..Q {
                                 let mut to: [i64; 3] =
                                     std::array::from_fn(|k| cell[k] as i64 + C[i][k] as i64);
@@ -967,7 +1240,7 @@ struct Nest {
     now: Vec<Vec<f32>>,
     old: Vec<Vec<f32>>,
     /// Force on the body summed over the finest grid's steps.
-    force: [f64; 6],
+    force: [f64; 9],
     /// A point all grids' cell faces pass through, in tunnel axes and mm.
     datum: [f64; 3],
     /// The part that must be shown and the part worth showing if cells
@@ -991,7 +1264,7 @@ impl Nest {
         let force = self.levels[l].step(&self.now[l], &mut self.old[l]);
         std::mem::swap(&mut self.now[l], &mut self.old[l]);
         if l + 1 == self.levels.len() {
-            for k in 0..6 {
+            for k in 0..9 {
                 self.force[k] += force[k];
             }
         }
@@ -1333,10 +1606,6 @@ pub fn suggested_cells(mesh: &Mesh, direction: &str) -> u32 {
     ((1.3 * ENOUGH * longest / thickness).round() as u32).clamp(32, 160)
 }
 
-fn mean(v: &[f64]) -> f64 {
-    v.iter().sum::<f64>() / v.len().max(1) as f64
-}
-
 /// Blow wind past a closed mesh and measure the force on it.
 ///
 /// `progress` is called from the calling thread with the finished fraction,
@@ -1349,6 +1618,18 @@ pub fn run(
     cancel: &AtomicBool,
     progress: &Progress,
 ) -> Result<(Report, Field), String> {
+    run_with(mesh, s, &Options::default(), cancel, progress)
+}
+
+/// `run`, with a chosen reference area, reference length, point to take
+/// moments about, or way of working out friction.
+pub fn run_with(
+    mesh: &Mesh,
+    s: &Settings,
+    o: &Options,
+    cancel: &AtomicBool,
+    progress: &Progress,
+) -> Result<(Report, Field), String> {
     let clock = Instant::now();
     let mut notes = Vec::new();
     let fr = Frame::new(&s.direction).ok_or_else(|| {
@@ -1357,9 +1638,9 @@ pub fn run(
             s.direction
         )
     })?;
-    let (density, viscosity) = match s.fluid.as_str() {
-        "air" => (1.204, 1.516e-5),
-        "water" => (998.2, 1.004e-6),
+    let (density, viscosity, sound) = match s.fluid.as_str() {
+        "air" => (1.204, 1.516e-5, 340.3),
+        "water" => (998.2, 1.004e-6, 1481.0),
         f => return Err(format!("Unknown fluid \"{f}\". Use air or water.")),
     };
     if !(s.speed.is_finite() && s.speed > 0.0) {
@@ -1372,11 +1653,27 @@ pub fn run(
     if s.ground && !ground {
         notes.push("The floor was left out: the wind blows straight up or down.".into());
     }
-    if s.fluid == "air" && s.speed > 100.0 {
-        notes.push(
-            "Above about 100 m/s air compresses noticeably, which this wind tunnel ignores.".into(),
-        );
+    if !matches!(o.friction.as_str(), "" | "model" | "grid") {
+        return Err(format!(
+            "Unknown way of working out friction \"{}\". Use model or grid, or leave it out.",
+            o.friction
+        ));
     }
+    for (name, v) in [
+        ("reference area", o.ref_area_mm2),
+        ("reference length", o.ref_length_mm),
+        ("transition Reynolds number", o.transition_reynolds),
+    ] {
+        if v.is_some_and(|v| !(v.is_finite() && v > 0.0)) {
+            return Err(format!("The {name} must be above zero."));
+        }
+    }
+    if o.moment_about_mm
+        .is_some_and(|p| p.iter().any(|v| !v.is_finite()))
+    {
+        return Err("The point to take moments about is not made of proper numbers.".into());
+    }
+    let mach = s.speed / sound;
 
     let Shape {
         tris,
@@ -1506,9 +1803,17 @@ pub fn run(
             "The flow is so slow and sticky (Reynolds number {reynolds:.3}) that it was simulated at {simulated:.3} instead. The real drag coefficient is higher."
         ));
     }
-    notes.push(format!(
-        "Reynolds number and time use a body length of {length:.1} mm; both coefficients use the frontal area, {frontal:.0} mm2."
-    ));
+    let ref_area = o.ref_area_mm2.unwrap_or(frontal);
+    let ref_length = o.ref_length_mm.unwrap_or(length);
+    notes.push(if o.ref_area_mm2.is_some() {
+        format!(
+            "Reynolds number and time use a body length of {length:.1} mm; the coefficients use the chosen reference area, {ref_area:.0} mm2 (the frontal area is {frontal:.0} mm2)."
+        )
+    } else {
+        format!(
+            "Reynolds number and time use a body length of {length:.1} mm; both coefficients use the frontal area, {frontal:.0} mm2."
+        )
+    });
     notes.push(format!(
         "The body is {:.0} cells long along the wind and about {:.0} thick.",
         size[0] / h,
@@ -1521,11 +1826,7 @@ pub fn run(
     }
     let turbulent = simulated >= 500.0;
     let slippery = ground && turbulent;
-    let les = if turbulent {
-        (18.0 * 2f64.sqrt() * SMAGORINSKY * SMAGORINSKY) as f32
-    } else {
-        0.0
-    };
+    let les = if turbulent { (WALE * WALE) as f32 } else { 0.0 };
 
     // How far each cell near the surface is from it, in cells.
     let reach = 2.0f32;
@@ -1534,10 +1835,13 @@ pub fn run(
         .map(|t| t.map(|p| [0, 1, 2].map(|k| ((p[k] - origin[k]) / h) as f32)))
         .collect();
     let mut gap = vec![reach; nx * ny * nz];
+    // And which triangle is the nearest.
+    let mut nearest = vec![u32::MAX; nx * ny * nz];
     gap.par_chunks_mut(nx * ny)
+        .zip(nearest.par_chunks_mut(nx * ny))
         .enumerate()
-        .for_each(|(z, gap)| {
-            for t in &near {
+        .for_each(|(z, (gap, nearest))| {
+            for (index, t) in near.iter().enumerate() {
                 let lo = [0, 1, 2].map(|k| t[0][k].min(t[1][k]).min(t[2][k]) - reach);
                 let hi = [0, 1, 2].map(|k| t[0][k].max(t[1][k]).max(t[2][k]) + reach);
                 if (z as f32) < lo[2] || z as f32 > hi[2] {
@@ -1550,12 +1854,22 @@ pub fn run(
                 for y in span(1, ny) {
                     for x in span(0, nx) {
                         let d = to_triangle([x as f32, y as f32, z as f32], *t);
-                        let g = &mut gap[y * nx + x];
-                        *g = g.min(d);
+                        if d < gap[y * nx + x] {
+                            gap[y * nx + x] = d;
+                            nearest[y * nx + x] = index as u32;
+                        }
                     }
                 }
             }
         });
+    // Each triangle's plane: its normal, and the normal times a corner.
+    let planes: Vec<([f32; 3], f32)> = near
+        .iter()
+        .map(|t| {
+            let n = crate::mesh::norm(crate::mesh::cross(sub(t[1], t[0]), sub(t[2], t[0])));
+            (n, dot(n, t[0]))
+        })
+        .collect();
     drop(near);
 
     // Where fluid touches the body.
@@ -1600,11 +1914,31 @@ pub fn run(
                     } else {
                         (here / (here + gap[inside]).max(1e-6)).clamp(0.02, 1.0)
                     };
+                    // The wall the link meets: of the triangles nearest to
+                    // its two ends, the one whose plane lies between them.
+                    let ends = [[x as f32, y as f32, z as f32], p.map(|v| v as f32)];
+                    let crossed = [nearest[at(x, y, z)], nearest[inside]]
+                        .into_iter()
+                        .filter(|t| *t != u32::MAX)
+                        .map(|t| planes[t as usize])
+                        .max_by(|a, b| {
+                            let part = |(n, d): &([f32; 3], f32)| {
+                                let (near, far) = (dot(*n, ends[0]) - d, dot(*n, ends[1]) - d);
+                                // Opposite sides first, then the squarer hit.
+                                (if near * far <= 0.0 { 10.0 } else { 0.0 }) + (near - far).abs()
+                            };
+                            part(a).total_cmp(&part(b))
+                        });
+                    let mut n = crossed.map_or([0.0; 3], |(n, _)| n);
+                    if mirrored {
+                        n[2] = -n[2];
+                    }
                     l.push(Link {
                         x: x as u32,
                         dir: i as u8,
                         far,
                         q,
+                        n,
                     });
                 }
                 x += 1;
@@ -1616,6 +1950,8 @@ pub fn run(
         runs.push(runs_z);
     }
     drop(gap);
+    drop(nearest);
+    drop(planes);
 
     // The grids.
     let mut levels = Vec::with_capacity(depth);
@@ -1720,7 +2056,7 @@ pub fn run(
         old: now.clone(),
         now,
         levels,
-        force: [0.0; 6],
+        force: [0.0; 9],
         datum,
         view,
     };
@@ -1750,7 +2086,8 @@ pub fn run(
     let half = rounds / 2;
     let to_cd = 1.0 / (0.5 * speed * speed * area);
     let mut history: Vec<[f32; 2]> = Vec::new();
-    let mut samples: Vec<[f64; 6]> = Vec::new();
+    let mut forces: Vec<[f32; 4]> = Vec::new();
+    let mut samples: Vec<[f64; 9]> = Vec::new();
     let mut average: Vec<Vec<[f32; 4]>> = nest
         .levels
         .iter()
@@ -1761,6 +2098,10 @@ pub fn run(
     let mut told = Instant::now();
     let mut shown = Instant::now();
     progress(0.0, Some(nest.preview(fr)), &history);
+    let timing = std::env::var("TESSEL_CFD_SPEED").is_ok();
+    if timing {
+        eprintln!("set up in {:.2} s", clock.elapsed().as_secs_f64());
+    }
     for round in 1..=rounds {
         if cancel.load(Ordering::Relaxed) {
             return Err("The wind tunnel was stopped.".into());
@@ -1769,7 +2110,7 @@ pub fn run(
         let lost = !nest.force.iter().all(|v| v.is_finite());
         if round.is_multiple_of(stretch) {
             let c = nest.force.map(|v| v / (stretch * per_round) as f64 * to_cd);
-            nest.force = [0.0; 6];
+            nest.force = [0.0; 9];
             samples.push(c);
             // The far field follows the drag, slowly.
             cda += 0.05 * (c[0].clamp(0.0, 3.0) * area / (wide * wide) - cda);
@@ -1778,6 +2119,12 @@ pub fn run(
             outer.far_field(&mut nest.old[0], centre, volume, cda as f32);
             let middle = (round as f64 - 0.5 * stretch as f64) * per_round as f64;
             history.push([(middle * per_length) as f32, c[0] as f32]);
+            forces.push([
+                (middle * per_length) as f32,
+                c[0] as f32,
+                c[2] as f32,
+                c[1] as f32,
+            ]);
         }
         let check = round.is_multiple_of((512 / per_round).max(1)) || round == rounds;
         if lost
@@ -1815,59 +2162,235 @@ pub fn run(
         }
     }
 
-    // Statistics over the second half.
-    let tail = &samples[samples.len() / 2..];
+    if timing {
+        eprintln!("stepped by {:.2} s", clock.elapsed().as_secs_f64());
+    }
+    // Statistics from where the start-up ends.
+    let all = |k: usize| samples.iter().map(|c| c[k]).collect::<Vec<f64>>();
+    let late = &samples[samples.len() / 2..];
+    let size_of = [0, 1, 2]
+        .map(|k| mean(&late.iter().map(|c| c[k]).collect::<Vec<f64>>()).powi(2))
+        .iter()
+        .sum::<f64>()
+        .sqrt()
+        .max(1e-9);
+    let (from, found) = stats::settle(&all(0), size_of);
+    let tail = &samples[from..];
     let column = |k: usize| tail.iter().map(|c| c[k]).collect::<Vec<f64>>();
     let drag = column(0);
-    let (cd, cy, cz) = (mean(&drag), mean(&column(1)), mean(&column(2)));
-    let spread = (drag.iter().map(|v| (v - cd).powi(2)).sum::<f64>() / drag.len() as f64).sqrt();
-    let (early, late) = drag.split_at(drag.len() / 2);
-    let drift = (mean(late) - mean(early)).abs() / cd.abs().max(1e-9);
-    let settled = s.passes >= 1.0 && drift < 0.03;
+    let lift = column(2);
+    let halves = lift.split_at(lift.len() / 2);
+    let lift_holds = (mean(halves.0) - mean(halves.1)).abs() <= 0.03 * size_of;
+    let grid_force = [mean(&drag), mean(&column(1)), mean(&lift)];
+    let spread = stats::spread(&drag);
+    let settled = s.passes >= 1.0 && found && lift_holds;
     if !settled {
         notes.push(
             "The drag had not settled by the end. Run more passes for a figure to rely on.".into(),
         );
     }
+    let per_sample = (stretch * per_round) as f64 * per_length;
+    let averaged_from = from as f64 * per_sample;
     let newtons = 0.5 * density * s.speed * s.speed * frontal * 1e-6;
     let k = 1.0 / averaged.max(1) as f32;
-    let field = if averaged > 0 {
-        nest.picture(fr, FIELD_CELLS, &|l, i| average[l][i].map(|v| v * k))
+    let averaged_flow = |l: usize, i: usize| average[l][i].map(|v| v * k);
+    let flow_now = |l: usize, i: usize| nest.levels[l].flow_at(&nest.now[l], i);
+    let get: &(dyn Fn(usize, usize) -> [f32; 4] + Sync) = if averaged > 0 {
+        &averaged_flow
     } else {
-        nest.picture(fr, FIELD_CELLS, &|l, i| {
-            nest.levels[l].flow_at(&nest.now[l], i)
-        })
+        &flow_now
     };
+    let field = nest.picture(fr, FIELD_CELLS, get);
     if field.cell as f64 > h * 1.5 {
         notes.push(format!(
             "The picture of the flow has cells of {:.2} mm, coarser than the {:.2} mm the body was computed with.",
             field.cell, h
         ));
     }
-    if std::env::var("TESSEL_CFD_SPEED").is_ok() {
-        let updates: f64 = nest
-            .levels
-            .iter()
-            .enumerate()
-            .map(|(l, lv)| (lv.cells() * rounds) as f64 * (1u64 << l) as f64)
-            .sum();
-        eprintln!(
-            "{:.0} million cell updates per second",
-            updates / clock.elapsed().as_secs_f64() / 1e6
-        );
+    let updates: f64 = nest
+        .levels
+        .iter()
+        .enumerate()
+        .map(|(l, lv)| (lv.cells() * rounds) as f64 * (1u64 << l) as f64)
+        .sum();
+    let updates_per_second = updates / clock.elapsed().as_secs_f64() / 1e6;
+    if timing {
+        eprintln!("{updates_per_second:.0} million cell updates per second");
     }
     progress(1.0, None, &history);
+
+    // The skin: pressure and friction where the mesh is. The distance the
+    // air has run along the body to a point is taken from where the body
+    // starts on the line through that point along the wind.
+    let mirrored = (fr.axis == [1, 0, 2]) != fr.flip;
+    let finest = nest.levels.last().unwrap();
+    let front: Vec<f32> = (0..ny * nz)
+        .into_par_iter()
+        .map(|row| {
+            (0..nx)
+                .find(|x| finest.solid[row * nx + x])
+                .map_or(f32::INFINITY, |x| x as f32)
+        })
+        .collect();
+    let run_at = |p: [f64; 3]| -> f64 {
+        let (iy, iz) = (
+            ((p[1] - origin[1]) / h).round() as i64,
+            ((p[2] - origin[2]) / h).round() as i64,
+        );
+        let mut first = f32::INFINITY;
+        for z in (iz - 1).max(0)..(iz + 2).min(nz as i64) {
+            for y in (iy - 1).max(0)..(iy + 2).min(ny as i64) {
+                first = first.min(front[z as usize * ny + y as usize]);
+            }
+        }
+        if first.is_finite() {
+            p[0] - (origin[0] + (first as f64 - 0.5) * h)
+        } else {
+            p[0] - lo[0]
+        }
+    };
+    let transition = o.transition_reynolds.unwrap_or(surface::TRANSITION);
+    let skin = surface::Skin {
+        nest: &nest,
+        get,
+        h,
+        speed,
+        // The air's own viscosity, also where the grid could not follow it.
+        viscosity: speed * across / reynolds,
+        transition,
+    };
+    let outward = if mirrored { -1.0 } else { 1.0 };
+    let sums = surface::sums(&skin, &tris, outward, &run_at);
+    let points: Vec<[f64; 3]> = mesh
+        .verts
+        .iter()
+        .map(|p| {
+            [
+                (p[fr.axis[0]] * fr.sign()) as f64,
+                p[fr.axis[1]] as f64,
+                p[fr.axis[2]] as f64,
+            ]
+        })
+        .collect();
+    let (mut cp_vertex, cf_vertex) = surface::corners(&skin, &points, &mesh.tris, outward, &run_at);
+    let y_plus = sums.y_plus / sums.read.max(1e-30);
+    if timing {
+        eprintln!("skin read by {:.2} s", clock.elapsed().as_secs_f64());
+    }
+
+    // Pressure and friction. The grid's friction is that of its cells: where
+    // a boundary layer is thinner than a few of them, the boundary layer
+    // laws' friction takes its place.
+    let pressure = [6, 7, 8].map(|k| mean(&column(k)));
+    let friction_grid: [f64; 3] = std::array::from_fn(|k| grid_force[k] - pressure[k]);
+    let friction_model = sums.friction.map(|f| f / frontal);
+    // Thickness of a smooth boundary layer at the tail, in cells.
+    let layer = 5.0 * across / reynolds.sqrt();
+    let model = match o.friction.as_str() {
+        "model" => 1.0,
+        "grid" => 0.0,
+        _ => ((4.0 - layer) / 2.0).clamp(0.0, 1.0),
+    };
+    let friction: [f64; 3] =
+        std::array::from_fn(|k| (1.0 - model) * friction_grid[k] + model * friction_model[k]);
+    if model > 0.0 {
+        notes.push(format!(
+            "A boundary layer here is about {layer:.1} cells thick at the tail, too thin for the cells to give its friction. Friction is worked out from the speed of the air along the skin by the flat-plate laws (smooth up to Reynolds number {transition:.0} on the distance run, turbulent beyond): drag coefficient {:.3} from friction, where the cells alone gave {:.3}. The drag history shows what the cells gave.",
+            friction[0] * frontal / ref_area,
+            friction_grid[0] * frontal / ref_area,
+        ));
+    }
+    // Compressibility: the run is of air that cannot be squeezed. Up to
+    // Mach 0.7 Prandtl and Glauert's rule scales the pressures to match.
+    let squeeze = if (0.3..=0.7).contains(&mach) {
+        1.0 / (1.0 - mach * mach).sqrt()
+    } else {
+        1.0
+    };
+    let mut withheld: Vec<String> = Vec::new();
+    if squeeze > 1.0 {
+        notes.push(format!(
+            "At Mach {mach:.2} air is squeezed noticeably. Pressures, lift, the pressure part of drag and the moments are scaled up by {squeeze:.3} (the Prandtl-Glauert rule), which holds for slender bodies; a blunt body's drag changes less than that."
+        ));
+        for c in &mut cp_vertex {
+            *c *= squeeze as f32;
+        }
+    } else if mach > 0.7 {
+        notes.push(format!(
+            "At Mach {mach:.2} shock waves form on the body. This wind tunnel does not model them, so the forces are those of slow air at the same Reynolds number and are not to be relied on."
+        ));
+        for name in ["cd", "cl", "cs", "cm", "cp_vertex"] {
+            withheld.push(format!(
+                "{name}: at Mach {mach:.2} there are shock waves, which are not modelled"
+            ));
+        }
+    }
+    let pressure = pressure.map(|p| p * squeeze);
+    let total: [f64; 3] = std::array::from_fn(|k| pressure[k] + friction[k]);
+    let (cd, cy, cz) = (total[0], total[1], total[2]);
+    if slender && thickness / h < ENOUGH {
+        for name in ["cd", "cl", "ld"] {
+            withheld.push(format!(
+                "{name}: the body is only {:.0} cells thick, and a wing needs {ENOUGH:.0}",
+                thickness / h
+            ));
+        }
+    }
+    if !(0.9..=1.1).contains(&ratio) {
+        for name in ["cd", "cl", "cs", "cm"] {
+            withheld.push(format!(
+                "{name}: the body in the tunnel has {:.0}% of the model's volume, so the grid is too coarse for this shape",
+                ratio * 100.0
+            ));
+        }
+    }
+    if !settled {
+        withheld.push("cd: the drag had not settled by the end of the run".into());
+    }
+    if sums.read < 0.9 * sums.area {
+        withheld.push(format!(
+            "cd_friction: the flow could be read over only {:.0}% of the skin",
+            100.0 * sums.read / sums.area.max(1e-30)
+        ));
+    }
+
+    // The beat of the wake, from whichever force across the wind swings more.
+    let width = size[1].min(size[2]);
+    let (side, lift_swings) = (column(1), stats::spread(&lift));
+    let swinging = if stats::spread(&side) > lift_swings {
+        &side
+    } else {
+        &lift
+    };
+    let beat = stats::beat(swinging, per_sample).filter(|(_, size)| *size > 0.002);
+    let strouhal = beat.map(|(f, _)| f * width / length);
+    let shedding_hz = beat.map(|(f, _)| f * s.speed / (length * 1e-3));
+    if let (Some(st), Some(hz)) = (strouhal, shedding_hz) {
+        notes.push(format!(
+            "The wake sheds eddies at a steady beat: Strouhal number {st:.3} on the body's width across the wind, {width:.1} mm, which is {hz:.1} Hz at this speed."
+        ));
+    }
+
     // Back to model axes. A moment turns like an arrow only until the axes
     // are mirrored, which two of the six wind directions do: then it flips.
-    let moment_t = [3, 4, 5].map(|k| mean(&column(k)) * newtons * h);
+    let mut moment_t = [3, 4, 5].map(|k| mean(&column(k)) * newtons * h * squeeze);
     let force_t = [cd * newtons, cy * newtons, cz * newtons];
-    let mirrored = (fr.axis == [1, 0, 2]) != fr.flip;
+    let mut pivot_t = [0, 1, 2].map(|t| (lo[t] + hi[t]) / 2.0);
+    if let Some(p) = o.moment_about_mm {
+        let chosen = [0, 1, 2].map(|t| p[fr.axis[t]] * if t == 0 { fr.sign() as f64 } else { 1.0 });
+        let d: [f64; 3] = std::array::from_fn(|t| chosen[t] - pivot_t[t]);
+        for a in 0..3 {
+            let (b, c) = ((a + 1) % 3, (a + 2) % 3);
+            moment_t[a] -= d[b] * force_t[c] - d[c] * force_t[b];
+        }
+        pivot_t = chosen;
+    }
     let (mut force_n, mut moment_nmm, mut moment_about_mm) = ([0.0; 3], [0.0; 3], [0.0; 3]);
     for t in 0..3 {
         let sign = if t == 0 { fr.sign() as f64 } else { 1.0 };
         force_n[fr.axis[t]] = sign * force_t[t];
         moment_nmm[fr.axis[t]] = sign * moment_t[t] * if mirrored { -1.0 } else { 1.0 };
-        moment_about_mm[fr.axis[t]] = sign * (lo[t] + hi[t]) / 2.0;
+        moment_about_mm[fr.axis[t]] = sign * pivot_t[t];
     }
     let pull = force_n.iter().map(|f| f * f).sum::<f64>().max(1e-300);
     let centre_of_pressure_mm = std::array::from_fn(|a| {
@@ -1875,11 +2398,14 @@ pub fn run(
         moment_about_mm[a] + (force_n[b] * moment_nmm[c] - force_n[c] * moment_nmm[b]) / pull
     });
     notes.push(format!(
-        "Moments about the middle of the body ({:.1}, {:.1}, {:.1} mm): {:.3}, {:.3}, {:.3} N mm around x, y, z. The force acts through ({:.1}, {:.1}, {:.1} mm).",
+        "Moments about {} ({:.1}, {:.1}, {:.1} mm): {:.3}, {:.3}, {:.3} N mm around x, y, z. The force acts through ({:.1}, {:.1}, {:.1} mm).",
+        if o.moment_about_mm.is_some() { "the chosen point" } else { "the middle of the body" },
         moment_about_mm[0], moment_about_mm[1], moment_about_mm[2],
         moment_nmm[0], moment_nmm[1], moment_nmm[2],
         centre_of_pressure_mm[0], centre_of_pressure_mm[1], centre_of_pressure_mm[2],
     ));
+    // Coefficients on the reference area; the frontal area unless chosen.
+    let to_ref = frontal / ref_area;
     let report = Report {
         force_n,
         moment_nmm,
@@ -1888,12 +2414,35 @@ pub fn run(
         drag_n: cd * newtons,
         lift_n: cz * newtons,
         side_n: cy * newtons,
-        cd,
-        cl: cz,
+        cd: cd * to_ref,
+        cl: cz * to_ref,
+        cs: cy * to_ref,
+        cm: moment_nmm.map(|m| m / (newtons * to_ref.recip() * ref_length)),
+        ld: if cd.abs() > 1e-12 { cz / cd } else { 0.0 },
+        mach,
+        cd_pressure: pressure[0] * to_ref,
+        cd_friction: friction[0] * to_ref,
+        cd_friction_grid: friction_grid[0] * to_ref,
+        cd_error: stats::error_of_mean(&drag) * to_ref,
+        cl_error: stats::error_of_mean(&lift) * to_ref,
+        averaged_from,
+        forces,
+        strouhal,
+        strouhal_length_mm: width,
+        shedding_hz,
+        y_plus,
+        y_plus_max: sums.y_plus_top,
+        cp_vertex,
+        cf_vertex,
+        gci: None,
+        withheld,
+        updates_per_second,
+        ref_area_mm2: ref_area,
+        ref_length_mm: ref_length,
         frontal_area_mm2: frontal,
         reynolds,
         reynolds_simulated: simulated,
-        unsteadiness: spread / cd.abs().max(1e-9),
+        unsteadiness: spread / grid_force[0].abs().max(1e-9),
         settled,
         grid: field.dims,
         cell_mm: h,
@@ -1902,6 +2451,64 @@ pub fn run(
         history,
     };
     Ok((report, field))
+}
+
+/// `run_with` on three grids, each with cells 1.4 times the size of the
+/// next, to say how far the answer still depends on the cells. The report
+/// and the field are those of the finest grid, `s.cells`; its `gci` is
+/// filled in and its notes give the three drag coefficients. Takes about a
+/// third longer than the one run.
+pub fn grid_study(
+    mesh: &Mesh,
+    s: &Settings,
+    o: &Options,
+    cancel: &AtomicBool,
+    progress: &Progress,
+) -> Result<(Report, Field), String> {
+    // Shares of the time: cost goes with the fourth power of the cells.
+    let grids = [(1.96, 0.0, 0.05), (1.4, 0.05, 0.2), (1.0, 0.25, 0.75)];
+    let mut coarser: Vec<Report> = Vec::new();
+    for (k, (ratio, done, share)) in grids.into_iter().enumerate() {
+        let mut one = s.clone();
+        one.cells = ((s.cells as f64 / ratio).round() as u32).max(8);
+        let last = k + 1 == grids.len();
+        let (r, f) = run_with(mesh, &one, o, cancel, &|p, field, history| {
+            // Only the finest grid's pictures and drag are worth showing.
+            let empty: &[[f32; 2]] = &[];
+            progress(
+                done + share * p,
+                field.filter(|_| last),
+                if last { history } else { empty },
+            )
+        })?;
+        if !last {
+            coarser.push(r);
+            continue;
+        }
+        let mut r = r;
+        let (mid, coarse) = (&coarser[1], &coarser[0]);
+        let h = [r.cell_mm, mid.cell_mm, coarse.cell_mm];
+        let study = stats::gci([r.cd, mid.cd, coarse.cd], h);
+        r.gci = study.map(|(_, index)| index);
+        r.notes.push(match study {
+            Some((order, index)) => format!(
+                "Three grids, with cells of {:.2}, {:.2} and {:.2} mm, gave drag coefficients {:.3}, {:.3} and {:.3} (lift {:.3}, {:.3}, {:.3}). They close in on an answer with order {order:.1}; the finest is within about {index:.1}% of what an endlessly fine grid would give (grid convergence index).",
+                h[2], h[1], h[0], coarse.cd, mid.cd, r.cd, coarse.cl, mid.cl, r.cl
+            ),
+            None => format!(
+                "The three grids did not differ enough in cell size ({:.2}, {:.2} and {:.2} mm) to say how far the answer depends on them. Ask for more cells.",
+                h[2], h[1], h[0]
+            ),
+        });
+        if let Some(index) = r.gci.filter(|g| *g > 10.0) {
+            r.withheld.push(format!(
+                "cd: three grids still disagree, by a grid convergence index of {index:.0}%"
+            ));
+        }
+        r.seconds += coarser.iter().map(|c| c.seconds).sum::<f64>();
+        return Ok((r, f));
+    }
+    unreachable!()
 }
 
 /// Velocity and speed at a point, or None outside the field, in the body or
