@@ -99,7 +99,7 @@ const css = /* css */ `
   width: 100%;
   min-width: 0;
   font-family: var(--aui-font, "Inter", "InterVariable", ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif);
-  font-size: 12.5px;
+  font-size: var(--t-2, 12px);
   line-height: 18px;
   color: var(--ui-sep-text);
   -webkit-font-smoothing: antialiased;

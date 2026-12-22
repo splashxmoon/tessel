@@ -562,7 +562,7 @@ const css = /* css */ `
   overscroll-behavior: contain;
   container: ui-dlg / size;
   font-family: var(--aui-font, "Inter", ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif);
-  font-size: 13.5px;
+  font-size: var(--t-3, 13px);
   line-height: 20px;
   font-weight: 400;
   letter-spacing: -0.006em;
