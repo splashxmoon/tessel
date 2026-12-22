@@ -615,7 +615,7 @@ Writing commands. Spaces separate answers. A lone ; is Enter: it ends point list
   REC p1 p2                   REC F r p1 p2 rounds the corners
   C centre radius             C centre D diameter
   A p1 p2 p3                  arc through three points
-  POL sides centre I radius   EL centre end_of_axis half_other_axis      SPL p1 p2 ... ;
+  POL sides centre I radius   EL C centre end_of_axis half_other_axis    SPL p1 p2 ... ;
   H p ;                       hatch the closed area around p. H P ANSI37 p ; picks a pattern: SOLID ANSI31 ANSI32 ANSI37 LINE NET HONEY DASH DOTS
   T point height angle words to the end of the line
   LE arrow_tip p2 p3          then the note alone on the next line

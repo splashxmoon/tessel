@@ -1,0 +1,44 @@
+/* The Draft tab's own styles. Shared shapes (.panel, .ribbon, .console) are in styles.css. */
+.draft-more { border: 0; background: none; padding: 0 6px; border-radius: var(--r-1, 6px); color: var(--aui-muted); font-size: var(--t-1, 11px); line-height: 16px; display: inline-flex; align-items: center; gap: 3px; white-space: nowrap; }
+.ribbon .draft-more { width: auto; height: 16px; }
+.draft-more:hover, .draft-more[aria-expanded="true"] { color: var(--aui-ink); background: var(--hover, color-mix(in srgb, var(--aui-ink) 8%, transparent)); }
+
+.console > .draft-tabs { width: fit-content; max-width: 100%; display: flex; align-items: center; gap: var(--s-1, 2px); padding: 3px; overflow-x: auto; scrollbar-width: none; border-radius: var(--r-2, 10px); }
+.draft-tabs span { padding: 4px 8px; white-space: nowrap; }
+.draft-tabs button { border: 0; background: none; border-radius: 7px; padding: 4px 10px; color: var(--aui-muted); white-space: nowrap; }
+.draft-tabs button:hover { color: var(--aui-ink); background: var(--hover, color-mix(in srgb, var(--aui-ink) 6%, transparent)); }
+.draft-tabs [aria-selected="true"], .draft-tabs span + button { color: var(--aui-ink); background: color-mix(in srgb, var(--aui-ink) 10%, transparent); }
+
+.opts button[aria-pressed="true"] { background: color-mix(in srgb, var(--accent) 26%, transparent); }
+/* A long question keeps its line; its choices go below when they do not fit beside it. */
+.console form { flex-wrap: wrap; row-gap: 4px; }
+.console form label { max-width: calc(100% - 72px); }
+.console form .opts { flex-wrap: wrap; max-width: 100%; max-height: 92px; overflow-y: auto; }
+.console form[data-many] .opts { order: 3; flex: 1 0 100%; padding-bottom: 4px; }
+.console form[data-lines] { align-items: flex-start; }
+.console form[data-lines] label { padding-top: 4px; }
+.console form textarea { flex: 1; min-width: 60px; resize: none; border: 0; border-radius: 7px; background: var(--soft); outline: none; padding: 4px 8px; font: inherit; color: inherit; user-select: text; }
+
+.draft-color { position: absolute; width: 0; height: 0; opacity: 0; padding: 0; border: 0; pointer-events: none; }
+.draft-lock { color: var(--aui-muted); display: grid; }
+.draft-lock svg { width: 14px; height: 14px; }
+.facts dt { white-space: nowrap; }
+.facts .draft-pick { width: 132px; }
+.facts .num.draft-txt { width: 132px; text-align: left; }
+.layers .draft-txt { flex: 1; min-width: 0; border: 0; border-radius: 6px; background: var(--aui-surface, transparent); padding: 4px 6px; outline: 1px solid var(--aui-border); }
+.facts > div[data-tall] { flex-direction: column; align-items: stretch; gap: 4px; }
+.facts .draft-words { width: 100%; text-align: left; resize: vertical; font: inherit; color: inherit; outline: none; }
+
+.draft-styles { display: grid; grid-template-columns: 1fr auto; gap: var(--s-4, 8px); align-items: center; }
+.draft-styles .draft-txt { border: 0; border-radius: 8px; background: var(--soft); padding: 7px 10px; }
+.draft-sample { width: 100%; height: 130px; background: var(--soft); border-radius: var(--r-2, 10px); stroke: currentColor; fill: none; }
+.facts.draft-two { display: grid; grid-template-columns: 1fr 1fr; column-gap: 24px; }
+@media (max-width: 640px) { .facts.draft-two { grid-template-columns: 1fr; } }
+
+.draft-snaps { position: fixed; z-index: 30; width: 170px; padding: 5px; display: flex; flex-direction: column; background: var(--panel); backdrop-filter: blur(24px) saturate(1.4); -webkit-backdrop-filter: blur(24px) saturate(1.4); border-radius: var(--r-3, 12px); box-shadow: var(--lift); }
+.draft-snaps button { display: flex; justify-content: space-between; border: 0; background: none; border-radius: 8px; padding: 5px 9px; text-align: left; }
+.draft-snaps button:hover, .draft-snaps button:focus-visible { background: var(--hover, color-mix(in srgb, var(--aui-ink) 9%, transparent)); }
+.draft-snaps kbd { font: 11px ui-monospace, "SF Mono", Menlo, monospace; color: var(--aui-muted); }
+/* All of the ribbon fits beside both panels on a laptop. */
+@media (max-width: 1700px) { .ribbon > div > div > .ui-icb[data-size] { width: 26px; min-width: 0; height: 28px; } .ribbon > div { padding: 0 4px; } }
+@media (max-width: 1560px) { .ribbon > div > div > .ui-icb[data-size] { width: 24px; } .ribbon > div { padding: 0 3px; } .draft-more { padding: 0 2px; gap: 2px; } }
