@@ -10,6 +10,7 @@ import {
   type PointerEvent as ReactPointerEvent,
   type ReactNode,
 } from "react";
+import { Tooltip } from "./tooltip";
 
 /*
  * Segmented Control – switch between two to six options, in a single self-contained file.
@@ -32,6 +33,10 @@ export type SegmentOption<T extends string = string> = {
   disabled?: boolean;
   /** Accessible name – needed when the option only shows an icon */
   ariaLabel?: string;
+  /** Shown on hover and focus, for options whose name is hidden or short */
+  hint?: string;
+  /** A keyboard shortcut in that hint, e.g. "⌘1" */
+  shortcut?: string;
   /** With kind="tabs": the id of the panel this tab shows */
   controls?: string;
 };
@@ -342,7 +347,7 @@ export function SegmentedControl<T extends string = string>({
             // Without a label or icon the value names the option; NaN counts show nothing
             const label = o.label ?? (o.icon ? null : String(o.value));
             const count = countText(o.count);
-            return (
+            const option = (
               <button
                 key={String(o.value)}
                 type="button"
@@ -382,6 +387,7 @@ export function SegmentedControl<T extends string = string>({
                 </span>
               </button>
             );
+            return o.hint ? <Tooltip key={String(o.value)} content={o.hint} shortcut={o.shortcut} side="bottom">{option}</Tooltip> : option;
           })}
         </div>
       </div>

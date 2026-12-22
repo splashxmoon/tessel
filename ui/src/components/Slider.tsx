@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { Tooltip } from "@/components/ui/tooltip";
 import { Icons } from "./icons";
 
 type Props = {
@@ -50,7 +51,7 @@ export function Slider({ label, value, min, max, step, unit, disabled, origin, i
       <span className="slider-label">{label}</span>
       <span className="slider-value">
         {origin !== undefined && !disabled && Math.abs(origin - value) > s / 100 && (
-          <button className="slider-back" aria-label={`Set ${label} back to ${origin}`} title={`Back to ${origin.toFixed(digits)}`} onClick={() => onCommit(origin)}>{Icons.undo}</button>
+          <Tooltip content={`Back to ${origin.toFixed(digits)}`}><button className="slider-back" aria-label={`Set ${label} back to ${origin}`} onClick={() => onCommit(origin)}>{Icons.undo}</button></Tooltip>
         )}
         <input
           id={id}

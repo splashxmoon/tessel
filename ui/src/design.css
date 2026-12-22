@@ -78,3 +78,23 @@
   .command-box input, .command-box input:focus { width: 100%; }
   .tools-row .ui-icon-button { width: 28px; }
 }
+
+/* What is chosen goes along with a message. */
+.about { display: flex; align-items: center; gap: 6px; margin: 0 0 4px; font-size: 12px; min-width: 0; }
+.about span { display: grid; color: var(--accent); }
+.about svg { width: 14px; height: 14px; }
+.about b { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.about small { flex: 1; font-size: 12px; color: var(--aui-muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.about button { display: grid; place-items: center; width: 24px; height: 24px; border: 0; background: none; border-radius: 6px; color: var(--aui-muted); flex: none; }
+.about button:hover { background: var(--soft); color: var(--aui-ink); }
+
+/* Both panels open in the smallest window: the file as its icon, undo by its keys. */
+@container (max-width: 400px) {
+  .top { gap: 4px; }
+  .top-start .file-name { display: none; }
+  .top-start .ui-button__icon { display: inline-grid; }
+  .top-start .ui-button { padding-inline: 8px; }
+  .top-end > :nth-child(-n + 2) { display: none; }
+  .top .ui-seg__opt { padding-inline: 7px; }
+}
+@container (max-width: 400px) { .part-bar .ui-seg__label { display: none; } }

@@ -57,7 +57,7 @@
 .price input { width: 64px; height: 26px; border: 0; background: var(--soft); border-radius: var(--r-1, 6px); padding: 0 8px; text-align: right; color: var(--aui-ink); font-size: var(--t-3, 13px); font-variant-numeric: tabular-nums; user-select: text; }
 
 /* What to do next, always in sight. */
-.next { flex: none; padding: var(--s-5, 12px) 14px 14px; border-top: 1px solid var(--aui-border); display: flex; flex-direction: column; gap: var(--s-4, 8px); }
+.next { flex: none; padding: var(--s-5, 12px) var(--s-6, 16px) var(--s-6, 16px); border-top: 1px solid var(--aui-border); display: flex; flex-direction: column; gap: var(--s-4, 8px); }
 .next > p { color: var(--aui-muted); }
 .next > div { display: flex; align-items: center; gap: var(--s-4, 8px); }
 .next > div > .ui-button:first-child { flex: 1; }

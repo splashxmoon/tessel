@@ -23,13 +23,13 @@ export function Editor({ value, onChange, line, readOnly, follow }: { value: str
   useEffect(() => {
     const b = box.current;
     if (!b || !to) return;
-    const y = (to - 1) * 19 + 10;
+    const y = (to - 1) * 19 + 12;
     if (y < b.scrollTop + 40 || y > b.scrollTop + b.clientHeight - 60) b.scrollTo({ top: y - b.clientHeight * 0.6, behavior: follow ? "auto" : "smooth" });
   }, [to, follow]);
   return (
     <div className="editor">
       <div className="editor-back" ref={back} aria-hidden="true">
-        {to ? <i className="editor-now" data-bad={!follow || undefined} style={{ top: (to - 1) * 19 + 10 }} /> : null}
+        {to ? <i className="editor-now" data-bad={!follow || undefined} style={{ top: (to - 1) * 19 + 12 }} /> : null}
         <div className="editor-lines">
           {Array.from({ length: lines }, (_, i) => <span key={i} data-bad={line === i + 1 || undefined}>{i + 1}</span>)}
         </div>

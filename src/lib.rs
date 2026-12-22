@@ -6,6 +6,7 @@ pub mod arrange;
 pub mod attach;
 pub mod bambu;
 pub mod cfd;
+pub mod chats;
 pub mod export;
 pub mod faces;
 pub mod live;

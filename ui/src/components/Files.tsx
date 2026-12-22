@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { Dialog } from "@/components/ui/dialog";
+import { Spinner } from "@/components/ui/spinner";
 import type { Attached } from "@/lib/api";
 import { picture, words } from "@/lib/attach";
 import { Icons } from "./icons";
@@ -38,7 +39,8 @@ export function FileView({ file, onClose }: { file: Attached | null; onClose: ()
       <div className="file-view">
         {is.url && <img src={is.url} alt={file?.name ?? ""} />}
         {is.text !== undefined && <pre>{is.text}</pre>}
-        {is.bad && <p role="alert">{is.bad}</p>}
+        {is.bad && <p className="note bad" role="alert">{is.bad}</p>}
+        {!is.url && is.text === undefined && !is.bad && <Spinner />}
       </div>
     </Dialog>
   );

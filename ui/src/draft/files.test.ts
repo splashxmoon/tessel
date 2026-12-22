@@ -8,7 +8,7 @@ import * as G from "./geom.ts";
 const near = (a: number, b: number, e = 1e-3) => assert.ok(Math.abs(a - b) < e, `${a} is not ${b}`);
 function plate() {
   const e = new Engine();
-  e.script("REC F 5 0,0 80,50 C 40,25 10 H 5,25 ; DLI 0,0 80,0 40,-10 EL 20,25 26,25 3 PL 60,10 70,10 A 70,16 L 60,16 C");
+  e.script("REC F 5 0,0 80,50 C 40,25 10 H 5,25 ; DLI 0,0 80,0 40,-10 EL C 20,25 26,25 3 PL 60,10 70,10 A 70,16 L 60,16 C");
   e.type("T"); e.script("5,60 4 0"); e.type("Plate ±0.1");
   e.type("B"); e.type("Mark"); e.type("L"); e.enter(); e.script("5,60");
   return e;
@@ -25,7 +25,7 @@ test("read as a stranger's DXF it is still the same shape", () => {
   const a = G.boxOf(d.ents.flatMap((e) => { const b = G.bounds(e, d.blocks); return [[b[0], b[1]], [b[2], b[3]]] as G.P[]; })), b = G.boxOf(r.doc.ents.flatMap((e) => { const x = G.bounds(e, r.doc.blocks); return [[x[0], x[1]], [x[2], x[3]]] as G.P[]; }));
   a.forEach((n, i) => near(n, b[i], 0.6));
   near(G.area(r.doc.ents[0]), G.area(d.ents[0]));
-  assert.ok(r.doc.ents.some((e) => e.t === "insert") && r.doc.blocks.MARK.ents.some((e) => e.t === "text" && e.text === "Plate ±0.1"));
+  assert.ok(r.doc.ents.some((e) => e.t === "insert") && r.doc.blocks.Mark.ents.some((e) => e.t === "text" && e.text === "Plate ±0.1"));
 });
 test("reads modern entities, inches and mirrored arcs", () => {
   const g = (...v: unknown[]) => v.join("\n");

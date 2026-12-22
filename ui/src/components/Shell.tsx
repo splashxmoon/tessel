@@ -60,8 +60,9 @@ export function Palette({ open, onClose, actions }: { open: boolean; onClose: ()
               </button>
             </li>
           ))}
-          {!found.length && <li className="palette-none">Nothing called “{q}”. Ask the agent instead: it can make most things.</li>}
+          {!found.length && <li className="palette-none" role="presentation">Nothing called “{q}”. Ask the agent instead: it can make most things.</li>}
         </ul>
+        <footer className="palette-foot" aria-hidden="true"><span><Kbd keys={["up", "down"]} /> Move</span><span><Kbd keys="enter" /> Run</span><span><Kbd keys="esc" /> Close</span></footer>
       </>}
     </dialog>
   );
@@ -69,8 +70,9 @@ export function Palette({ open, onClose, actions }: { open: boolean; onClose: ()
 
 const KEYS: [string, [string, string][]][] = [
   ["Anywhere", [["⌘K", "Search everything"], ["⌘1 to ⌘4", "Draft, Design, Print, Airflow"], ["⌘B", "Show or hide the agent"], ["⌥⌘B", "Show or hide the side panel"], ["⌘.", "Only the model"], ["⌘J", "Write to the agent"], ["⌘S", "Save"], ["⌘O", "Open"], ["⌘Z", "Undo"], ["⇧⌘Z", "Redo"]]],
-  ["The model", [["F", "Fit in view"], ["1, 2, 3", "Front, right, top"], ["M", "Measure"], ["D", "Show overall sizes"], ["X", "Look inside"], ["O", "Perspective on or off"], ["H", "Hide the chosen part"], ["⇧H", "Show all parts"], ["Double-click", "Go to a part"], ["⌥1 to ⌥9", "Saved views"]]],
+  ["The model", [["F", "Fit in view"], ["1, 2, 3", "Front, right, top"], ["4, 5, 6", "Back, left, below"], ["M", "Measure"], ["D", "Show overall sizes"], ["X", "Look inside"], ["O", "Perspective on or off"], ["H", "Hide the chosen part"], ["⇧H", "Show all parts"], ["Double-click", "Go to a part"], ["⌥1 to ⌥9", "Saved views"]]],
   ["Parts", [["⇧-click", "Choose more than one"], ["⌘A", "Choose all"], ["G, R, S", "Move, turn, scale handles"], ["Arrows", "Nudge 1 mm, ⇧ for 10"], ["Page up, down", "Nudge up and down"], ["⌘D", "Duplicate"], ["⌫", "Delete"], ["⇧F10", "Menu for the chosen part"], ["Esc", "Choose nothing"]]],
+  ["Design tools", [["/", "Type a command"], ["Return", "Finish a tool, or repeat the last one"], ["P", "Press or pull a face"], ["E", "Choose edges"], ["C", "Choose pieces of a part"], ["V", "The next piece under the pointer"], ["Esc", "One step back"]]],
   ["The script", [["⌘/", "Comment lines out"], ["Tab", "Indent"], ["Esc", "Leave the editor"]]],
   ["Drawing", [["Space, Return", "Enter, or repeat the last command"], ["F3", "Catch corners and centres"], ["F8", "Right angles only"], ["⌘0", "Zoom to everything"], ["⌥ and drag", "Move the sheet"]]],
 ];
