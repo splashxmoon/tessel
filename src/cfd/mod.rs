@@ -3,11 +3,18 @@
 //! How it works:
 //! - D3Q19 lattice, regularised collision, Smagorinsky turbulence term above
 //!   Reynolds number 500, force on the body by momentum exchange.
-//! - Three to five grids inside each other, each with cells half the size of
+//! - Four to six grids inside each other, each with cells half the size of
 //!   the one around it (`ROOM`). The tunnel is 19 body lengths long and 12
 //!   wide, so its walls do not squeeze the flow; the fine cells are spent on
-//!   the body and its near wake. Grids hand each other density, velocity and
-//!   the strain the populations carry, with cubic curves in space.
+//!   the body and its near wake.
+//! - Grids pass each other their populations as they are, not a smoothed
+//!   copy of the flow (the volumetric scheme of Rohde and others): a cell
+//!   beside a finer grid hands what it holds to the eight fine cells lying
+//!   in it, and takes back the average of what leaves the finer grid. Mass
+//!   and momentum crossing between grids are kept exactly. That is what lets
+//!   eddies leave a fine grid close behind the body: an earlier version set
+//!   the fine grid's edge to the smooth flow outside, which squashed them
+//!   and cost a cube a quarter of its drag.
 //! - The surface is where the mesh is, not where the cells are: each link
 //!   that crosses it bounces back from the true distance (Bouzidi).
 //! - The fluid's real viscosity is used up to a Reynolds number of about
@@ -20,33 +27,36 @@
 //!
 //! | Case                                   | Cells | Here | Reference  |
 //! |----------------------------------------|-------|------|------------|
-//! | Sphere, Re 100, drag                   | 24    | 1.10 | 1.09       |
-//! | Sphere, Re 100,000, drag               | 30    | 0.47 | 0.47       |
-//! | Cube, face on, drag                    | 30    | 1.02 | 1.05       |
-//! | Square plate, face on, drag            | 30    | 1.07 | 1.17       |
-//! | Wing NACA 2412, 80 x 120 mm, 8 deg, lift | 60  | 1.52 | about 2.0  |
-//! | The same, lift                         | 120   | 1.93 | about 2.0  |
-//! | The same, lift                         | 168   | 1.98 | about 2.0  |
-//! | The same, drag                         | 60    | 0.62 | about 0.28 |
+//! | Sphere, Re 100, drag                   | 24    | 1.11 | 1.09       |
+//! | Sphere, Re 100,000, drag               | 48    | 0.49 | 0.47       |
+//! | The same                               | 96    | 0.53 | 0.47       |
+//! | Cube, face on, drag                    | 24    | 1.02 | 1.05       |
+//! | The same                               | 48    | 0.92 | 1.05       |
+//! | Square plate, face on, drag            | 48    | 1.11 | 1.17       |
+//! | Wing NACA 2412, 80 x 120 mm, 8 deg, lift | 60  | 1.44 | about 2.0  |
+//! | The same, lift                         | 120   | 1.92 | about 2.0  |
+//! | The same, lift                         | 168   | 2.11 | about 2.0  |
+//! | The same, drag                         | 60    | 0.61 | about 0.28 |
 //! | The same, drag                         | 120   | 0.48 | about 0.28 |
-//! | The same, drag                         | 168   | 0.40 | about 0.28 |
-//! | Spheroid 4 to 1, nose on, drag         | 96    | 0.29 | under 0.1  |
+//! | The same, drag                         | 168   | 0.43 | about 0.28 |
+//! | Spheroid 4 to 1, nose on, drag         | 96    | 0.34 | under 0.1  |
 //!
-//! Cells are along the longest side; where more were asked for than six
-//! million cells allow, the number is what was run. The cube's reference is
-//! Hoerner's, from a test on a floor, so it is a weak one. The wing's are
-//! from lifting line theory for its span, not from a tunnel.
+//! Cells are along the longest side. The cube's reference is Hoerner's, from
+//! a test on a floor, so it is a weak one, and the two cube runs show how
+//! much such a figure moves from run to run. The wing's are from lifting
+//! line theory for its span, not from a tunnel.
 //!
 //! So: blunt and sharp-edged bodies come out within about 5 to 10%. A wing's
-//! lift is right once it has some 15 cells across its thickness (the report
-//! says how many it had). The drag of slender, streamlined bodies is not to
-//! be trusted: 40% too high for the wing at best, three times too high for
-//! the spheroid, because the friction of a boundary layer thinner than a
-//! cell is overstated and the flow lets go of the tail too early. Nothing
-//! here knows about transition: the drop in a sphere's drag near Reynolds
-//! number 300,000 is not predicted. High Reynolds number runs are unsteady
-//! and need three passes or more; `Report::settled` says when the average
-//! had not settled.
+//! lift is within about 5% once it has some 15 cells across its thickness
+//! (the report says how many it had). The drag of slender, streamlined bodies
+//! is not to be trusted: half as high again for the wing at best, three
+//! times too high for the spheroid, because the friction of a boundary layer
+//! thinner than a cell is overstated and the flow lets go of the tail too
+//! early. Nothing here knows about transition: the drop in a sphere's drag
+//! near Reynolds number 300,000 is not predicted, and where the flow leaves
+//! a smooth blunt body depends on the cells (see the two sphere runs). High
+//! Reynolds number runs are unsteady and need three passes or more;
+//! `Report::settled` says when the average had not settled.
 //!
 //! - Besides drag, lift and side force the report gives the force as a
 //!   vector, its moment about the middle of the body and the point it acts
@@ -185,22 +195,7 @@ const FIELD_CELLS: usize = 6_000_000;
 const LATTICE_SPEED: f64 = 0.08;
 /// Above this lattice speed the flow is nowhere near physical.
 const ABSURD_SPEED: f32 = 0.4;
-/// Planes of numbers kept per cell: the populations, then the velocity they
-/// carry and the eddy viscosity their last collision used.
-const P: usize = Q + 4;
-const VEL: usize = Q;
-const NUT: usize = Q + 3;
-/// The constant of the WALE model of the eddies smaller than a cell
-/// (Nicoud and Ducros 1999). Unlike Smagorinsky's, its viscosity is zero in
-/// plain shear, so a smooth boundary layer is not thickened by it.
-const WALE: f64 = 0.325;
-/// How much of the friction stress is taken from the populations; the rest
-/// from the velocities of the cells around (Jacob, Malaspinas and Sagaut
-/// 2018). The blend is what keeps thin fluids stable without thickening them.
-const HYBRID: f32 = 0.98;
-/// What grids hand each other per cell: velocity, change of density, rate of
-/// strain (xx, yy, zz, xy, xz, yz) and eddy viscosity.
-type State = [f32; 11];
+const SMAGORINSKY: f64 = 0.12;
 /// The thinnest and thickest fluid, in the units of the finest grid. Thinner
 /// than this the relaxation time is 0.5 to the last digit a float holds.
 /// Thicker, and a grid would relax at 1 or close to it, where a collision
@@ -309,8 +304,17 @@ struct Level {
     /// Cell size, and the centre of cell 0 in tunnel axes, both in mm.
     h: f64,
     origin: [f64; 3],
-    /// The cell of the grid around this one that holds this grid's cells 1, 2.
+    /// The cells this grid works out itself: from `lo` up to `hi`. Around
+    /// them is a border: one cell that is given on the outermost grid, two
+    /// cells that the grid around it fills on the others.
+    lo: [usize; 3],
+    hi: [usize; 3],
+    /// The cell of the grid around this one that holds this grid's first two
+    /// cells of its own.
     at: [usize; 3],
+    /// The cells of this grid that a finer grid takes over: from the first
+    /// up to the second. They hold nothing but what the finer grid sends out.
+    hole: Option<[[usize; 3]; 2]>,
     /// Empty when the body is not on this grid.
     solid: Vec<bool>,
     /// Per slab: the links, where each row's links start, and the solid runs.
@@ -330,24 +334,15 @@ struct Level {
     speed: f32,
     /// Relaxation time per column: thicker towards the outlet to swallow wakes.
     tau: Vec<f32>,
-    /// The WALE constant squared, 0 when the flow is smooth.
+    /// Smagorinsky term, 0 when switched off.
     les: f32,
-    /// The outermost cells, which the grid around this one sets, slab by
-    /// slab, and where each slab's start.
-    edge: Vec<[u32; 3]>,
-    edge_rows: Vec<usize>,
 }
 
 /// Collide B cells: regularised, so only density, momentum and stress survive.
 /// Volume viscosity is set so that the stress's trace relaxes at once, which
 /// damps sound waves and keeps thin fluids stable.
 #[inline(always)]
-fn collide(
-    f: &mut [[f32; B]; Q],
-    tau: &[f32; B],
-    u: &mut [[f32; B]; 3],
-    strain: Option<&[[f32; B]; 6]>,
-) {
+fn collide(f: &mut [[f32; B]; Q], tau: &[f32; B], les: &[f32; B]) {
     for k in 0..B {
         let s = |i: usize| f[i][k] + f[i + 1][k];
         let d = |i: usize| f[i][k] - f[i + 1][k];
@@ -374,22 +369,11 @@ fn collide(
         let nyz = s15 - s17 - eyz;
         let mean = (nxx + nyy + nzz) * (1.0 / 3.0);
         let (nxx, nyy, nzz) = (nxx - mean, nyy - mean, nzz - mean);
-        let keep = 1.0 - 1.0 / tau[k];
-        (u[0][k], u[1][k], u[2][k]) = (jx * inv, jy * inv, jz * inv);
-        let (nxx, nyy, nzz, nxy, nxz, nyz) = match strain {
-            Some(s) => {
-                let w = (HYBRID - 1.0) * (2.0 / 3.0) * rho * tau[k];
-                (
-                    HYBRID * nxx + w * s[0][k],
-                    HYBRID * nyy + w * s[1][k],
-                    HYBRID * nzz + w * s[2][k],
-                    HYBRID * nxy + w * s[3][k],
-                    HYBRID * nxz + w * s[4][k],
-                    HYBRID * nyz + w * s[5][k],
-                )
-            }
-            None => (nxx, nyy, nzz, nxy, nxz, nyz),
-        };
+        let size =
+            (nxx * nxx + nyy * nyy + nzz * nzz + 2.0 * (nxy * nxy + nxz * nxz + nyz * nyz)).sqrt();
+        let t = tau[k];
+        let t = 0.5 * (t + (t * t + les[k] * size * inv).sqrt());
+        let keep = 1.0 - 1.0 / t;
         let axx = 4.5 * (exx + keep * nxx);
         let ayy = 4.5 * (eyy + keep * nyy);
         let azz = 4.5 * (ezz + keep * nzz);
@@ -420,10 +404,14 @@ fn collide(
 /// Grids hand the flow to each other in this form, because the strain is what
 /// differs between a coarse cell and a fine one.
 #[inline]
-fn populations(dr: f32, u: [f32; 3], s: [f32; 6], tau: f32) -> [f32; Q] {
+fn populations(dr: f32, u: [f32; 3], s: [f32; 6], tau: f32, smagorinsky: f32) -> [f32; Q] {
     let rho = 1.0 + dr;
     let trace = (s[0] + s[1] + s[2]) / 3.0;
     let s = [s[0] - trace, s[1] - trace, s[2] - trace, s[3], s[4], s[5]];
+    let size = (2.0 * (s[0] * s[0] + s[1] * s[1] + s[2] * s[2])
+        + 4.0 * (s[3] * s[3] + s[4] * s[4] + s[5] * s[5]))
+        .sqrt();
+    let tau = tau + 3.0 * smagorinsky * size;
     // Friction stress left after a collision.
     let k = -2.0 / 3.0 * rho * (tau - 1.0);
     let j = [rho * u[0], rho * u[1], rho * u[2]];
@@ -451,18 +439,6 @@ fn populations(dr: f32, u: [f32; 3], s: [f32; 6], tau: f32) -> [f32; Q] {
     put(15, D, ayy + azz + ayz, jy + jz);
     put(17, D, ayy + azz - ayz, jy - jz);
     f
-}
-
-/// Weights of the cubic through four cells in a row (-1, 0, 1, 2) for a
-/// point `t` of the way from the second to the third.
-fn cubic(t: f32) -> [f32; 4] {
-    let (a, b, c) = (t + 1.0, t - 1.0, t - 2.0);
-    [
-        -t * b * c / 6.0,
-        a * b * c / 2.0,
-        -a * t * c / 2.0,
-        a * t * b / 6.0,
-    ]
 }
 
 /// Distance from a point to a triangle.
@@ -495,7 +471,7 @@ fn to_triangle(p: V3, [a, b, c]: [V3; 3]) -> f32 {
 
 impl Level {
     fn slab(&self) -> usize {
-        P * self.n[0] * self.n[1]
+        Q * self.n[0] * self.n[1]
     }
 
     fn cells(&self) -> usize {
@@ -504,11 +480,6 @@ impl Level {
 
     fn is_solid(&self, i: usize) -> bool {
         !self.solid.is_empty() && self.solid[i]
-    }
-
-    /// How many cells of the grid around it this grid covers.
-    fn cover(&self) -> [i64; 3] {
-        self.n.map(|n| ((n - 2) / 2) as i64)
     }
 
     /// Everything starts as wind, the body as still fluid. When the flow will
@@ -538,13 +509,15 @@ impl Level {
                         ^ (z as u32).wrapping_mul(83492791);
                     let hash = hash.wrapping_mul(2654435761);
                     let part = |bits: u32| ((bits & 0xffff) as f32 / 32768.0 - 1.0) * uneven;
-                    let u = [self.speed, part(hash), part(hash >> 16)];
-                    let wind = populations(0.0, u, [0.0; 6], 1.0);
+                    let wind = populations(
+                        0.0,
+                        [self.speed, part(hash), part(hash >> 16)],
+                        [0.0; 6],
+                        1.0,
+                        0.0,
+                    );
                     for i in 0..Q {
                         slab[i * plane + j] = wind[i];
-                    }
-                    for a in 0..3 {
-                        slab[(VEL + a) * plane + j] = u[a];
                     }
                 }
             });
@@ -585,12 +558,9 @@ impl Level {
                         ];
                         let u2 = u[0] * u[0] + u[1] * u[1] + u[2] * u[2];
                         let dr = 1.5 * (self.speed * self.speed - u2);
-                        let p = populations(dr, u, [0.0; 6], 1.0);
+                        let p = populations(dr, u, [0.0; 6], 1.0, 0.0);
                         for i in 0..Q {
                             slab[(i * ny + y) * nx + x] = p[i];
-                        }
-                        for a in 0..3 {
-                            slab[((VEL + a) * ny + y) * nx + x] = u[a];
                         }
                     }
                 }
@@ -600,12 +570,109 @@ impl Level {
     /// One time step from `src` into `dst`. Returns the force on the body and
     /// its moment about `pivot`.
     fn step(&self, src: &[f32], dst: &mut [f32]) -> [f64; 6] {
-        let nz = self.n[2];
         dst.par_chunks_mut(self.slab())
             .enumerate()
-            .filter(|(z, _)| *z > 0 && *z < nz - 1)
-            .map(|(z, out)| self.step_slab(src, out, z))
+            .map(|(z, out)| {
+                if !self.outer {
+                    self.pass_border(src, out, z);
+                }
+                if (self.lo[2]..self.hi[2]).contains(&z) {
+                    self.step_slab(src, out, z)
+                } else {
+                    [0.0; 6]
+                }
+            })
             .reduce(|| [0.0; 6], |a, b| std::array::from_fn(|k| a[k] + b[k]))
+    }
+
+    /// Where a population reaching a cell just above the floor from below
+    /// comes from: the direction, whether from the same cell, and what the
+    /// floor adds. None for any other population.
+    fn off_floor(&self, z: usize, i: usize) -> Option<(usize, bool, f32)> {
+        let c = C[i];
+        if !(self.ground && z == 1 && c[2] == 1) {
+            None
+        } else if self.slippery {
+            // Reflected like light: no way through, but no friction.
+            // Swapping the sign of z gives the direction it came down.
+            let down = C.iter().position(|d| *d == [c[0], c[1], -1]).unwrap();
+            Some((down, false, 0.0))
+        } else {
+            // The floor sends them back, dragged along by the wind.
+            Some((opposite(i), true, 6.0 * W[i] * c[0] as f32 * self.speed))
+        }
+    }
+
+    /// Move the populations in the border of slab `z` one cell on, without
+    /// colliding them. The grid around this one filled the border with its
+    /// own populations; they need two steps of this grid to cross it, and
+    /// what leaves this grid needs two steps to cross it the other way.
+    fn pass_border(&self, src: &[f32], out: &mut [f32], z: usize) {
+        let [nx, ny, nz] = self.n;
+        let slab = self.slab();
+        let first = self.ground as usize;
+        if z < first {
+            return;
+        }
+        let lid = z < self.lo[2] || z >= self.hi[2];
+        for i in 0..Q {
+            let c = C[i];
+            let (from, same, add) = self.off_floor(z, i).unwrap_or((i, false, 0.0));
+            let (dy, sz) = if from == i {
+                (c[1], z as i32 - c[2])
+            } else if same {
+                (0, z as i32)
+            } else {
+                (c[1], z as i32)
+            };
+            let shift = if same { 0 } else { c[0] };
+            for y in 0..ny {
+                let sy = y as i32 - dy;
+                let row = (i * ny + y) * nx;
+                let stay = &src[z * slab + row..][..nx];
+                let out = &mut out[row..row + nx];
+                // Nothing comes from beyond the border: keep what is there.
+                let reach = sy >= 0 && sy < ny as i32 && sz >= first as i32 && sz < nz as i32;
+                let come = if reach {
+                    &src[sz as usize * slab + (from * ny + sy as usize) * nx..][..nx]
+                } else {
+                    stay
+                };
+                let shift = if reach { shift } else { 0 };
+                // The whole row in the border, else only its two ends.
+                let whole = lid || y < self.lo[1] || y >= self.hi[1];
+                let spans = if whole {
+                    [(0, nx), (0, 0)]
+                } else {
+                    [(0, self.lo[0]), (self.hi[0], nx)]
+                };
+                for (a, b) in spans {
+                    // The end cell with nothing behind it keeps its own.
+                    let (a2, b2) = match shift {
+                        1 => (a.max(1), b),
+                        -1 => (a, b.min(nx - 1)),
+                        _ => (a, b),
+                    };
+                    if a2 > a {
+                        out[a] = stay[a];
+                    }
+                    if b2 < b {
+                        out[b - 1] = stay[b - 1];
+                    }
+                    if b2 > a2 {
+                        let come =
+                            &come[(a2 as i32 - shift) as usize..(b2 as i32 - shift) as usize];
+                        if add == 0.0 {
+                            out[a2..b2].copy_from_slice(come);
+                        } else {
+                            for (o, v) in out[a2..b2].iter_mut().zip(come) {
+                                *o = v + add;
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
 
     fn step_slab(&self, src: &[f32], out: &mut [f32], z: usize) -> [f64; 6] {
@@ -614,36 +681,36 @@ impl Level {
         let plane = nx * ny;
         let mut force = [0.0f64; 6];
         let mut f = [[0.0f32; B]; Q];
-        let mut u = [[0.0f32; B]; 3];
-        let mut strain = [[0.0f32; B]; 6];
-        for y in 1..ny - 1 {
+        let hole = self.hole.filter(|[a, b]| (a[2]..b[2]).contains(&z));
+        for y in self.lo[1]..self.hi[1] {
+            let hole = hole.filter(|[a, b]| (a[1]..b[1]).contains(&y));
             // Where each direction's populations come from in this row.
             let mut from = [0usize; Q];
             let mut push = [0.0f32; Q];
             for i in 0..Q {
                 let c = C[i];
-                if self.slippery && z == 1 && c[2] == 1 {
-                    // Reflected like light: no way through, but no friction.
-                    // Swapping the sign of z gives the direction it came down.
-                    let down = C.iter().position(|d| *d == [c[0], c[1], -1]).unwrap();
-                    let base = z * slab + (down * ny + (y as i32 - c[1]) as usize) * nx;
-                    from[i] = (base as i64 - c[0] as i64) as usize;
-                } else if self.ground && z == 1 && c[2] == 1 {
-                    // The floor sends them back, dragged along by the wind.
-                    from[i] = z * slab + (opposite(i) * ny + y) * nx;
-                    push[i] = 6.0 * W[i] * c[0] as f32 * self.speed;
+                let (dir, same, add) = self.off_floor(z, i).unwrap_or((i, false, 0.0));
+                let (yy, zz) = if dir == i {
+                    (y as i32 - c[1], z as i32 - c[2])
+                } else if same {
+                    (y as i32, z as i32)
                 } else {
-                    let (zz, yy) = (z as i32 - c[2], y as i32 - c[1]);
-                    let base = zz as usize * slab + (i * ny + yy as usize) * nx;
-                    // x starts at 1, so this never reaches below the row.
-                    from[i] = (base as i64 - c[0] as i64) as usize;
-                }
+                    (y as i32 - c[1], z as i32)
+                };
+                let base = zz as usize * slab + (dir * ny + yy as usize) * nx;
+                // x starts at 1 or more, so this never reaches below the row.
+                from[i] = (base as i64 - if same { 0 } else { c[0] as i64 }) as usize;
+                push[i] = add;
             }
             let row = &self.rows[z];
             let mut links = self.links[z][row[y] as usize..row[y + 1] as usize]
                 .iter()
                 .peekable();
-            for x in (1..nx - 1).step_by(B) {
+            for x in (self.lo[0]..self.hi[0]).step_by(B) {
+                // Cells a finer grid has taken over need no working out.
+                if hole.is_some_and(|[a, b]| x >= a[0] && x + B <= b[0]) {
+                    continue;
+                }
                 for i in 0..Q {
                     let s = &src[from[i] + x..from[i] + x + B];
                     for k in 0..B {
@@ -690,25 +757,13 @@ impl Level {
                         force[3 + a] += arm[b] * push[c] - arm[c] * push[b];
                     }
                 }
-                let mut tau: [f32; B] = self.tau[x..x + B].try_into().unwrap();
-                let mut nut = [0.0f32; B];
-                if self.les > 0.0 {
-                    self.eddies(src, x, y, z, &mut nut, &mut strain);
-                    for k in 0..B {
-                        tau[k] += 3.0 * nut[k];
-                    }
-                }
-                collide(&mut f, &tau, &mut u, (self.les > 0.0).then_some(&strain));
+                let tau: &[f32; B] = self.tau[x..x + B].try_into().unwrap();
+                let les = [self.les; B];
+                collide(&mut f, tau, &les);
                 for i in 0..Q {
                     let at = (i * ny + y) * nx + x;
                     out[at..at + B].copy_from_slice(&f[i]);
                 }
-                for a in 0..3 {
-                    let at = ((VEL + a) * ny + y) * nx + x;
-                    out[at..at + B].copy_from_slice(&u[a]);
-                }
-                let at = (NUT * ny + y) * nx + x;
-                out[at..at + B].copy_from_slice(&nut);
             }
             if self.outer {
                 // Outlet: copy the last column, at the reference density.
@@ -717,91 +772,23 @@ impl Level {
                 for i in 0..Q {
                     out[last(i) + 1] = out[last(i)] - W[i] * dr;
                 }
-                for i in Q..P {
-                    out[last(i) + 1] = out[last(i)];
-                }
             }
         }
         for [y, a, b] in &self.runs[z] {
-            for i in 0..P {
+            for i in 0..Q {
                 let row = (i * ny + *y as usize) * nx;
                 out[row + *a as usize..row + *b as usize].fill(0.0);
             }
         }
+        if let Some([a, b]) = hole {
+            for i in 0..Q {
+                for y in a[1]..b[1] {
+                    let row = (i * ny + y) * nx;
+                    out[row + a[0]..row + b[0]].fill(0.0);
+                }
+            }
+        }
         force
-    }
-
-    /// The eddy viscosity of B cells of a row from `x` on, by the WALE model,
-    /// from the velocities of the cells around them one step ago.
-    #[inline(always)]
-    fn eddies(
-        &self,
-        src: &[f32],
-        x: usize,
-        y: usize,
-        z: usize,
-        nut: &mut [f32; B],
-        strain: &mut [[f32; B]; 6],
-    ) {
-        let [nx, ny, _] = self.n;
-        let slab = self.slab();
-        let row = |a: usize, dz: i32, dy: i32| -> &[f32] {
-            let at = (z as i32 + dz) as usize * slab
-                + ((VEL + a) * ny + (y as i32 + dy) as usize) * nx
-                + x;
-            &src[at - 1..at + B + 1]
-        };
-        // g[a][b]: how fast velocity a changes along b, times two.
-        let mut g = [[[0.0f32; B]; 3]; 3];
-        let floor = self.ground && z == 1;
-        for a in 0..3 {
-            let here = row(a, 0, 0);
-            let (north, south) = (row(a, 0, 1), row(a, 0, -1));
-            let (up, down) = (row(a, 1, 0), row(a, -1, 0));
-            for k in 0..B {
-                g[a][0][k] = here[k + 2] - here[k];
-                g[a][1][k] = north[k + 1] - south[k + 1];
-                // Under the floor is its mirror image, or for a floor that
-                // grips, air moving so that the floor itself moves with the wind.
-                let below = match (floor, self.slippery, a) {
-                    (false, ..) => down[k + 1],
-                    (true, true, 2) => -here[k + 1],
-                    (true, true, _) => here[k + 1],
-                    (true, false, 0) => 2.0 * self.speed - here[k + 1],
-                    (true, false, _) => -here[k + 1],
-                };
-                g[a][2][k] = up[k + 1] - below;
-            }
-        }
-        for k in 0..B {
-            let g: [[f32; 3]; 3] = std::array::from_fn(|a| std::array::from_fn(|b| 0.5 * g[a][b][k]));
-            let mut g2 = [[0.0f32; 3]; 3];
-            for a in 0..3 {
-                for b in 0..3 {
-                    g2[a][b] = g[a][0] * g[0][b] + g[a][1] * g[1][b] + g[a][2] * g[2][b];
-                }
-            }
-            let spread = (g[0][0] + g[1][1] + g[2][2]) / 3.0;
-            strain[0][k] = g[0][0] - spread;
-            strain[1][k] = g[1][1] - spread;
-            strain[2][k] = g[2][2] - spread;
-            strain[3][k] = 0.5 * (g[0][1] + g[1][0]);
-            strain[4][k] = 0.5 * (g[0][2] + g[2][0]);
-            strain[5][k] = 0.5 * (g[1][2] + g[2][1]);
-            let third = (g2[0][0] + g2[1][1] + g2[2][2]) / 3.0;
-            let (mut ss, mut dd) = (0.0f32, 0.0f32);
-            for a in 0..3 {
-                for b in 0..3 {
-                    let s = 0.5 * (g[a][b] + g[b][a]);
-                    let d = 0.5 * (g2[a][b] + g2[b][a]) - if a == b { third } else { 0.0 };
-                    ss += s * s;
-                    dd += d * d;
-                }
-            }
-            let top = dd * dd.sqrt();
-            let bottom = ss * ss * ss.sqrt() + dd * dd.sqrt().sqrt();
-            nut[k] = if bottom > 1e-30 { self.les * top / bottom } else { 0.0 };
-        }
     }
 
     /// Velocity and change of density of one cell, in lattice units.
@@ -820,85 +807,29 @@ impl Level {
         [m[0] * inv, m[1] * inv, m[2] * inv, m[3]]
     }
 
-    /// Velocity, change of density and rate of strain (xx, yy, zz, xy, xz,
-    /// yz, per step) of the cells of a row from `x` on. The strain is read
-    /// from the stress the populations carry, undoing what the last collision
-    /// did to it. Direction by direction, so that memory is read in order.
-    fn states(&self, f: &[f32], x: usize, y: usize, z: usize, out: &mut [State]) {
-        let [nx, ny, _] = self.n;
-        out.fill([0.0; 11]);
-        let eddy = &f[z * self.slab() + (NUT * ny + y) * nx + x..][..out.len()];
-        for i in 0..Q {
-            let c = C[i].map(|c| c as f32);
-            let w = [
-                c[0],
-                c[1],
-                c[2],
-                1.0,
-                c[0] * c[0],
-                c[1] * c[1],
-                c[2] * c[2],
-                c[0] * c[1],
-                c[0] * c[2],
-                c[1] * c[2],
-            ];
-            let row = &f[z * self.slab() + (i * ny + y) * nx + x..][..out.len()];
-            for (o, v) in out.iter_mut().zip(row) {
-                for k in 0..10 {
-                    o[k] += w[k] * v;
-                }
-            }
-        }
-        for (k, o) in out.iter_mut().enumerate() {
-            let (j, dr) = ([o[0], o[1], o[2]], o[3]);
-            let rho = 1.0 + dr;
-            let u = j.map(|j| j / rho);
-            let mut n = [
-                o[4] - dr / 3.0 - j[0] * u[0],
-                o[5] - dr / 3.0 - j[1] * u[1],
-                o[6] - dr / 3.0 - j[2] * u[2],
-                o[7] - j[0] * u[1],
-                o[8] - j[0] * u[2],
-                o[9] - j[1] * u[2],
-            ];
-            let trace = (n[0] + n[1] + n[2]) / 3.0;
-            for a in 0..3 {
-                n[a] -= trace;
-            }
-            // The relaxation time the collision used, eddies included.
-            let tau = self.tau[x + k] + 3.0 * eddy[k];
-            let s = -2.0 / 3.0 * rho * (tau - 1.0);
-            *o = [
-                u[0],
-                u[1],
-                u[2],
-                dr,
-                n[0] / s,
-                n[1] / s,
-                n[2] / s,
-                n[3] / s,
-                n[4] / s,
-                n[5] / s,
-                eddy[k],
-            ];
-        }
-    }
-
     /// The same for a cell counted through the grid, x fastest.
     fn flow_at(&self, f: &[f32], i: usize) -> [f32; 4] {
         let [nx, ny, _] = self.n;
         self.flow(f, i % nx, i / nx % ny, i / (nx * ny))
     }
 
+    fn in_hole(&self, x: usize, y: usize, z: usize) -> bool {
+        self.hole.is_some_and(|[a, b]| {
+            (a[0]..b[0]).contains(&x) && (a[1]..b[1]).contains(&y) && (a[2]..b[2]).contains(&z)
+        })
+    }
+
     /// The fastest cell, or infinity if any cell is no longer a number.
     fn fastest(&self, f: &[f32]) -> f32 {
-        let [nx, ny, nz] = self.n;
-        let top = (1..nz - 1)
+        let top = (self.lo[2]..self.hi[2])
             .into_par_iter()
             .map(|z| {
                 let mut top = 0.0f32;
-                for y in 1..ny - 1 {
-                    for x in 1..nx - 1 {
+                for y in self.lo[1]..self.hi[1] {
+                    for x in self.lo[0]..self.hi[0] {
+                        if self.in_hole(x, y, z) {
+                            continue;
+                        }
                         let [u, v, w, r] = self.flow(f, x, y, z);
                         let s = u * u + v * v + w * w + 0.0 * r;
                         top = if s.is_finite() {
@@ -914,242 +845,115 @@ impl Level {
         top.sqrt()
     }
 
-    /// Note the flow on this grid in the cells around the edge of a finer one.
-    fn gather(&self, f: &[f32], child: &Level, noted: &mut [State]) {
-        let m = child.cover();
-        let mb = m.map(|m| (m + 4) as usize);
-        noted
-            .par_chunks_mut(mb[0] * mb[1])
+    /// Fill the border of the finer grid with this grid's populations: every
+    /// cell of this grid next to the finer one hands what it holds to the
+    /// eight cells of the finer grid's border that lie in it. Nothing is
+    /// worked out between cells, so exactly the mass and momentum this grid
+    /// sends is what the finer grid receives.
+    fn hand_down(&self, f: &[f32], child: &Level, out: &mut [f32]) {
+        let [nx, ny, _] = self.n;
+        let [cnx, cny, _] = child.n;
+        let mine = |k: usize, j: usize| {
+            (child.at[k] as i64 + (j as i64 - child.lo[k] as i64).div_euclid(2)) as usize
+        };
+        out.par_chunks_mut(child.slab())
             .enumerate()
-            .for_each(|(bz, plane)| {
-                let rz = bz as i64 - 2;
-                let edge_z = (rz < 2 && !child.ground) || rz >= m[2] - 2;
-                let pz = child.at[2] as i64 + rz;
-                // Under the floor: what a mirror in the floor shows.
-                let (z, mirror) = if pz < 1 {
-                    ((1 - pz) as usize, true)
-                } else {
-                    (pz as usize, false)
-                };
-                let mut row = vec![[0.0f32; 11]; mb[0]];
-                for by in 0..mb[1] {
-                    let ry = by as i64 - 2;
-                    let y = (child.at[1] as i64 + ry) as usize;
-                    // The whole row near an edge, else only its two ends.
-                    let whole = edge_z || ry < 2 || ry >= m[1] - 2;
-                    let spans = if whole {
-                        [(0, mb[0]), (0, 0)]
-                    } else {
-                        [(0, 4), (mb[0] - 4, mb[0])]
-                    };
-                    for (from, to) in spans {
-                        let row = &mut row[..to - from];
-                        self.states(f, child.at[0] - 2 + from, y, z, row);
-                        for (o, v) in plane[by * mb[0] + from..by * mb[0] + to]
-                            .iter_mut()
-                            .zip(row)
-                        {
-                            *o = match (mirror, self.slippery) {
-                                (false, _) => *v,
-                                (true, true) => [
-                                    v[0], v[1], -v[2], v[3], v[4], v[5], v[6], v[7], -v[8], -v[9],
-                                    v[10],
-                                ],
-                                (true, false) => [
-                                    2.0 * self.speed - v[0],
-                                    -v[1],
-                                    -v[2],
-                                    v[3],
-                                    -v[4],
-                                    -v[5],
-                                    v[6],
-                                    -v[7],
-                                    v[8],
-                                    v[9],
-                                    v[10],
-                                ],
-                            };
+            .for_each(|(z, out)| {
+                if z < child.ground as usize {
+                    return;
+                }
+                let lid = z < child.lo[2] || z >= child.hi[2];
+                for i in 0..Q {
+                    for y in 0..cny {
+                        let from =
+                            &f[mine(2, z) * self.slab() + (i * ny + mine(1, y)) * nx..][..nx];
+                        let out = &mut out[(i * cny + y) * cnx..][..cnx];
+                        let whole = lid || y < child.lo[1] || y >= child.hi[1];
+                        let spans = if whole {
+                            [(0, cnx), (0, 0)]
+                        } else {
+                            [(0, child.lo[0]), (child.hi[0], cnx)]
+                        };
+                        for (a, b) in spans {
+                            for x in a..b {
+                                out[x] = from[mine(0, x)];
+                            }
                         }
                     }
                 }
             });
     }
 
-    /// What this grid's outermost cells should hold, from the flow noted on
-    /// the grid around it, with cubic curves through four cells each way.
-    fn edge_from(&self, noted: &[State]) -> Vec<[f32; P]> {
-        let n = self.n;
-        let [nx, ny, nz] = n;
-        let mb = self.cover().map(|m| (m + 4) as usize);
-        let stride = [1, mb[0], mb[0] * mb[1]];
-        // Per cell along an axis: the first of the four cells around it on
-        // the grid outside, and their weights.
-        let table = |n: usize| -> Vec<(usize, [f32; 4])> {
-            (0..n)
-                .map(|i| {
-                    let at = (i as f32 - 1.5) / 2.0;
-                    ((at.floor() as i64 + 1) as usize, cubic(at - at.floor()))
-                })
-                .collect()
-        };
-        let t = [table(nx), table(ny), table(nz)];
-        let others = |axis: usize| [(1, 2), (0, 2), (0, 1)][axis];
-        // First across each face, for every cell of the grid outside that the
-        // face passes.
-        let across = |axis: usize, i: usize| -> Vec<State> {
-            let (first, w) = &t[axis][i];
-            let (a1, a2) = others(axis);
-            (0..mb[a1] * mb[a2])
-                .map(|j| {
-                    let base = (j % mb[a1]) * stride[a1]
-                        + (j / mb[a1]) * stride[a2]
-                        + first * stride[axis];
-                    let mut o = [0.0f32; 11];
-                    for k in 0..4 {
-                        let q = noted[base + k * stride[axis]];
-                        for c in 0..11 {
-                            o[c] += w[k] * q[c];
-                        }
-                    }
-                    o
-                })
-                .collect()
-        };
-        let faces = [0, 1, 2].map(|axis| [across(axis, 0), across(axis, n[axis] - 1)]);
-        // Then along the face.
-        let cell = |&[x, y, z]: &[u32; 3]| -> [f32; P] {
-            let i = [x as usize, y as usize, z as usize];
-            let axis = if i[2] == 0 || i[2] == nz - 1 {
-                2
-            } else if i[1] == 0 || i[1] == ny - 1 {
-                1
-            } else {
-                0
-            };
-            let face = &faces[axis][(i[axis] != 0) as usize];
-            let (a1, a2) = others(axis);
-            let ((b1, w1), (b2, w2)) = (&t[a1][i[a1]], &t[a2][i[a2]]);
-            let mut v = [0.0f32; 11];
-            for k2 in 0..4 {
-                for k1 in 0..4 {
-                    let q = face[(b2 + k2) * mb[a1] + b1 + k1];
-                    let w = w1[k1] * w2[k2];
-                    for c in 0..11 {
-                        v[c] += w * q[c];
-                    }
-                }
-            }
-            // Cells here are half the size, so strain per step is half, and
-            // so is the eddy viscosity: a quarter for the smaller eddies left
-            // out, doubled by the units.
-            let s = [v[4], v[5], v[6], v[7], v[8], v[9]].map(|s| 0.5 * s);
-            let nut = (0.5 * v[10]).max(0.0);
-            let u = [v[0], v[1], v[2]];
-            let p = populations(v[3], u, s, self.tau[i[0]] + 3.0 * nut);
-            std::array::from_fn(|k| match k {
-                k if k < Q => p[k],
-                NUT => nut,
-                k => u[k - VEL],
-            })
-        };
-        self.edge.par_iter().map(cell).collect()
-    }
-
-    /// Set this grid's outermost cells to `all`, or half-way between that
-    /// and what they hold in `old`.
-    fn set_edge(&self, all: &[[f32; P]], old: Option<&[f32]>, f: &mut [f32]) {
+    /// Take back what left the finer grid. Two of its steps after `hand_down`
+    /// the border cells hold the populations that crossed out of it. Their
+    /// average over the eight border cells lying in one cell of this grid is
+    /// what that cell receives, so it is put where the cell will look for it:
+    /// in the neighbour the population would have come from, which is a cell
+    /// the finer grid has taken over and holds nothing else.
+    fn hand_up(&self, child: &Level, fine: &[f32], f: &mut [f32]) {
         let [nx, ny, _] = self.n;
-        let (plane, slab) = (nx * ny, self.slab());
-        f.par_chunks_mut(slab).enumerate().for_each(|(z, out)| {
-            let from = self.edge_rows[z];
-            for (i, out) in out.chunks_mut(plane).enumerate() {
-                let old = old.map(|old| &old[z * slab + i * plane..]);
-                for (c, p) in self.edge[from..self.edge_rows[z + 1]]
-                    .iter()
-                    .zip(&all[from..])
-                {
-                    let at = c[1] as usize * nx + c[0] as usize;
-                    out[at] = match old {
-                        Some(old) => 0.5 * (old[at] + p[i]),
-                        None => p[i],
-                    };
-                }
-            }
-        });
-    }
-
-    /// Replace the cells of this grid just inside the edge of a finer one by
-    /// the average of the eight fine cells in each.
-    fn restrict(&self, child: &Level, fine: &[f32], f: &mut [f32]) {
-        let [nx, ny, _] = self.n;
-        let m = child.cover();
-        let floor = if child.ground { 0 } else { 1 };
+        let [cnx, cny, _] = child.n;
+        let (cslab, cplane) = (child.slab(), cnx * cny);
+        let Some([a, b]) = self.hole else { return };
         f.par_chunks_mut(self.slab())
             .enumerate()
             .for_each(|(z, slab)| {
-                let rz = z as i64 - child.at[2] as i64;
-                if rz < floor || rz >= m[2] - 1 {
+                if z < a[2] || z >= b[2] {
                     return;
                 }
-                let edge_z = (rz < 3 && !child.ground) || rz >= m[2] - 3;
-                let mut rows = vec![[0.0f32; 11]; 2 * m[0] as usize];
-                let mut sum = vec![[0.0f32; 11]; m[0] as usize];
-                for ry in 1..m[1] - 1 {
-                    // The whole row near an edge, else only its two ends.
-                    let whole = edge_z || ry < 3 || ry >= m[1] - 3;
+                let lid = (z == a[2] && !self.ground) || z == b[2] - 1;
+                for y in a[1]..b[1] {
+                    // Only cells on the outside of the hole have such neighbours.
+                    let whole = lid || y == a[1] || y == b[1] - 1;
                     let spans = if whole {
-                        [(1, m[0] - 1), (0, 0)]
+                        [(a[0], b[0]), (0, 0)]
                     } else {
-                        [(1, 3.min(m[0] - 1)), ((m[0] - 3).max(3), m[0] - 1)]
+                        [(a[0], a[0] + 1), (b[0] - 1, b[0])]
                     };
                     for (from, to) in spans {
-                        if to <= from {
-                            continue;
-                        }
-                        let (from, to) = (from as usize, to as usize);
-                        let sum = &mut sum[..to - from];
-                        sum.fill([0.0; 11]);
-                        for half in 0..4 {
-                            let rows = &mut rows[..2 * (to - from)];
-                            child.states(
-                                fine,
-                                1 + 2 * from,
-                                (1 + 2 * ry) as usize + (half & 1),
-                                (1 + 2 * rz) as usize + (half >> 1),
-                                rows,
-                            );
-                            for (o, v) in sum.iter_mut().zip(rows.chunks_exact(2)) {
-                                for v in v {
-                                    // Momentum, not velocity, is what adds up.
-                                    let rho = (1.0 + v[3]) / 8.0;
-                                    for a in 0..3 {
-                                        o[a] += rho * v[a];
+                        for x in from..to {
+                            let cell = [x, y, z];
+                            for i in 1..Q {
+                                let mut to: [i64; 3] =
+                                    std::array::from_fn(|k| cell[k] as i64 + C[i][k] as i64);
+                                let mut as_it_is = i;
+                                if self.ground && to[2] < 1 {
+                                    // Going out and down it meets the floor.
+                                    // A floor that sends it straight back
+                                    // keeps it on the finer grid. A slippery
+                                    // one sends it on upwards into the cell
+                                    // beside this one, which will look for it
+                                    // here as if it were still coming down.
+                                    if !self.slippery {
+                                        continue;
                                     }
-                                    o[3] += v[3] / 8.0;
-                                    // Cells here are twice the size, so strain per step doubles.
-                                    for a in 4..11 {
-                                        o[a] += 2.0 * v[a] / 8.0;
-                                    }
+                                    to[2] = 1;
+                                    as_it_is =
+                                        C.iter().position(|d| *d == [C[i][0], C[i][1], 1]).unwrap();
                                 }
+                                let covered =
+                                    (0..3).all(|k| to[k] >= a[k] as i64 && to[k] < b[k] as i64);
+                                if covered {
+                                    continue;
+                                }
+                                let first: [usize; 3] = std::array::from_fn(|k| {
+                                    (child.lo[k] as i64 + 2 * (to[k] - a[k] as i64)) as usize
+                                });
+                                let at = first[2] * cslab
+                                    + as_it_is * cplane
+                                    + first[1] * cnx
+                                    + first[0];
+                                let v = (fine[at]
+                                    + fine[at + 1]
+                                    + fine[at + cnx]
+                                    + fine[at + cnx + 1]
+                                    + fine[at + cslab]
+                                    + fine[at + cslab + 1]
+                                    + fine[at + cslab + cnx]
+                                    + fine[at + cslab + cnx + 1])
+                                    / 8.0;
+                                slab[(i * ny + y) * nx + x] = v;
                             }
-                        }
-                        let y = (child.at[1] as i64 + ry) as usize;
-                        for (k, v) in sum.iter().enumerate() {
-                            let x = child.at[0] + from + k;
-                            let u = [v[0], v[1], v[2]].map(|j| j / (1.0 + v[3]));
-                            let p = populations(
-                                v[3],
-                                u,
-                                [v[4], v[5], v[6], v[7], v[8], v[9]],
-                                self.tau[x] + 3.0 * v[10],
-                            );
-                            for i in 0..Q {
-                                slab[(i * ny + y) * nx + x] = p[i];
-                            }
-                            for a in 0..3 {
-                                slab[((VEL + a) * ny + y) * nx + x] = u[a];
-                            }
-                            slab[(NUT * ny + y) * nx + x] = v[10];
                         }
                     }
                 }
@@ -1162,9 +966,6 @@ struct Nest {
     levels: Vec<Level>,
     now: Vec<Vec<f32>>,
     old: Vec<Vec<f32>>,
-    /// Per grid but the first: the flow noted around its edge on the grid
-    /// around it.
-    noted: Vec<Vec<State>>,
     /// Force on the body summed over the finest grid's steps.
     force: [f64; 6],
     /// A point all grids' cell faces pass through, in tunnel axes and mm.
@@ -1176,27 +977,24 @@ struct Nest {
 
 impl Nest {
     /// Move grid `l` one of its steps on, and every finer grid with it: two
-    /// steps of the next for each of this one.
+    /// steps of the next for each of this one. The finer grid goes first, so
+    /// that what leaves it during those two steps is there for this one.
     fn advance(&mut self, l: usize) {
+        if l + 1 < self.levels.len() {
+            let (coarse, fine) = self.now.split_at_mut(l + 1);
+            self.levels[l].hand_down(&coarse[l], &self.levels[l + 1], &mut fine[0]);
+            self.advance(l + 1);
+            self.advance(l + 1);
+            let (coarse, fine) = self.now.split_at_mut(l + 1);
+            self.levels[l].hand_up(&self.levels[l + 1], &fine[0], &mut coarse[l]);
+        }
         let force = self.levels[l].step(&self.now[l], &mut self.old[l]);
         std::mem::swap(&mut self.now[l], &mut self.old[l]);
         if l + 1 == self.levels.len() {
             for k in 0..6 {
                 self.force[k] += force[k];
             }
-            return;
         }
-        // The finer grid's edge is still at the old time. Work out what it
-        // will be at the new time, and take it there through the half-way
-        // point, one step of the finer grid at a time.
-        self.levels[l].gather(&self.now[l], &self.levels[l + 1], &mut self.noted[l + 1]);
-        let edge = self.levels[l + 1].edge_from(&self.noted[l + 1]);
-        self.advance(l + 1);
-        self.levels[l + 1].set_edge(&edge, Some(&self.old[l + 1]), &mut self.now[l + 1]);
-        self.advance(l + 1);
-        self.levels[l + 1].set_edge(&edge, None, &mut self.now[l + 1]);
-        let (coarse, fine) = self.now.split_at_mut(l + 1);
-        self.levels[l].restrict(&self.levels[l + 1], &fine[0], &mut coarse[l]);
     }
 
     /// The flow at a point from the finest grid that has it, or None in the
@@ -1211,16 +1009,21 @@ impl Nest {
             let mut inside = true;
             for t in 0..3 {
                 g[t] = (p[t] - lv.origin[t]) / lv.h;
-                let floor = t == 2 && lv.ground;
-                let low = if floor { 0.5 } else { 1.0 };
-                inside &= l == 0 || (g[t] > low - 1e-6 && g[t] < (lv.n[t] - 2) as f64 + 1e-6);
-                g[t] = g[t].clamp(if floor { 1.0 } else { 0.0 }, (lv.n[t] - 1) as f64);
+                // A grid knows the flow up to the outer faces of its own cells.
+                inside &= l == 0
+                    || (g[t] > lv.lo[t] as f64 - 0.5 - 1e-6 && g[t] < lv.hi[t] as f64 - 0.5 + 1e-6);
+                let (first, last) = if l == 0 {
+                    (lv.ground as usize * (t == 2) as usize, lv.n[t] - 1)
+                } else {
+                    (lv.lo[t], lv.hi[t] - 1)
+                };
+                g[t] = g[t].clamp(first as f64, last as f64);
             }
             if !inside {
                 continue;
             }
             let base = [0, 1, 2].map(|t| (g[t] as usize).min(lv.n[t] - 2));
-            let (mut sum, mut fluid) = ([0.0f32; 4], 0.0f32);
+            let (mut sum, mut fluid, mut known) = ([0.0f32; 4], 0.0f32, 0.0f32);
             for corner in 0..8 {
                 let mut w = 1.0;
                 let mut i = [0; 3];
@@ -1230,8 +1033,13 @@ impl Nest {
                     i[t] = base[t] + up;
                     w *= if up == 1 { frac } else { 1.0 - frac };
                 }
+                // Cells a finer grid has taken over say nothing.
+                if w <= 1e-4 || lv.in_hole(i[0], i[1], i[2]) {
+                    continue;
+                }
+                known += w;
                 let i = (i[2] * lv.n[1] + i[1]) * lv.n[0] + i[0];
-                if w > 1e-4 && !lv.is_solid(i) {
+                if !lv.is_solid(i) {
                     let v = get(l, i);
                     fluid += w;
                     for k in 0..4 {
@@ -1239,7 +1047,10 @@ impl Nest {
                     }
                 }
             }
-            return (fluid >= 0.5).then(|| sum.map(|v| v / fluid));
+            if known <= 1e-3 {
+                continue;
+            }
+            return (fluid >= 0.5 * known).then(|| sum.map(|v| v / fluid));
         }
         None
     }
@@ -1379,17 +1190,14 @@ impl Nest {
 }
 
 /// Room around the body on each grid, finest first, in body lengths: ahead,
-/// to each side (and above and below), and behind.
-///
-/// The third holds the whole near wake, and that matters: where turbulence
-/// crosses from a fine grid to a coarser one close to the body, the pressure
-/// inside the fine grid comes out wrong (a cube then lost a quarter of its
-/// drag). The first two are thin shells that only sharpen the surface.
-const ROOM: [[f64; 3]; 5] = [
+/// to each side (and above and below), and behind. The first two are thin
+/// shells that only sharpen the surface; the third holds the near wake.
+const ROOM: [[f64; 3]; 6] = [
     [0.08, 0.08, 0.25],
     [0.15, 0.15, 0.4],
-    [1.4, 1.4, 3.4],
-    [2.8, 2.8, 7.0],
+    [0.35, 0.6, 1.2],
+    [1.0, 1.2, 3.0],
+    [2.5, 2.5, 7.0],
     [5.5, 5.5, 13.0],
 ];
 /// How many of the first of these may be left out.
@@ -1399,6 +1207,15 @@ const SLENDER: f64 = 2.5;
 /// Cells a slender body needs across its thickness. A wing 15 mm thick gave
 /// 76% of its lift with 7 cells, 96% with 15 and 99% with 21.
 const ENOUGH: f64 = 12.0;
+
+/// The border around the cells a grid works out itself: how many cells before
+/// and after them along each axis. One given cell on the outermost grid, two
+/// filled by the grid around it on the others, one under the floor.
+fn rim(outer: bool, ground: bool) -> [[usize; 2]; 3] {
+    let side = if outer { 1 } else { 2 };
+    let under = if ground { 1 } else { side };
+    [[side, side], [side, side], [under, side]]
+}
 
 /// Where each grid goes: its first and one past its last cell, counted in its
 /// own cells from the datum. Coarsest first.
@@ -1501,8 +1318,8 @@ impl Shape {
 
 /// How many cells along its longest side a model needs for this wind
 /// direction: enough across the thickness of a slender body such as a wing,
-/// and no more than the engine can use for a blunt one. Unknown directions
-/// and bad meshes give the plain default.
+/// and a plain 32 for a blunt one, whose drag hardly changes with more.
+/// Unknown directions and bad meshes give the plain default.
 pub fn suggested_cells(mesh: &Mesh, direction: &str) -> u32 {
     let Some(Ok(shape)) = Frame::new(direction).map(|fr| Shape::new(mesh, fr, 64)) else {
         return 32;
@@ -1583,24 +1400,23 @@ pub fn run(
     let mut h = longest / cells;
     let count = |b: &Vec<[[i64; 3]; 2]>| -> f64 {
         b.iter()
-            .map(|b| {
+            .enumerate()
+            .map(|(l, b)| {
+                let rim = rim(l == 0, ground);
                 (0..3)
-                    .map(|k| (b[1][k] - b[0][k] + 2) as f64)
+                    .map(|k| (b[1][k] - b[0][k]) as f64 + (rim[k][0] + rim[k][1]) as f64)
                     .product::<f64>()
             })
             .sum()
     };
-    // Too many cells: for a slender body, first keep the finest cells to a
-    // thin shell around it; then make all cells larger. A blunt body sheds
-    // eddies straight through such a shell, which costs more than it gains
-    // (a cube lost 12% of its drag), so it gets no shell.
+    // Too many cells: first keep the finest cells to a thin shell around the
+    // body, then to a thinner one, then make all cells larger.
     let thickness = frontal / size[1].max(size[2]);
     let slender = size[0] >= SLENDER * thickness;
-    let shells = if slender { TIGHT } else { 0 };
     let mut tight = 0;
     let mut boxes = layout(lo, hi, length, h, datum, ground, tight);
     while count(&boxes) > MAX_CELLS as f64 {
-        if tight < shells {
+        if tight < TIGHT {
             tight += 1;
         } else {
             h *= (count(&boxes) / MAX_CELLS as f64).cbrt().max(1.002);
@@ -1615,9 +1431,15 @@ pub fn run(
         ));
     }
     let depth = boxes.len();
-    let n = [0, 1, 2].map(|k| (boxes[depth - 1][1][k] - boxes[depth - 1][0][k] + 2) as usize);
+    let inner = rim(false, ground);
+    let own = boxes[depth - 1];
+    let n = [0, 1, 2].map(|k| (own[1][k] - own[0][k]) as usize + inner[k][0] + inner[k][1]);
     let [nx, ny, nz] = n;
-    let origin = [0, 1, 2].map(|k| datum[k] + (boxes[depth - 1][0][k] as f64 - 0.5) * h);
+    let origin = [0, 1, 2].map(|k| datum[k] + (own[0][k] as f64 - inner[k][0] as f64 + 0.5) * h);
+    let (first, end) = (
+        [0, 1, 2].map(|k| inner[k][0]),
+        [0, 1, 2].map(|k| n[k] - inner[k][1]),
+    );
 
     // Fill the body: a cell is solid where a ray has entered more than left.
     let mut hits: Vec<Vec<(f64, i32)>> = vec![Vec::new(); ny * nz];
@@ -1699,7 +1521,11 @@ pub fn run(
     }
     let turbulent = simulated >= 500.0;
     let slippery = ground && turbulent;
-    let les = if turbulent { (WALE * WALE) as f32 } else { 0.0 };
+    let les = if turbulent {
+        (18.0 * 2f64.sqrt() * SMAGORINSKY * SMAGORINSKY) as f32
+    } else {
+        0.0
+    };
 
     // How far each cell near the surface is from it, in cells.
     let reach = 2.0f32;
@@ -1741,14 +1567,14 @@ pub fn run(
         let (mut l, mut r, mut runs_z) = (Vec::new(), vec![0u32; ny + 1], Vec::new());
         for y in 0..ny {
             r[y] = l.len() as u32;
-            if y == 0 || y == ny - 1 || z == 0 || z == nz - 1 {
+            if !(first[1]..end[1]).contains(&y) || !(first[2]..end[2]).contains(&z) {
                 continue;
             }
-            let mut x = 1;
-            while x < nx - 1 {
+            let mut x = first[0];
+            while x < end[0] {
                 if solid[at(x, y, z)] {
                     let from = x;
-                    while x < nx - 1 && solid[at(x, y, z)] {
+                    while x < end[0] && solid[at(x, y, z)] {
                         x += 1;
                     }
                     runs_z.push([y as u32, from as u32, x as u32]);
@@ -1795,7 +1621,10 @@ pub fn run(
     let mut levels = Vec::with_capacity(depth);
     for (l, b) in boxes.iter().enumerate() {
         let scale = (1u64 << (depth - 1 - l)) as f64;
-        let n = [0, 1, 2].map(|k| (b[1][k] - b[0][k] + 2) as usize);
+        let rim_l = rim(l == 0, ground);
+        let n = [0, 1, 2].map(|k| (b[1][k] - b[0][k]) as usize + rim_l[k][0] + rim_l[k][1]);
+        let origin =
+            [0, 1, 2].map(|k| datum[k] + (b[0][k] as f64 - rim_l[k][0] as f64 + 0.5) * h * scale);
         let nu = nu / scale;
         let tau = (0..n[0])
             .map(|x| {
@@ -1810,31 +1639,25 @@ pub fn run(
             .collect();
         let finest = l == depth - 1;
         let empty = |len: usize| vec![vec![0u32; len]; n[2]];
-        let (mut edge, mut edge_rows) = (Vec::new(), vec![0; n[2] + 1]);
-        for z in 0..n[2] {
-            edge_rows[z] = edge.len();
-            if l == 0 || (z == 0 && ground) {
-                continue;
-            }
-            for y in 0..n[1] {
-                let whole = z == 0 || z == n[2] - 1 || y == 0 || y == n[1] - 1;
-                for x in (0..n[0]).filter(|x| whole || *x == 0 || *x == n[0] - 1) {
-                    edge.push([x as u32, y as u32, z as u32]);
-                }
-            }
-        }
-        edge_rows[n[2]] = edge.len();
         levels.push(Level {
-            edge,
-            edge_rows,
             n,
             h: h * scale,
-            origin: [0, 1, 2].map(|k| datum[k] + (b[0][k] as f64 - 0.5) * h * scale),
+            origin,
+            lo: [0, 1, 2].map(|k| rim_l[k][0]),
+            hi: [0, 1, 2].map(|k| n[k] - rim_l[k][1]),
             at: if l == 0 {
                 [0; 3]
             } else {
-                [0, 1, 2].map(|k| (b[0][k] / 2 - boxes[l - 1][0][k] + 1) as usize)
+                let around = rim(l == 1, ground);
+                [0, 1, 2].map(|k| (b[0][k] / 2 - boxes[l - 1][0][k]) as usize + around[k][0])
             },
+            hole: boxes.get(l + 1).map(|finer| {
+                let from = [0, 1, 2].map(|k| (finer[0][k] / 2 - b[0][k]) as usize + rim_l[k][0]);
+                [
+                    from,
+                    [0, 1, 2].map(|k| from[k] + ((finer[1][k] - finer[0][k]) / 2) as usize),
+                ]
+            }),
             solid: if finest {
                 std::mem::take(&mut solid)
             } else {
@@ -1858,10 +1681,7 @@ pub fn run(
             ground,
             slippery,
             outer: l == 0,
-            pivot: [0, 1, 2].map(|k| {
-                ((lo[k] + hi[k]) / 2.0 - (datum[k] + (b[0][k] as f64 - 0.5) * h * scale))
-                    / (h * scale)
-            }),
+            pivot: [0, 1, 2].map(|k| ((lo[k] + hi[k]) / 2.0 - origin[k]) / (h * scale)),
             speed: speed as f32,
             tau,
             les,
@@ -1872,9 +1692,9 @@ pub fn run(
         "{depth} grids inside each other, with cells of {} mm, {:.1} million cells in all. The tunnel is {:.0} mm long, {:.0} wide and {:.0} high.",
         levels.iter().rev().map(|l| format!("{:.3}", l.h).trim_end_matches('0').trim_end_matches('.').to_string()).collect::<Vec<_>>().join(", "),
         total as f64 / 1e6,
-        levels[0].h * (levels[0].n[0] - 2) as f64,
-        levels[0].h * (levels[0].n[1] - 2) as f64,
-        levels[0].h * (levels[0].n[2] - 2) as f64,
+        levels[0].h * (levels[0].hi[0] - levels[0].lo[0]) as f64,
+        levels[0].h * (levels[0].hi[1] - levels[0].lo[1]) as f64,
+        levels[0].h * (levels[0].hi[2] - levels[0].lo[2]) as f64,
     ));
     // What to show: at least the body with half a length of room ahead and
     // around and one behind, at best twice that and three behind.
@@ -1896,15 +1716,10 @@ pub fn run(
         }
     }
     let now: Vec<Vec<f32>> = levels.iter().map(|l| l.start()).collect();
-    let noted = levels
-        .iter()
-        .map(|l| vec![[0.0f32; 11]; l.cover().iter().map(|m| (m + 4) as usize).product()])
-        .collect();
     let mut nest = Nest {
         old: now.clone(),
         now,
         levels,
-        noted,
         force: [0.0; 6],
         datum,
         view,
@@ -2089,7 +1904,8 @@ pub fn run(
     Ok((report, field))
 }
 
-/// Velocity and speed at a point, or None outside the field or in the body.
+/// Velocity and speed at a point, or None outside the field, in the body or
+/// where the air stands still.
 fn sample(f: &Field, p: [f32; 3]) -> Option<[f32; 4]> {
     let mut base = [0usize; 3];
     let mut frac = [0.0f32; 3];
@@ -2116,12 +1932,73 @@ fn sample(f: &Field, p: [f32; 3]) -> Option<[f32; 4]> {
         }
     }
     let speed = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt();
-    (speed > 0.01).then_some([v[0], v[1], v[2], speed])
+    (speed > 0.005).then_some([v[0], v[1], v[2], speed])
 }
 
-/// Paths of `count` smoke trails released ahead of the body, spread evenly
-/// over a window slightly larger than the body. Each point is x, y, z in mm
-/// and the speed over the wind speed. Unknown directions give no trails.
+/// Follow the flow from `start`, with the wind or against it, for at most
+/// `far` cells, and return the path. Each step is steered by the flow at four
+/// points along it (Runge and Kutta's rule) and is half a cell long at most,
+/// shorter wherever the flow turns by more than five degrees within it, so
+/// the path bends smoothly even in a tight eddy. A point is kept wherever the
+/// path has turned by three degrees or run on for a cell and a half: many
+/// points in bends and eddies, few on the straight.
+fn trail(f: &Field, start: [f32; 3], forward: bool, far: f32) -> Vec<[f32; 4]> {
+    let way = if forward { 1.0 } else { -1.0 };
+    // Which way the flow goes at a point, and how fast.
+    let heading =
+        |p: [f32; 3]| sample(f, p).map(|v| ([v[0], v[1], v[2]].map(|c| way * c / v[3]), v[3]));
+    let ahead = |p: [f32; 3], d: [f32; 3], by: f32| -> [f32; 3] {
+        std::array::from_fn(|k| p[k] + d[k] * by * f.cell)
+    };
+    let dot = |a: [f32; 3], b: [f32; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+    let mut line = Vec::new();
+    let mut p = start;
+    let mut step = 0.35f32;
+    let (mut kept, mut since, mut gone) = ([0.0f32; 3], 0.0f32, 0.0f32);
+    // Shortened steps are not progress, so they are counted apart.
+    let mut tries = 0;
+    while gone < far && tries < 64 {
+        let Some((a, speed)) = heading(p) else { break };
+        if line.is_empty() || since >= 1.5 || dot(a, kept) < 0.9986 {
+            line.push([p[0], p[1], p[2], speed]);
+            (kept, since) = (a, 0.0);
+        }
+        let Some((b, _)) = heading(ahead(p, a, 0.5 * step)) else {
+            break;
+        };
+        let Some((c, _)) = heading(ahead(p, b, 0.5 * step)) else {
+            break;
+        };
+        let Some((d, _)) = heading(ahead(p, c, step)) else {
+            break;
+        };
+        let turn = dot(a, d);
+        if turn < 0.9962 && step > 0.03 {
+            step *= 0.5;
+            tries += 1;
+            continue;
+        }
+        tries = 0;
+        let go: [f32; 3] = std::array::from_fn(|k| (a[k] + 2.0 * b[k] + 2.0 * c[k] + d[k]) / 6.0);
+        p = ahead(p, go, step);
+        since += step;
+        gone += step;
+        if turn > 0.9994 {
+            step = (1.5 * step).min(0.5);
+        }
+    }
+    // The last point, so that the trail ends where the flow took it.
+    if let (Some(v), true) = (sample(f, p), since > 0.0) {
+        line.push([p[0], p[1], p[2], v[3]]);
+    }
+    line
+}
+
+/// Paths of `count` smoke trails. Two thirds are released ahead of the body,
+/// spread evenly over a window slightly larger than it. The rest start in its
+/// wake and are followed both ways, so that the eddies behind it, which air
+/// from ahead never enters, are drawn too. Each point is x, y, z in mm and
+/// the speed over the wind speed. Unknown directions give no trails.
 pub fn streamlines(f: &Field, direction: &str, count: usize) -> Vec<Vec<[f32; 4]>> {
     let Some(fr) = Frame::new(direction) else {
         return Vec::new();
@@ -2147,47 +2024,59 @@ pub fn streamlines(f: &Field, direction: &str, count: usize) -> Vec<Vec<[f32; 4]
     let [along, u, v] = fr.axis;
     let place = |k: usize, i: f32| f.origin[k] + f.cell * i.clamp(0.0, (f.dims[k] - 1) as f32);
     let extent = |k: usize| (hi[k] - lo[k] + 1) as f32;
-    let window = |k: usize, t: f32| {
-        let margin = 0.15 * extent(u).max(extent(v)) + 1.0;
+    // Across the wind: a window around the body, wider by `margin` of it.
+    let window = |k: usize, t: f32, margin: f32| {
+        let margin = margin * extent(u).max(extent(v)) + 1.0;
         let (a, b) = (lo[k] as f32 - margin, hi[k] as f32 + margin);
         place(
             k,
             a.max(0.0) + t * (b.min((f.dims[k] - 1) as f32) - a.max(0.0)),
         )
     };
-    let ahead = extent(along).max((extent(u) * extent(v)).sqrt());
-    let release = if fr.flip {
-        hi[along] as f32 + ahead
-    } else {
-        lo[along] as f32 - ahead
+    let length = extent(along).max((extent(u) * extent(v)).sqrt());
+    // Along the wind: so many cells behind the body's back end, or ahead of
+    // its front when negative.
+    let station = |behind: f32| {
+        if behind < 0.0 {
+            if fr.flip {
+                hi[along] as f32 - behind
+            } else {
+                lo[along] as f32 + behind
+            }
+        } else if fr.flip {
+            lo[along] as f32 - behind
+        } else {
+            hi[along] as f32 + behind
+        }
     };
-    let limit = 8 * (dx + dy + dz);
+    // No trail is followed for longer than this many cells.
+    let most = (4 * (dx + dy + dz)) as f32;
+    let ahead = count - count / 3;
     (0..count)
         .into_par_iter()
         .filter_map(|n| {
-            // An even scatter for any count (the plastic number's sequence).
-            let t = [0.754_877_7_f64, 0.569_840_3].map(|g| ((0.5 + g * n as f64) % 1.0) as f32);
+            // An even scatter for any count (the plastic number's sequences).
+            let spread = |n: usize, g: [f64; 3]| g.map(|g| ((0.5 + g * n as f64) % 1.0) as f32);
             let mut p = [0.0; 3];
-            p[along] = place(along, release);
-            p[u] = window(u, t[0]);
-            p[v] = window(v, t[1]);
-            let mut line = Vec::new();
-            for step in 0..limit {
-                let Some(a) = sample(f, p) else { break };
-                if step % 2 == 0 {
-                    line.push([p[0], p[1], p[2], a[3]]);
-                }
-                // Half a cell at a time, steered by the flow at the midpoint.
-                let go = |v: [f32; 4], far: f32| {
-                    let k = far * f.cell / v[3];
-                    [p[0] + v[0] * k, p[1] + v[1] * k, p[2] + v[2] * k]
-                };
-                let Some(m) = sample(f, go(a, 0.25)) else {
-                    break;
-                };
-                p = go(m, 0.5);
-            }
-            (line.len() > 1).then_some(line)
+            let line = if n < ahead {
+                let t = spread(n, [0.754_877_7, 0.569_840_3, 0.0]);
+                p[along] = place(along, station(-length));
+                p[u] = window(u, t[0], 0.15);
+                p[v] = window(v, t[1], 0.15);
+                trail(f, p, true, most)
+            } else {
+                let t = spread(n - ahead, [0.819_172_5, 0.671_043_6, 0.549_700_5]);
+                p[along] = place(along, station(1.0 + t[0] * 1.2 * length));
+                p[u] = window(u, t[1], 0.0);
+                p[v] = window(v, t[2], 0.0);
+                // Back to where this air came from, then on from here.
+                let mut line = trail(f, p, false, most / 2.0);
+                line.reverse();
+                line.pop();
+                line.extend(trail(f, p, true, most / 2.0));
+                line
+            };
+            (line.len() > 3).then_some(line)
         })
         .collect()
 }

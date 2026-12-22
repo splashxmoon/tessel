@@ -133,6 +133,8 @@ pub struct Part {
     pub color: [u8; 3],
     /// Bought or only there to check a fit: seen and measured, never printed.
     pub aid: bool,
+    /// What it is made of, from made_of(); empty for the material chosen for printing.
+    pub material: String,
     pub mesh: Mesh,
 }
 
@@ -1039,6 +1041,8 @@ struct State {
     log: Vec<String>,
     /// Names of parts that are not printed.
     aids: Vec<String>,
+    /// Parts named with what they are made of.
+    made: Vec<(String, String)>,
 }
 
 fn engine(state: Arc<Mutex<State>>, set: HashMap<String, f64>, cancel: Arc<AtomicBool>) -> Engine {
@@ -1174,12 +1178,31 @@ fn engine(state: Arc<Mutex<State>>, set: HashMap<String, f64>, cancel: Arc<Atomi
             if st.aids.iter().any(|a| a == name) {
                 st.aids.push(to.into());
             }
+            if let Some(m) = st.made.iter().find(|m| m.0 == name).map(|m| m.1.clone()) {
+                st.made.push((to.into(), m));
+            }
             Ok(())
         },
     );
     let st = state.clone();
     e.register_fn("not_printed", move |name: &str| {
         st.lock().unwrap().aids.push(name.into());
+    });
+    let st = state.clone();
+    e.register_fn("made_of", move |name: &str, stuff: &str| -> Res<()> {
+        let m = crate::engineering::material(stuff).ok_or_else(|| {
+            format!(
+                "Tessel does not know the material \"{stuff}\"; it knows {}",
+                crate::engineering::MATERIALS
+                    .iter()
+                    .map(|m| m.name)
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            )
+        });
+        let m = m.or_else(err)?;
+        st.lock().unwrap().made.push((name.into(), m.name.into()));
+        Ok(())
     });
     // A mark the app puts around a piece to find it in the model again.
     e.register_fn("keep__", |id: i64, d: Dynamic| -> Dynamic {
@@ -1869,11 +1892,18 @@ pub fn build(
     };
     let solids = st.parts.iter().map(|p| p.2.0.clone()).collect();
     let aids = st.aids;
+    let made = st.made;
     let parts = st
         .parts
         .into_iter()
         .map(|(name, color, s)| Part {
             aid: aids.contains(&name),
+            material: made
+                .iter()
+                .rev()
+                .find(|m| m.0 == name)
+                .map(|m| m.1.clone())
+                .unwrap_or_default(),
             name,
             color,
             mesh: Mesh::from_solid(&s.0),
@@ -1986,6 +2016,7 @@ pub fn preview(src: &str, cancel: Arc<AtomicBool>) -> Result<(Vec<Part>, Option<
             name,
             color,
             aid: false,
+            material: String::new(),
             mesh: Mesh::from_solid(&s.0),
         })
         .collect();

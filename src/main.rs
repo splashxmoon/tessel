@@ -59,8 +59,12 @@ fn run() -> Result<(), String> {
             let data = match Path::new(&out).extension().and_then(|e| e.to_str()) {
                 Some("stl") => export::stl(&m.printed().mesh),
                 Some("3mf") => export::threemf(&m.printed().parts),
+                Some("step" | "stp") => {
+                    let name = Path::new(&out).file_stem().and_then(|s| s.to_str());
+                    tessel::step::step(&m.parts, name.unwrap_or("Tessel model"))
+                }
                 Some("png") => raster::sheet(&m.parts, &m.mesh, 700).png(),
-                _ => return Err("The output must end in .stl, .3mf or .png".into()),
+                _ => return Err("The output must end in .step, .stl, .3mf or .png".into()),
             };
             save(&out, &data)?;
             m.log.iter().for_each(|l| eprintln!("{l}"));

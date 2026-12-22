@@ -674,6 +674,46 @@ fn edges(s: &Solid, which: &str) -> Res<Vec<Vec3>> {
 
 /// Makes all of this known to the language.
 pub fn add(e: &mut Engine) {
+    // ISO 286 fits and engineering materials.
+    e.register_fn("iso_fit", |spec: &str, size: Dynamic| -> Res<Map> {
+        let f = crate::engineering::fit(spec, pos(&size, "size")?).or_else(err)?;
+        let mut out = Map::new();
+        for (k, v) in [
+            ("hole_min", f.hole.0),
+            ("hole_max", f.hole.1),
+            ("shaft_min", f.shaft.0),
+            ("shaft_max", f.shaft.1),
+            ("clearance_min", f.clearance.0),
+            ("clearance_max", f.clearance.1),
+            ("hole", (f.hole.0 + f.hole.1) / 2.0),
+            ("shaft", (f.shaft.0 + f.shaft.1) / 2.0),
+        ] {
+            out.insert(k.into(), Dynamic::from(v));
+        }
+        out.insert("kind".into(), f.kind().into());
+        Ok(out)
+    });
+    e.register_fn("material_data", |name: &str| -> Res<Map> {
+        let m = crate::engineering::material(name)
+            .ok_or_else(|| {
+                format!(
+                    "Tessel does not know \"{name}\"; it knows {}",
+                    crate::engineering::MATERIALS
+                        .iter()
+                        .map(|m| m.name)
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                )
+            })
+            .or_else(err)?;
+        let mut out = Map::new();
+        out.insert("name".into(), m.name.into());
+        out.insert("density".into(), Dynamic::from(m.density));
+        out.insert("e_gpa".into(), Dynamic::from(m.e_gpa));
+        out.insert("yield_mpa".into(), Dynamic::from(m.yield_mpa));
+        out.insert("made".into(), m.made.into());
+        Ok(out)
+    });
     // Standard sizes and hardware.
     e.register_fn("metric", |name: &str| -> Res<Map> {
         let m = metric(name)?;
