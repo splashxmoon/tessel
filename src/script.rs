@@ -1,9 +1,10 @@
 //! The modelling language: Rhai scripts with solid-geometry functions.
 //! Scripts are sandboxed (no files, no network) and limited in run time.
+use crate::faces::{self, cross, dot, size, unit};
 use crate::live;
-use crate::mesh::Mesh;
+use crate::mesh::{Mesh, facets};
 use manifold_rust::cross_section::CrossSection;
-use manifold_rust::linalg::{Vec2, Vec3};
+use manifold_rust::linalg::{Mat3x4, Vec2, Vec3};
 use manifold_rust::manifold::Manifold;
 use manifold_rust::polygon::triangulate;
 use manifold_rust::types::{Box as Bounds, Error, MeshGL, OpType};
@@ -19,8 +20,83 @@ pub const LANGUAGE: &str = include_str!("language.md");
 pub const DEFAULT_COLOR: [u8; 3] = [122, 162, 214];
 const TIME_LIMIT: Duration = Duration::from_secs(60);
 
+/// A solid, and the marked pieces of the script that went into it.
 #[derive(Clone)]
-pub struct Solid(pub Arc<Manifold>);
+pub struct Solid(pub Arc<Manifold>, Arc<Vec<Piece>>);
+
+/// One marked piece of a script where it ended up in the model.
+#[derive(Clone)]
+pub struct Piece {
+    /// The mark in the script, and the one around it.
+    pub id: i64,
+    pub within: Option<i64>,
+    /// Whether it takes material away rather than adds it.
+    pub cut: bool,
+    pub shape: Arc<Manifold>,
+    /// From where it is written to the model: turned by `lin`, then moved.
+    pub lin: Turn,
+    pub at: [f64; 3],
+}
+pub type Turn = [[f64; 3]; 3];
+const HERE: Vec3 = Vec3 {
+    x: 0.0,
+    y: 0.0,
+    z: 0.0,
+};
+const STILL: Turn = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
+/// Lists far beyond this would only slow the view down.
+const MOST_PIECES: usize = 3000;
+
+impl Solid {
+    /// The same change made to the solid and to every piece in it.
+    fn place(&self, lin: Turn, d: Vec3, f: impl Fn(&Manifold) -> Manifold) -> Res<Solid> {
+        let pieces = self.1.iter().map(|p| Piece {
+            shape: Arc::new(f(&p.shape)),
+            lin: turn(lin, p.lin),
+            at: [0, 1, 2]
+                .map(|r| (0..3).map(|k| lin[r][k] * p.at[k]).sum::<f64>() + [d.x, d.y, d.z][r]),
+            ..p.clone()
+        });
+        Ok(Solid(solid(f(&self.0))?.0, Arc::new(pieces.collect())))
+    }
+    /// A solid made from this one, its pieces still where they were.
+    fn keeps(&self, m: Manifold) -> Res<Solid> {
+        Ok(Solid(solid(m)?.0, self.1.clone()))
+    }
+    fn with(&self, other: &Solid, op: OpType) -> Res<Solid> {
+        let out = solid(self.0.boolean(&other.0, op))?;
+        if self.1.is_empty() && other.1.is_empty() {
+            return Ok(out);
+        }
+        let flip = matches!(op, OpType::Subtract);
+        let theirs = other.1.iter().map(|p| Piece {
+            cut: p.cut != flip,
+            ..p.clone()
+        });
+        let all = self.1.iter().cloned().chain(theirs).take(MOST_PIECES);
+        Ok(Solid(out.0, Arc::new(all.collect())))
+    }
+}
+fn turn(a: Turn, b: Turn) -> Turn {
+    [0, 1, 2].map(|r| [0, 1, 2].map(|c| (0..3).map(|k| a[r][k] * b[k][c]).sum()))
+}
+/// About x, then y, then z, in degrees, as rotate() does.
+fn turning(x: f64, y: f64, z: f64) -> Turn {
+    let [(a, b), (c, d), (e, f)] = [x, y, z].map(|v| {
+        let (s, c) = v.to_radians().sin_cos();
+        (s, c)
+    });
+    turn(
+        [[f, -e, 0.0], [e, f, 0.0], [0.0, 0.0, 1.0]],
+        turn(
+            [[d, 0.0, c], [0.0, 1.0, 0.0], [-c, 0.0, d]],
+            [[1.0, 0.0, 0.0], [0.0, b, -a], [0.0, a, b]],
+        ),
+    )
+}
+fn sizing(v: Vec3) -> Turn {
+    [[v.x, 0.0, 0.0], [0.0, v.y, 0.0], [0.0, 0.0, v.z]]
+}
 #[derive(Clone)]
 pub struct Sketch(Arc<CrossSection>);
 
@@ -77,12 +153,6 @@ fn pos(d: &Dynamic, what: &str) -> Res<f64> {
     }
 }
 
-/// Enough facets that a circle stays within 0.02 mm of round.
-fn facets(r: f64) -> i32 {
-    let n = PI / (1.0 - (0.02 / r.abs().max(0.05)).min(0.5)).acos();
-    ((n / 4.0).ceil() as i32 * 4).clamp(24, 200)
-}
-
 fn solid(m: Manifold) -> Res<Solid> {
     if m.status() != Error::NoError {
         return err(format!(
@@ -90,7 +160,7 @@ fn solid(m: Manifold) -> Res<Solid> {
             m.status()
         ));
     }
-    Ok(Solid(Arc::new(m)))
+    Ok(Solid(Arc::new(m), Arc::default()))
 }
 fn sketch(c: CrossSection) -> Sketch {
     Sketch(Arc::new(c))
@@ -126,13 +196,43 @@ fn extrude(s: &Sketch, h: f64, twist: f64, top: f64) -> Res<Solid> {
         Vec2::new(top, top),
     ))
 }
-fn solids(list: Array) -> Res<Vec<Manifold>> {
-    list.into_iter()
+/// Joins, hulls or otherwise makes one solid of a list.
+fn gather(list: Array, f: impl Fn(&[Manifold]) -> Manifold) -> Res<Solid> {
+    let list = list
+        .into_iter()
         .map(|d| match d.try_cast::<Solid>() {
-            Some(s) => Ok((*s.0).clone()),
+            Some(s) => Ok(s),
             None => err("the list must contain only solids"),
         })
-        .collect()
+        .collect::<Res<Vec<Solid>>>()?;
+    let all: Vec<Manifold> = list.iter().map(|s| (*s.0).clone()).collect();
+    let pieces = list.iter().flat_map(|s| s.1.iter().cloned());
+    Ok(Solid(
+        solid(f(&all))?.0,
+        Arc::new(pieces.take(MOST_PIECES).collect()),
+    ))
+}
+/// Copies of a solid, each put somewhere else, joined into one.
+fn copies(s: &Solid, n: i64, at: impl Fn(f64) -> (Turn, Vec3)) -> Res<Solid> {
+    if !(1..=2000).contains(&n) {
+        return err("that takes 1 to 2000 copies");
+    }
+    let mut all = Array::new();
+    for i in 0..n {
+        let (t, d) = at(i as f64);
+        let m = matrix(t, d);
+        all.push(Dynamic::from(s.place(t, d, |x| x.transform(&m))?));
+    }
+    gather(all, |l| Manifold::batch_boolean(l, OpType::Add))
+}
+fn matrix(t: Turn, d: Vec3) -> Mat3x4 {
+    let col = |c: usize| Vec3::new(t[0][c], t[1][c], t[2][c]);
+    Mat3x4 {
+        x: col(0),
+        y: col(1),
+        z: col(2),
+        w: d,
+    }
 }
 
 /// Skin between rings of equally many points, closed by flat ends.
@@ -174,23 +274,6 @@ fn outline(s: &Sketch, what: &str) -> Res<Vec<Vec2>> {
         ));
     }
     Ok(p.remove(0))
-}
-
-fn dot(a: Vec3, b: Vec3) -> f64 {
-    a.x * b.x + a.y * b.y + a.z * b.z
-}
-fn cross(a: Vec3, b: Vec3) -> Vec3 {
-    Vec3::new(
-        a.y * b.z - a.z * b.y,
-        a.z * b.x - a.x * b.z,
-        a.x * b.y - a.y * b.x,
-    )
-}
-fn size(a: Vec3) -> f64 {
-    dot(a, a).sqrt()
-}
-fn unit(a: Vec3) -> Vec3 {
-    a * (1.0 / size(a).max(1e-12))
 }
 
 /// Carry a sketch along a smooth curve through the points.
@@ -377,21 +460,153 @@ fn slab(low: &[Vec3], a: &[Vec2], high: &[Vec3], b: &[Vec2]) -> Res<Solid> {
 }
 
 /// Hollow a solid out, leaving walls of the given thickness.
-fn shell(s: &Solid, wall: f64) -> Res<Solid> {
+/// Hollow, closed all round unless a face is named to leave open.
+fn shell(s: &Solid, wall: f64, open: Option<(Vec3, Vec3)>) -> Res<Solid> {
     if s.0.num_tri() > 3000 {
         return err(
             "that solid has too much detail for shell(): hollow it before adding fine features, or cut a smaller copy out",
         );
     }
     let ball = Manifold::sphere(wall, 12);
-    let inside = s.0.minkowski_difference(&ball);
+    let mut inside = s.0.minkowski_difference(&ball);
     if inside.is_empty() {
         return err("those walls fill the whole solid: use a thinner wall");
     }
-    solid(s.0.boolean(&inside, OpType::Subtract))
+    if let Some((p, n)) = open {
+        inside = told(faces::push_face(&inside, p - unit(n) * wall, n, wall + 1.0))?;
+    }
+    s.keeps(s.0.boolean(&inside, OpType::Subtract))
 }
 
-/// NACA 4-digit aerofoil, leading edge at x = 0, chord along +x.
+/// Letters as a sketch, `size` being the height of a capital, centred.
+fn text(words: &str, size: f64) -> Res<Sketch> {
+    static FONT: &[u8] = include_bytes!("../assets/font/text.ttf");
+    struct Pen {
+        lines: Vec<Vec<Vec2>>,
+        at: f64,
+        k: f64,
+    }
+    impl Pen {
+        fn last(&self) -> Vec2 {
+            self.lines.last().and_then(|l| l.last()).copied().unwrap()
+        }
+        fn go(&mut self, p: Vec2) {
+            self.lines.last_mut().unwrap().push(p);
+        }
+        fn at(&self, x: f32, y: f32) -> Vec2 {
+            Vec2::new(self.at + f64::from(x) * self.k, f64::from(y) * self.k)
+        }
+    }
+    impl ttf_parser::OutlineBuilder for Pen {
+        fn move_to(&mut self, x: f32, y: f32) {
+            let p = self.at(x, y);
+            self.lines.push(vec![p]);
+        }
+        fn line_to(&mut self, x: f32, y: f32) {
+            let p = self.at(x, y);
+            self.go(p);
+        }
+        fn quad_to(&mut self, x1: f32, y1: f32, x: f32, y: f32) {
+            let (a, b, c) = (self.last(), self.at(x1, y1), self.at(x, y));
+            for i in 1..=8 {
+                let t = f64::from(i) / 8.0;
+                self.go(a * ((1.0 - t) * (1.0 - t)) + b * (2.0 * t * (1.0 - t)) + c * (t * t));
+            }
+        }
+        fn curve_to(&mut self, _: f32, _: f32, _: f32, _: f32, x: f32, y: f32) {
+            self.line_to(x, y); // the letters have no such curves
+        }
+        fn close(&mut self) {}
+    }
+    let Ok(font) = ttf_parser::Face::parse(FONT, 0) else {
+        return err("the letters could not be read");
+    };
+    let tall = f64::from(font.capital_height().unwrap_or(1433));
+    let mut pen = Pen {
+        lines: Vec::new(),
+        at: 0.0,
+        k: size / tall,
+    };
+    for c in words.chars().take(500) {
+        let Some(g) = font.glyph_index(c) else {
+            return err(format!("text() has no letter for \"{c}\""));
+        };
+        font.outline_glyph(g, &mut pen);
+        pen.at += f64::from(font.glyph_hor_advance(g).unwrap_or(0)) * pen.k;
+    }
+    // Drawn clockwise in the font; a sketch goes the other way.
+    pen.lines.iter_mut().for_each(|l| l.reverse());
+    let s = CrossSection::from_polygons_fill(pen.lines);
+    if s.is_empty() {
+        return err("text() needs at least one letter");
+    }
+    let b = s.bounds();
+    Ok(sketch(s.translate(Vec2::new(
+        -(b.min.x + b.max.x) / 2.0,
+        -size / 2.0,
+    ))))
+}
+
+/// A coil: `turns` of round wire, each `pitch` above the last, on the bed.
+fn spring(big: f64, wire: f64, pitch: f64, turns: f64) -> Res<Solid> {
+    if wire >= big {
+        return err("a spring's wire must be thinner than its radius");
+    }
+    if pitch < 2.0 * wire {
+        return err("a spring's pitch must be at least twice its wire radius, or the turns merge");
+    }
+    if !(0.1..=200.0).contains(&turns) {
+        return err("a spring takes 0.1 to 200 turns");
+    }
+    let n = facets(wire);
+    let round: Vec<Vec2> = (0..n)
+        .map(|i| {
+            let a = 2.0 * PI * f64::from(i) / f64::from(n);
+            Vec2::new(a.cos() * wire, a.sin() * wire)
+        })
+        .collect();
+    let steps = (turns * f64::from(facets(big))).ceil() as usize;
+    let climb = pitch / (2.0 * PI);
+    let rings: Vec<Vec<Vec3>> = (0..=steps)
+        .map(|i| {
+            let a = 2.0 * PI * turns * i as f64 / steps as f64;
+            let out = Vec3::new(a.cos(), a.sin(), 0.0);
+            let along = unit(Vec3::new(-a.sin() * big, a.cos() * big, climb));
+            let up = cross(out, along);
+            let mid = out * big + Vec3::new(0.0, 0.0, wire + climb * a);
+            round.iter().map(|q| mid - out * q.x + up * q.y).collect()
+        })
+        .collect();
+    skin(&rings, &round)
+}
+
+/// An error from the face tools, as the script's own.
+fn told<T>(r: Result<T, String>) -> Res<T> {
+    r.or_else(err)
+}
+fn point(l: &Array) -> Res<Vec3> {
+    match &l[..] {
+        [x, y, z] => Ok(Vec3::new(num(x)?, num(y)?, num(z)?)),
+        _ => err("a point is written [x, y, z]"),
+    }
+}
+fn points(l: Array) -> Res<Vec<Vec3>> {
+    if l.first().is_some_and(|d| !d.is_array()) {
+        return Ok(vec![point(&l)?]);
+    }
+    l.into_iter()
+        .map(|d| match d.into_array() {
+            Ok(a) => point(&a),
+            Err(_) => err("that takes a list of [x, y, z] points"),
+        })
+        .collect()
+}
+/// A length as a person would write it.
+pub fn short(v: f64) -> String {
+    let s = format!("{v:.3}");
+    s.trim_end_matches('0').trim_end_matches('.').to_string()
+}
+
 /// SVG path data as a sketch `width` wide, upright, centred on the origin.
 fn svg(d: Dynamic, width: &Dynamic, view: Option<Array>) -> Res<Sketch> {
     let width = pos(width, "width")?;
@@ -441,6 +656,7 @@ fn svg(d: Dynamic, width: &Dynamic, view: Option<Array>) -> Res<Sketch> {
     ))
 }
 
+/// NACA 4-digit aerofoil, leading edge at x = 0, chord along +x.
 fn naca(code: &str, chord: f64) -> Res<Sketch> {
     let d: Vec<f64> = code
         .chars()
@@ -609,6 +825,73 @@ fn engine(state: Arc<Mutex<State>>, set: HashMap<String, f64>, cancel: Arc<Atomi
             Ok(())
         },
     );
+    for (named, coloured) in [(false, false), (false, true), (true, false), (true, true)] {
+        let st = state.clone();
+        let set = move |name: &str, nth: i64, s: Solid, color: Option<&str>| -> Res<()> {
+            let color = color.map(parse_color).transpose()?;
+            let mut st = st.lock().unwrap();
+            let i = nth_part(&st, name, nth)?;
+            st.parts[i].2 = s;
+            if let Some(c) = color {
+                st.parts[i].1 = c;
+            }
+            Ok(())
+        };
+        match (named, coloured) {
+            (false, false) => e.register_fn("redo", move |n: &str, s: Solid| set(n, 1, s, None)),
+            (false, true) => e.register_fn("redo", move |n: &str, s: Solid, c: &str| {
+                set(n, 1, s, Some(c))
+            }),
+            (true, false) => {
+                e.register_fn("redo", move |n: &str, k: i64, s: Solid| set(n, k, s, None))
+            }
+            (true, true) => e.register_fn("redo", move |n: &str, k: i64, s: Solid, c: &str| {
+                set(n, k, s, Some(c))
+            }),
+        };
+    }
+    let get = |state: &Arc<Mutex<State>>| {
+        let st = state.clone();
+        move |name: &str, nth: i64| -> Res<Solid> {
+            let st = st.lock().unwrap();
+            Ok(st.parts[nth_part(&st, name, nth)?].2.clone())
+        }
+    };
+    let made = get(&state);
+    e.register_fn("made", move |name: &str| made(name, 1));
+    e.register_fn("made", get(&state));
+    let drop = |state: &Arc<Mutex<State>>| {
+        let st = state.clone();
+        move |name: &str, nth: i64| -> Res<()> {
+            let mut st = st.lock().unwrap();
+            let i = nth_part(&st, name, nth)?;
+            // Left in place but empty, so the others keep their numbers.
+            st.parts[i].2 = Solid(Arc::new(Manifold::empty()), Arc::default());
+            Ok(())
+        }
+    };
+    let gone = drop(&state);
+    e.register_fn("drop_part", move |name: &str| gone(name, 1));
+    e.register_fn("drop_part", drop(&state));
+    // A mark the app puts around a piece to find it in the model again.
+    e.register_fn("keep__", |id: i64, d: Dynamic| -> Dynamic {
+        let Some(s) = d.clone().try_cast::<Solid>() else {
+            return d;
+        };
+        let mut all: Vec<Piece> = s.1.to_vec();
+        for p in &mut all {
+            p.within.get_or_insert(id);
+        }
+        all.push(Piece {
+            id,
+            within: None,
+            cut: false,
+            shape: s.0.clone(),
+            lin: STILL,
+            at: [0.0; 3],
+        });
+        Dynamic::from(Solid(s.0, Arc::new(all)))
+    });
     e.on_print(move |s| {
         let mut st = state.lock().unwrap();
         if st.log.len() < 200 {
@@ -753,8 +1036,15 @@ fn engine(state: Arc<Mutex<State>>, set: HashMap<String, f64>, cancel: Arc<Atomi
         },
     );
     e.register_fn("shell", |s: Solid, wall: Dynamic| {
-        shell(&s, pos(&wall, "wall")?)
+        shell(&s, pos(&wall, "wall")?, None)
     });
+    e.register_fn(
+        "shell",
+        |s: Solid, wall: Dynamic, p: Array, n: Array| -> Res<Solid> {
+            shell(&s, pos(&wall, "wall")?, Some((point(&p)?, point(&n)?)))
+        },
+    );
+    shaping(&mut e);
     e.register_fn("loft", |sketches: Array, heights: Array| -> Res<Solid> {
         if sketches.len() != heights.len() {
             return err("loft() needs one height for each sketch");
@@ -776,10 +1066,10 @@ fn engine(state: Arc<Mutex<State>>, set: HashMap<String, f64>, cancel: Arc<Atomi
         sweep(&s, &path.collect::<Res<Vec<_>>>()?)
     });
     e.register_fn("hull", |l: Array| -> Res<Solid> {
-        solid(Manifold::hull_manifolds(&solids(l)?))
+        gather(l, Manifold::hull_manifolds)
     });
     e.register_fn("union", |l: Array| -> Res<Solid> {
-        solid(Manifold::batch_boolean(&solids(l)?, OpType::Add))
+        gather(l, |l| Manifold::batch_boolean(l, OpType::Add))
     });
 
     // Combining and placing solids.
@@ -789,76 +1079,71 @@ fn engine(state: Arc<Mutex<State>>, set: HashMap<String, f64>, cancel: Arc<Atomi
         (["&", "intersect"], OpType::Intersect),
     ] {
         for n in names {
-            e.register_fn(n, move |a: Solid, b: Solid| solid(a.0.boolean(&b.0, op)));
+            e.register_fn(n, move |a: Solid, b: Solid| a.with(&b, op));
         }
     }
     e.register_fn(
         "move",
         |s: Solid, x: Dynamic, y: Dynamic, z: Dynamic| -> Res<Solid> {
-            solid(s.0.translate(Vec3::new(num(&x)?, num(&y)?, num(&z)?)))
+            let d = Vec3::new(num(&x)?, num(&y)?, num(&z)?);
+            s.place(STILL, d, |m| m.translate(d))
         },
     );
     e.register_fn(
         "rotate",
         |s: Solid, x: Dynamic, y: Dynamic, z: Dynamic| -> Res<Solid> {
-            solid(s.0.rotate(num(&x)?, num(&y)?, num(&z)?))
+            let (x, y, z) = (num(&x)?, num(&y)?, num(&z)?);
+            s.place(turning(x, y, z), HERE, |m| m.rotate(x, y, z))
         },
     );
     e.register_fn("scale", |s: Solid, k: Dynamic| -> Res<Solid> {
         let k = pos(&k, "scale")?;
-        solid(s.0.scale(Vec3::new(k, k, k)))
+        let k = Vec3::new(k, k, k);
+        s.place(sizing(k), HERE, |m| m.scale(k))
     });
     e.register_fn(
         "scale",
         |s: Solid, x: Dynamic, y: Dynamic, z: Dynamic| -> Res<Solid> {
-            solid(s.0.scale(Vec3::new(
-                pos(&x, "scale")?,
-                pos(&y, "scale")?,
-                pos(&z, "scale")?,
-            )))
+            let k = Vec3::new(pos(&x, "scale")?, pos(&y, "scale")?, pos(&z, "scale")?);
+            s.place(sizing(k), HERE, |m| m.scale(k))
         },
     );
     e.register_fn("mirror_x", |s: Solid| {
-        solid(s.0.mirror(Vec3::new(1.0, 0.0, 0.0)))
+        s.place(sizing(Vec3::new(-1.0, 1.0, 1.0)), HERE, |m| {
+            m.mirror(Vec3::new(1.0, 0.0, 0.0))
+        })
     });
     e.register_fn("mirror_y", |s: Solid| {
-        solid(s.0.mirror(Vec3::new(0.0, 1.0, 0.0)))
+        s.place(sizing(Vec3::new(1.0, -1.0, 1.0)), HERE, |m| {
+            m.mirror(Vec3::new(0.0, 1.0, 0.0))
+        })
     });
     e.register_fn("mirror_z", |s: Solid| {
-        solid(s.0.mirror(Vec3::new(0.0, 0.0, 1.0)))
+        s.place(sizing(Vec3::new(1.0, 1.0, -1.0)), HERE, |m| {
+            m.mirror(Vec3::new(0.0, 0.0, 1.0))
+        })
     });
     e.register_fn("on_bed", |s: Solid| {
         let b = s.0.bounding_box();
-        solid(s.0.translate(Vec3::new(
+        let d = Vec3::new(
             -(b.min.x + b.max.x) / 2.0,
             -(b.min.y + b.max.y) / 2.0,
             -b.min.z,
-        )))
+        );
+        s.place(STILL, d, |m| m.translate(d))
     });
     e.register_fn(
         "repeat",
         |s: Solid, n: i64, x: Dynamic, y: Dynamic, z: Dynamic| -> Res<Solid> {
-            if !(1..=2000).contains(&n) {
-                return err("repeat() takes 1 to 2000 copies");
-            }
             let d = Vec3::new(num(&x)?, num(&y)?, num(&z)?);
-            let all: Vec<_> = (0..n)
-                .map(|i| {
-                    let k = i as f64;
-                    s.0.translate(Vec3::new(d.x * k, d.y * k, d.z * k))
-                })
-                .collect();
-            solid(Manifold::batch_boolean(&all, OpType::Add))
+            copies(&s, n, |i| (STILL, d * i))
         },
     );
     e.register_fn("around", |s: Solid, n: i64| -> Res<Solid> {
-        if !(1..=2000).contains(&n) {
-            return err("around() takes 1 to 2000 copies");
-        }
-        let all: Vec<_> = (0..n)
-            .map(|i| s.0.rotate(0.0, 0.0, 360.0 * i as f64 / n as f64))
-            .collect();
-        solid(Manifold::batch_boolean(&all, OpType::Add))
+        copies(&s, n, |i| {
+            let a = 360.0 * i / n as f64;
+            (turning(0.0, 0.0, a), Vec3::new(0.0, 0.0, 0.0))
+        })
     });
     for (k, (size, lo, hi)) in [
         ("width", "min_x", "max_x"),
@@ -967,6 +1252,140 @@ fn engine(state: Arc<Mutex<State>>, set: HashMap<String, f64>, cancel: Arc<Atomi
     e
 }
 
+/// The place of the nth part of that name, counting from 1.
+fn nth_part(st: &State, name: &str, nth: i64) -> Res<usize> {
+    let mut all = st.parts.iter().enumerate().filter(|(_, p)| p.0 == name);
+    match usize::try_from(nth - 1).ok().and_then(|n| all.nth(n)) {
+        Some((i, _)) => Ok(i),
+        None => err(format!("there is no part \"{name}\" number {nth} so far")),
+    }
+}
+
+/// More shapes, and the tools that work on one face or edge of a solid.
+fn shaping(e: &mut Engine) {
+    e.register_fn("nothing", || solid(Manifold::empty()));
+    e.register_fn(
+        "wedge",
+        |x: Dynamic, y: Dynamic, z: Dynamic| -> Res<Solid> {
+            let (x, y, z) = (
+                pos(&x, "wedge width")?,
+                pos(&y, "wedge depth")?,
+                pos(&z, "wedge height")?,
+            );
+            let side = [(0.0, 0.0), (x, 0.0), (0.0, z)].map(|(a, b)| Vec2::new(a, b));
+            let s = Manifold::extrude(&vec![side.to_vec()], y, 0, 0.0, Vec2::new(1.0, 1.0));
+            solid(
+                s.rotate(90.0, 0.0, 0.0)
+                    .translate(Vec3::new(-x / 2.0, y / 2.0, 0.0)),
+            )
+        },
+    );
+    e.register_fn(
+        "pyramid",
+        |sides: i64, r: Dynamic, h: Dynamic| -> Res<Solid> {
+            if !(3..=100).contains(&sides) {
+                return err("a pyramid takes 3 to 100 sides");
+            }
+            let m = Manifold::cylinder(pos(&h, "height")?, pos(&r, "radius")?, 0.0, sides as i32);
+            // A flat side to the front, as a box has.
+            solid(m.rotate(0.0, 0.0, -90.0 + 180.0 / sides as f64))
+        },
+    );
+    e.register_fn(
+        "spring",
+        |r: Dynamic, wire: Dynamic, pitch: Dynamic, turns: Dynamic| {
+            spring(
+                pos(&r, "spring radius")?,
+                pos(&wire, "wire radius")?,
+                pos(&pitch, "pitch")?,
+                pos(&turns, "turns")?,
+            )
+        },
+    );
+    e.register_fn("text", |t: &str, size: Dynamic| {
+        text(t, pos(&size, "text size")?)
+    });
+
+    e.register_fn(
+        "push_face",
+        |s: Solid, p: Array, n: Array, d: Dynamic| -> Res<Solid> {
+            let (p, n) = (point(&p)?, point(&n)?);
+            s.keeps(told(faces::push_face(&s.0, p, n, num(&d)?))?)
+        },
+    );
+    for (name, round) in [("round_edges", true), ("bevel_edges", false)] {
+        e.register_fn(name, move |s: Solid, at: Array, r: Dynamic| -> Res<Solid> {
+            let r = pos(&r, "the size of the edge")?;
+            s.keeps(told(faces::soften(&s.0, &points(at)?, r, round))?)
+        });
+    }
+    let drill = |s: &Solid, p: Array, n: Array, k: faces::Drill| -> Res<Solid> {
+        s.keeps(told(faces::drill(&s.0, point(&p)?, point(&n)?, &k))?)
+    };
+    let bit = |d: &Dynamic, depth: &Dynamic| -> Res<faces::Drill> {
+        Ok(faces::Drill {
+            d: pos(d, "hole diameter")?,
+            depth: num(depth)?.max(0.0),
+            bore: None,
+            sink: None,
+        })
+    };
+    e.register_fn("hole", move |s: Solid, p: Array, n: Array, d: Dynamic| {
+        drill(&s, p, n, bit(&d, &Dynamic::from(0.0))?)
+    });
+    e.register_fn(
+        "hole",
+        move |s: Solid, p: Array, n: Array, d: Dynamic, depth: Dynamic| {
+            drill(&s, p, n, bit(&d, &depth)?)
+        },
+    );
+    e.register_fn(
+        "counterbore",
+        move |s: Solid,
+              p: Array,
+              n: Array,
+              d: Dynamic,
+              depth: Dynamic,
+              wide: Dynamic,
+              deep: Dynamic|
+              -> Res<Solid> {
+            let mut k = bit(&d, &depth)?;
+            let wide = pos(&wide, "counterbore diameter")?;
+            if wide <= k.d {
+                return err("a counterbore must be wider than its hole");
+            }
+            k.bore = Some((wide, pos(&deep, "counterbore depth")?));
+            drill(&s, p, n, k)
+        },
+    );
+    e.register_fn(
+        "countersink",
+        move |s: Solid,
+              p: Array,
+              n: Array,
+              d: Dynamic,
+              depth: Dynamic,
+              wide: Dynamic|
+              -> Res<Solid> {
+            let mut k = bit(&d, &depth)?;
+            let wide = pos(&wide, "countersink diameter")?;
+            if wide <= k.d {
+                return err("a countersink must be wider than its hole");
+            }
+            k.sink = Some(wide);
+            drill(&s, p, n, k)
+        },
+    );
+    e.register_fn("keep_side", |s: Solid, p: Array, n: Array| -> Res<Solid> {
+        let (p, n) = (point(&p)?, unit(point(&n)?));
+        let out = s.0.trim_by_plane(n, dot(p, n));
+        if out.is_empty() {
+            return err("there is nothing on that side of the cut");
+        }
+        s.keeps(out)
+    });
+}
+
 fn spin(s: &Sketch, angle: f64) -> Res<Solid> {
     if s.0.is_empty() || s.0.bounds().max.x <= 0.0 {
         return err("revolve() spins the part of a sketch at x > 0; this one has none");
@@ -975,12 +1394,8 @@ fn spin(s: &Sketch, angle: f64) -> Res<Solid> {
     solid(Manifold::revolve(&s.0.to_polygons(), facets(r), angle))
 }
 
-/// Run a script and build its model. `set` overrides parameter values.
-pub fn build(
-    src: &str,
-    set: &HashMap<String, f64>,
-    cancel: Arc<AtomicBool>,
-) -> Result<Model, String> {
+/// Run a script to its parts.
+fn run(src: &str, set: &HashMap<String, f64>, cancel: Arc<AtomicBool>) -> Result<State, String> {
     let state = Arc::new(Mutex::new(State::default()));
     let e = engine(state.clone(), set.clone(), cancel);
     let mut scope = Scope::new();
@@ -996,16 +1411,12 @@ pub fn build(
     drop(e);
     let mut st = std::mem::take(&mut *state.lock().unwrap());
     if let Some(s) = last.try_cast::<Solid>() {
-        st.parts.push((
-            if st.parts.is_empty() {
-                "Model"
-            } else {
-                "Result"
-            }
-            .into(),
-            DEFAULT_COLOR,
-            s,
-        ));
+        let name = if st.parts.is_empty() {
+            "Model"
+        } else {
+            "Result"
+        };
+        st.parts.push((name.into(), DEFAULT_COLOR, s));
     }
     st.parts.retain(|p| !p.2.0.is_empty());
     if st.parts.is_empty() {
@@ -1013,6 +1424,30 @@ pub fn build(
             "The script made no solid. End it with a shape, or call part(\"name\", shape).".into(),
         );
     }
+    Ok(st)
+}
+
+/// The marked pieces of a script, with the number of the part each is in.
+pub fn pieces(
+    src: &str,
+    set: &HashMap<String, f64>,
+    cancel: Arc<AtomicBool>,
+) -> Result<Vec<(usize, Piece)>, String> {
+    let st = run(src, set, cancel)?;
+    let all = st.parts.iter().enumerate();
+    Ok(all
+        .flat_map(|(i, p)| p.2.1.iter().map(move |q| (i, q.clone())))
+        .filter(|(_, q)| !q.shape.is_empty())
+        .collect())
+}
+
+/// Run a script and build its model. `set` overrides parameter values.
+pub fn build(
+    src: &str,
+    set: &HashMap<String, f64>,
+    cancel: Arc<AtomicBool>,
+) -> Result<Model, String> {
+    let st = run(src, set, cancel)?;
     let whole = if st.parts.len() == 1 {
         st.parts[0].2.0.clone()
     } else {
