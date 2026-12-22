@@ -218,3 +218,14 @@ fn a_long_slope_gets_props_when_the_check_asks_for_them() {
     let (asks, grams) = leaning(40);
     assert!(!asks && grams == 0.0, "{asks} {grams} g");
 }
+
+#[test]
+fn a_closed_hollow_is_not_a_loose_piece() {
+    let c = check(
+        &build_simple("box(20, 20, 20).shell(2)").unwrap(),
+        machine("Prusa MK4"),
+        material("PLA"),
+    );
+    assert_eq!(c.bodies, 1);
+    assert!(c.issues.iter().all(|i| i.title != "Loose pieces"));
+}

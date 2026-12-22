@@ -4,6 +4,7 @@ use crate::mesh::{Mesh, V3, add, cross, dot, len, mul, norm, sub};
 use crate::script::Model;
 use crate::slicer::{Settings, grow, needs_props, open};
 use manifold_rust::cross_section::CrossSection;
+use manifold_rust::manifold::Manifold;
 use rayon::prelude::*;
 use serde::Serialize;
 use std::collections::HashMap;
@@ -299,7 +300,7 @@ fn survey(b: &Body) -> &Survey {
             thin,
             spots,
             closed: watertight(&b.mesh),
-            lumps: b.solid.decompose().len(),
+            lumps: lumps(&b.solid),
         }
     })
 }
@@ -327,6 +328,22 @@ fn whereabouts(p: V3, size: [f64; 3]) -> String {
         (a, b) => format!("at the {a} {b}"),
     };
     format!("{:.0} mm up, {at}", p[2].max(0.0))
+}
+
+/// How many separate pieces a solid is. The skin of a closed pocket comes
+/// apart too, turned inside out: it lies inside an odd number of others.
+fn lumps(solid: &Manifold) -> usize {
+    let all = solid.decompose();
+    let sum: f64 = all.iter().map(|d| d.volume()).sum();
+    if all.len() < 2 || sum <= solid.volume() * (1.0 + 1e-6) + 1e-3 {
+        return all.len();
+    }
+    let inside = |d: &Manifold, e: &Manifold| {
+        e.volume() > d.volume() && d.difference(e).volume() < d.volume() * 1e-6
+    };
+    all.iter()
+        .filter(|d| all.iter().filter(|e| inside(d, e)).count() % 2 == 0)
+        .count()
 }
 
 /// Details and gaps too fine for the nozzle: where the largest of each is.
