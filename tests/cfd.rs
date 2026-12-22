@@ -1,7 +1,7 @@
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::time::Instant;
-use tessel::cfd::{Field, Report, Settings, run, streamlines};
+use tessel::cfd::{Field, Report, Settings, run, streamlines, suggested_cells};
 use tessel::mesh::Mesh;
 use tessel::script::build_simple;
 
@@ -36,10 +36,13 @@ const RE100: f64 = 0.1516;
 
 #[test]
 fn sphere_drag_matches_experiment_at_re_100() {
-    let (r, _) = blow("sphere(5)", &settings("+x", RE100, 24, 1.5));
+    let (r, _) = blow("sphere(5)", &settings("+x", RE100, 16, 1.5));
     let schiller_naumann = 24.0 / 100.0 * (1.0 + 0.15 * 100f64.powf(0.687));
     assert!((r.reynolds - 100.0).abs() < 1.0 && r.reynolds_simulated == r.reynolds);
-    assert!((r.cd / schiller_naumann - 1.0).abs() < 0.12, "cd {}", r.cd);
+    // The tunnel is wide enough to leave the sphere alone, which the first
+    // version of this engine, at 12%, was not.
+    assert!(r.notes.iter().any(|n| n.contains("grids inside each other")));
+    assert!((r.cd / schiller_naumann - 1.0).abs() < 0.05, "cd {}", r.cd);
     // A sphere is the same from above, below and either side.
     assert!(r.cl.abs() < 0.01 && (r.side_n / r.drag_n).abs() < 0.01, "cl {}", r.cl);
     assert!((r.frontal_area_mm2 / 78.54 - 1.0).abs() < 0.02);
@@ -51,8 +54,12 @@ fn sphere_drag_matches_experiment_at_re_100() {
 
 #[test]
 fn cambered_wing_lifts() {
-    let (r, _) = blow(WING, &settings("+x", 30.0, 50, 1.0));
-    assert!(r.lift_n > 0.0 && r.cl > 0.2 && r.cd > 0.0, "cl {}", r.cl);
+    let (r, _) = blow(WING, &settings("+x", 30.0, 60, 0.8));
+    // The wind tunnel runs at the real Reynolds number here.
+    assert!(r.reynolds_simulated == r.reynolds && r.reynolds > 1e5);
+    // Lift over drag is about 7 in a real tunnel. Cells of 2 mm on a wing
+    // 10 mm thick cannot give that, but must give a wing and not a brick.
+    assert!(r.lift_n > 0.0 && r.cl > 1.0 && r.cl / r.cd > 2.0, "cl {} cd {}", r.cl, r.cd);
     // The wing is the same on both halves of its span.
     assert!(r.side_n.abs() < 0.05 * r.lift_n);
 }
@@ -107,12 +114,12 @@ fn results_come_back_in_model_axes_for_every_direction() {
 
 #[test]
 fn high_reynolds_number_stays_finite_and_is_owned_up_to() {
-    let mut s = settings("+x", 60.0, 20, 3.0);
+    let mut s = settings("+x", 60.0, 20, 2.0);
     s.fluid = "water".into();
     let (r, _) = blow("box(50, 50, 50)", &s);
-    assert!(r.reynolds > 2e6 && r.reynolds_simulated < 1e4);
+    assert!(r.reynolds > 2e6 && r.reynolds_simulated < 0.5 * r.reynolds);
     assert!(r.notes.iter().any(|n| n.contains("Reynolds")));
-    assert!(r.cd > 0.8 && r.cd < 1.5, "cd {}", r.cd);
+    assert!(r.cd > 0.7 && r.cd < 1.3, "cd {}", r.cd);
 }
 
 #[test]
@@ -121,10 +128,10 @@ fn a_body_on_the_moving_floor_is_stable() {
     let car = "box(80, 34, 16).move(0, 0, 5)
         + cylinder(7, 44).move(0, 0, -22).rotate(90, 0, 0).move(-25, 0, 7)
         + cylinder(7, 44).move(0, 0, -22).rotate(90, 0, 0).move(25, 0, 7)";
-    let mut s = settings("-x", 30.0, 26, 3.0);
+    let mut s = settings("-x", 30.0, 22, 2.0);
     s.ground = true;
     let (r, f) = blow(car, &s);
-    assert!(r.cd > 0.5 && r.cd < 2.0, "cd {}", r.cd);
+    assert!(r.cd > 0.3 && r.cd < 1.5, "cd {}", r.cd);
     // Cell 0 is the floor: half a cell under the model, moving with the wind.
     assert!((f.origin[2] + f.cell / 2.0).abs() < 1e-3);
     assert!((f.data[f.dims[0] / 2][0] + 1.0).abs() < 1e-3);
@@ -163,13 +170,23 @@ fn bad_input_is_explained() {
     assert!(try_it(&mesh("box(100, 100, 0.01).rotate(20, 35, 0)"), &settings("+x", 1.0, 16, 1.0)).contains("thinner"));
 }
 
-/// cargo test --release --test cfd -- --ignored --nocapture
+#[test]
+fn cells_are_suggested_by_shape() {
+    // A wing 15 mm thick and 120 mm wide needs about a cell per millimetre.
+    let wing = suggested_cells(&mesh(WING), "+x");
+    assert!((100..=160).contains(&wing), "{wing}");
+    // Blunt bodies cannot use more than the tunnel has room for.
+    assert_eq!(suggested_cells(&mesh("box(50, 50, 50)"), "+x"), 32);
+    assert_eq!(suggested_cells(&mesh("sphere(10)"), "-z"), 32);
+    // The same wing met side on is a wall, not a wing.
+    assert_eq!(suggested_cells(&mesh(WING), "+z"), 32);
+    assert_eq!(suggested_cells(&mesh(WING), "sideways"), 32);
+    assert_eq!(suggested_cells(&Mesh::default(), "+x"), 32);
+}
+
+/// TESSEL_CFD_SPEED=1 cargo test --release --test cfd -- --ignored --nocapture
 #[test]
 #[ignore = "a speed measurement, not a check"]
 fn speed() {
-    let s = settings("+x", 5.0, 38, 0.5);
-    let (r, _) = blow("sphere(20)", &s);
-    let cells = r.grid.iter().product::<usize>() as f64;
-    let steps = s.passes * r.grid[0] as f64 / 0.08;
-    println!("{:.0} million cell updates per second", cells * steps / r.seconds / 1e6);
+    blow("sphere(20)", &settings("+x", 5.0, 64, 0.5));
 }
