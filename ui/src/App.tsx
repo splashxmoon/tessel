@@ -15,6 +15,7 @@ import { PrintPanel } from "@/components/PrintPanel";
 import { Edge, Palette, Shortcuts, type Action } from "@/components/Shell";
 import { LayerBar, LiveBar, LOOKS, ViewBar, type Eyes } from "@/components/ViewBar";
 import { pivot } from "@/lib/edits";
+import { usePlate } from "@/lib/plate";
 import { bin, call, DEFAULTS, inApp, keep, openUrl, recall, pickOpen, pickSave, reveal, tone, type Account, type Attached, type ChatItem, type Check, type ModelInfo, type Param, type Poll, type Prefs, type Skill, type Start } from "@/lib/api";
 import { Viewport, type Camera, type Handle, type Mode, type Unit } from "@/lib/viewport";
 import type { DropdownMenuItem } from "@/components/ui/dropdown-menu";
@@ -113,7 +114,7 @@ export function App() {
   const [plan, setPlan] = useState<string | null>(null);
   const host = useRef<HTMLDivElement>(null);
   const view = useRef<Viewport | null>(null);
-  const live = useRef({ mode: "design" as Mode, menu: (_i: number, _x: number, _y: number) => {}, handle: (_k: Handle, _v: [number, number, number], _d: boolean) => {}, script: "", prefs: DEFAULTS, rev: 0, items: 0, chatRev: 0, field: 0, flowing: false, slicing: false, polling: false, drawn: 0, frame: 0, shown: false, phase: "", name: "Claude", asked: "", line: "" });
+  const live = useRef({ mode: "design" as Mode, menu: (_i: number, _x: number, _y: number) => {}, handle: (_k: Handle, _v: [number, number, number], _d: boolean) => {}, script: "", prefs: DEFAULTS, rev: 0, items: 0, chatRev: 0, field: 0, flowing: false, slicing: false, polling: false, drawn: 0, frame: 0, shown: false, phase: "", name: "Claude", asked: "", line: "", newBed: () => {} });
   /** The agent's drawing as it grows, one command at a time. */
   const sketch = useRef<{ engine: Engine; text: string; at: number; whole: boolean } | null>(null);
   live.current.script = script;
@@ -126,6 +127,12 @@ export function App() {
     const t = setTimeout(() => setToast(null), toast.bad ? 9000 : 4500);
     return () => clearTimeout(t);
   }, [toast]);
+
+  const bed = usePlate({ rev, on: mode === "print", prefs, machine: boot?.machines.find((m) => m.name === prefs.machine), view, say });
+  const [each, setEach] = useState<[number, number][]>([]);
+  live.current.newBed = bed.reset;
+  // Slicing something that has since been moved shows the wrong thing.
+  useEffect(() => { if (bed.moved && layers) { setLayers(0); view.current?.setPaths(null); } }, [bed.moved]); // eslint-disable-line
 
   // ---- Building ----
 
@@ -181,6 +188,7 @@ export function App() {
   }, []);
   const load = useCallback((src: string, label: string) => {
     setScript(src);
+    live.current.newBed();
     build(src, { fit: true, keep: label, fresh: true });
   }, [build]);
   const typing = useRef(0);
@@ -407,6 +415,7 @@ export function App() {
         if (p.slice.error) say(p.slice.error, true);
         else if (p.slice.summary) {
           const n = view.current?.setPaths(await bin("toolpaths")) ?? 0;
+          setEach((await call<[number, number][] | null>("layers")) ?? []);
           setLayers(n);
           setLayerState(n);
         }
@@ -428,7 +437,7 @@ export function App() {
     const name = path?.split("/").pop()?.replace(/\.\w+$/, "") ?? "model";
     const to = kind === "script" && path && !as ? path : await pickSave(`${name}.${ext}`);
     if (!to) return;
-    await call("save", { path: to, kind, script });
+    await call("save", { path: to, kind, script, ...(mode === "print" && { plan: bed.plan, machine: prefs.machine }) });
     if (kind === "script") { setPath(to); setSaved(script); remember(to); }
     say(`Saved ${to.split("/").pop()}`, false, to);
   });
@@ -463,8 +472,9 @@ export function App() {
   const example = (x: { name: string; script: string }) => { setPath(null); setSaved(null); load(x.script, x.name); };
   const copy = (t: string, what: string) => void navigator.clipboard.writeText(t).then(() => say(`${what} copied`), () => say("Could not copy that.", true));
   const slice = () => attempt(async () => {
+    await call("slice", bed.ask);
     live.current.slicing = true;
-    await call("slice", { settings: prefs.slice, machine: prefs.machine, material: prefs.material });
+    bed.began();
     await look();
   });
   const flow = () => attempt(async () => { await call("flow", { settings: prefs.flow }); await look(); });
@@ -778,9 +788,9 @@ export function App() {
           onLive={(p, v) => { cancelAnimationFrame(drag.current); drag.current = requestAnimationFrame(() => build(script, { set: { [p.name]: v } })); }} />
       )}
       {panels.showRight && mode === "print" && boot && (
-        <PrintPanel check={check} prefs={prefs} setPrefs={setPrefs} machines={boot.machines} materials={boot.materials} poll={poll} printer={poll?.printer ?? boot.printer}
-          slicer={boot.slicer} layers={layers} onSlice={slice} onExport={save} say={say}
-          onOpenInSlicer={() => attempt(() => call("handoff"))} />
+        <PrintPanel bed={bed} prefs={prefs} setPrefs={setPrefs} machines={boot.machines} materials={boot.materials} poll={poll} printer={poll?.printer ?? boot.printer}
+          slicer={boot.slicer} layers={layers} locked={locked} light={(l) => view.current?.plate.light(l)} onSlice={slice} onStop={() => void call("slice_stop")} onExport={save} say={say}
+          onAsk={(t) => { setDraft(t); write(); }} onOpenInSlicer={() => attempt(() => call("handoff", bed.ask))} />
       )}
       {panels.showRight && mode === "flow" && (
         <FlowPanel runs={runs} onForget={() => setRuns([])} prefs={prefs} setPrefs={setPrefs} flow={poll?.flow ?? null} stale={flowRev >= 0 && flowRev !== rev} busy={locked || !model} flags={flags} plane={plane}
@@ -794,7 +804,7 @@ export function App() {
 
       <div className="tools" data-flat={flat || undefined}>
         {locked && poll && <LiveBar poll={poll} name={live.current.name} items={items} onStop={stop} />}
-        {mode === "print" && layers > 0 && !locked && <LayerBar layers={layers} layer={layer} height={prefs.slice.layer} setLayer={(n) => { setLayerState(n); view.current?.setLayer(n); }} />}
+        {mode === "print" && layers > 0 && !locked && <LayerBar layers={layers} layer={layer} height={poll?.slice.summary?.height ?? prefs.slice.layer} each={each[layer - 1]} setLayer={(n) => { setLayerState(n); view.current?.setLayer(n); }} />}
         {mode === "design" && sel.length > 0 && !locked && model && <PartBar parts={parts} sel={sel} handle={handle} setHandle={setHandle} snap={snap} setSnap={setSnap} unit={unit} drag={grab} view={view.current} locked={locked} color={sel.length === 1 ? model.parts[sel[0]]?.color ?? null : null} />}
         {!flat && <ViewBar eyes={eyes} set={setEyes} onView={(v) => view.current?.view(v, false, v === "iso" && mode === "design" && sel.length === 1 ? sel[0] : -1)} views={viewItems()} adds={mode === "design" ? parts.adds() : null} />}
       </div>

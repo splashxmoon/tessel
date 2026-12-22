@@ -357,7 +357,11 @@ fn fine_print(p: &Placed, b: &Body, scale: f64) -> [Option<V3>; 2] {
             let closed = grow(&grow(&c, 0.15), -0.15);
             [
                 largest(c.difference(&open(&c, FINEST)), 0.2),
-                largest(closed.difference(&c), 0.4),
+                // Only when it joins two islands: the narrow end of a corner
+                // fills in too, and that is harmless.
+                (closed.decompose().len() < c.decompose().len())
+                    .then(|| largest(closed.difference(&c), 0.4))
+                    .flatten(),
             ]
         })
         .collect();
@@ -617,7 +621,11 @@ pub fn check_plate(plate: &Plate, mat: &Material, s: &Settings) -> Check {
             let (title, why) = if foot < 25.0 {
                 (
                     "Little contact with the bed",
-                    format!("only {foot:.0} mm² touches the bed, so it can come loose."),
+                    if foot < 1.0 {
+                        "almost nothing touches the bed, so it can come loose.".into()
+                    } else {
+                        format!("only {foot:.0} mm² touches the bed, so it can come loose.")
+                    },
                 )
             } else {
                 (

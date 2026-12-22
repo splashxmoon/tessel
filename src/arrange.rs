@@ -336,8 +336,8 @@ pub fn best(b: &Body, now: &Turn) -> (Turn, f64, f64) {
         .map(|s| (trouble(&b.mesh, *s), *s))
         .min_by(|p, q| p.0.total_cmp(&q.0));
     match found {
-        // A tie stays as it is.
-        Some((c, side)) if c < was - 1.0 => (squared(b, downward(side)), c, was),
+        // As good as a tie stays as it is.
+        Some((c, side)) if c < was * 0.97 - 1.0 => (squared(b, downward(side)), c, was),
         _ => (*now, was, was),
     }
 }

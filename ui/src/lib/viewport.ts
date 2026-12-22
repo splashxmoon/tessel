@@ -3,6 +3,8 @@ import { OrbitControls } from "three/examples/jsm/controls/OrbitControls.js";
 import { TransformControls } from "three/examples/jsm/controls/TransformControls.js";
 import type { Vec3 } from "./api";
 import { Overlay } from "./overlay";
+import type { Spot } from "./plate";
+import { PlateView, type PlateHit } from "./plateview";
 
 /** Draft is flat and draws itself; the 3D view waits behind it. */
 export type Mode = "draft" | "design" | "print" | "flow";
@@ -63,6 +65,8 @@ export class Viewport {
     show: { value: 0 },
   };
   private clip = new THREE.Plane(new THREE.Vector3(0, -1, 0), 0);
+  /** On the print bed: the pieces as they will be printed. */
+  readonly plate = new PlateView(this.clip, () => (this.dirty = true));
   private mode: Mode = "design";
   private lo = new THREE.Vector3(-20, -20, 0);
   private hi = new THREE.Vector3(20, 20, 40);
@@ -129,7 +133,7 @@ export class Viewport {
     this.key.shadow.normalBias = 0.4;
     const fill = new THREE.DirectionalLight(0xdfe6ff, 0.7);
     fill.position.set(-1, 0.6, 0.3);
-    this.scene.add(this.hemi, this.key, this.key.target, fill, this.bed, this.model, this.air);
+    this.scene.add(this.hemi, this.key, this.key.target, fill, this.bed, this.model, this.plate.group, this.air);
     this.plane = new THREE.Mesh(
       new THREE.PlaneGeometry(1, 1),
       new THREE.ShaderMaterial({
@@ -512,18 +516,19 @@ export class Viewport {
   private hit(e: MouseEvent) {
     const b = this.renderer.domElement.getBoundingClientRect(), x = e.clientX - b.left, y = e.clientY - b.top;
     this.ray.setFromCamera(new THREE.Vector2((x / b.width) * 2 - 1, 1 - (y / b.height) * 2), this.camera);
+    if (this.mode === "print" && this.plate.shown) return this.plate.hit(this.ray, x, y);
     if (!this.model.visible) return null;
     const list = this.pieces.map((p) => p.mesh).filter((m) => m.visible);
     const h = this.ray.intersectObjects(list, false).find((q) => this.clip.distanceToPoint(q.point) >= 0);
     return h ? { p: h.point, i: this.pieces.findIndex((q) => q.mesh === h.object), x, y } : null;
   }
   /** The nearest corner within reach of the pointer, else the spot itself. */
-  private corner(h: { p: THREE.Vector3; i: number; x: number; y: number }) {
-    const to = this.project(), a = this.pieces[h.i].line.geometry.getAttribute("position"), o = this.model.position;
+  private corner(h: { p: THREE.Vector3; i: number; x: number; y: number; line?: THREE.LineSegments }) {
+    const l = h.line ?? this.pieces[h.i].line, to = this.project(), a = l.geometry.getAttribute("position"), at = new THREE.Vector3();
     let best = 12, p: Vec3 = h.p.toArray(), snapped = false;
     const step = Math.max(1, Math.floor(a.count / 40000));
     for (let i = 0; i < a.count; i += step) {
-      const v: Vec3 = [a.getX(i) + o.x, a.getY(i) + o.y, a.getZ(i) + o.z], q = to(v), d = Math.hypot(q[0] - h.x, q[1] - h.y);
+      const v = at.fromBufferAttribute(a, i).applyMatrix4(l.matrixWorld).toArray() as Vec3, q = to(v), d = Math.hypot(q[0] - h.x, q[1] - h.y);
       if (d < best) { best = d; p = v; snapped = true; }
     }
     return { p, snapped };
@@ -543,7 +548,7 @@ export class Viewport {
           const i = h && !(this.handle && this.gizmo.axis !== null) ? h.i : -1;
           el.style.cursor = this.handle && this.gizmo.axis !== null ? "pointer" : i >= 0 ? "pointer" : "";
           if (i !== this.hovered) { this.hovered = i; this.dress(); }
-        }
+        } else if (this.mode === "print" && this.plate.shown) el.style.cursor = this.plate.hover(h as PlateHit | null);
         this.dirty = true;
       });
     });
@@ -558,6 +563,7 @@ export class Viewport {
     el.addEventListener("pointerup", (e) => {
       if (!down || e.button !== 0 || onGrip || Math.hypot(e.clientX - down[0], e.clientY - down[1]) > 4) return;
       const h = this.hit(e), o = this.overlay;
+      if (!this.measuring && this.mode === "print" && this.plate.shown) return this.plate.click(h as PlateHit | null);
       if (!this.measuring) return this.onPick(h ? h.i : -1, e.shiftKey || e.metaKey || e.ctrlKey);
       if (!h) return;
       const p = this.corner(h).p;
@@ -565,7 +571,7 @@ export class Viewport {
       o.aim = null;
       this.dirty = true;
     });
-    el.addEventListener("dblclick", (e) => { const h = this.hit(e); if (h && !this.measuring) this.view("iso", false, h.i); });
+    el.addEventListener("dblclick", (e) => { const h = this.hit(e); if (h && !this.measuring) this.view("iso", false, this.mode === "print" ? -1 : h.i); });
   }
   private project() {
     const w = this.host.clientWidth, h = this.host.clientHeight, v = new THREE.Vector3();
@@ -573,9 +579,9 @@ export class Viewport {
   }
   private drawOver() {
     this.camera.updateMatrixWorld();
-    const o = this.model.position, m = this.camera.matrixWorldInverse, v = new THREE.Vector3();
-    const real = this.sizes && this.mode !== "flow" && this.model.visible && this.pieces.length;
-    this.overlay.box = real ? [this.lo.clone().add(o).toArray(), this.hi.clone().add(o).toArray()] : null;
+    const m = this.camera.matrixWorldInverse, v = new THREE.Vector3(), [lo, hi] = this.span();
+    const real = this.sizes && this.mode !== "flow" && (this.model.visible || this.plate.group.visible) && this.pieces.length;
+    this.overlay.box = real ? [lo.toArray(), hi.toArray()] : null;
     this.overlay.draw(this.project(), this.host.clientWidth - this.inset.right, this.host.clientHeight, (d) => v.set(...d).transformDirection(m).toArray(), this.inset.left);
   }
 
@@ -587,18 +593,34 @@ export class Viewport {
     this.view("iso");
   }
 
+  /** The corners of what is on show, where it stands. */
+  private span(): [THREE.Vector3, THREE.Vector3] {
+    if (this.mode === "print" && this.plate.shown) return [this.plate.lo.clone(), this.plate.hi.clone()];
+    const o = this.model.position;
+    return [this.lo.clone().add(o), this.hi.clone().add(o)];
+  }
+  /** The pieces laid out for printing, or none. Frames them when they are new. */
+  setPlate(data: ArrayBuffer | null, spots: Spot[], bed: Vec3) {
+    const had = this.plate.shown, was = this.plate.lo.distanceTo(this.plate.hi);
+    this.plate.set(data, spots, bed);
+    this.place();
+    this.setSection(this.section);
+    const now = this.plate.lo.distanceTo(this.plate.hi);
+    if (this.mode === "print" && this.plate.shown && (!had || Math.abs(now - was) > was * 0.25)) this.view("iso");
+  }
+
   private place() {
     const print = this.mode === "print", flow = this.mode === "flow";
     // On the print bed the model stands where it will be printed.
     this.model.position.set(print ? -(this.lo.x + this.hi.x) / 2 : 0, print ? -(this.lo.y + this.hi.y) / 2 : 0, print ? -this.lo.z : 0);
-    this.model.visible = !(print && this.paths);
+    this.model.visible = !(print && (this.paths || this.plate.shown));
+    this.plate.group.visible = print && !this.paths;
     if (this.paths) this.paths.visible = print;
     this.air.visible = flow;
     this.bed.visible = !flow || !this.tex;
     this.bed.position.z = print ? 0 : Math.min(0, this.lo.z);
     this.fieldU.show.value = flow && this.tex && this.flags.pressure ? 1 : 0;
-    const size = this.hi.clone().sub(this.lo);
-    const mid = this.lo.clone().add(this.hi).multiplyScalar(0.5).add(this.model.position);
+    const [lo, hi] = this.span(), size = hi.clone().sub(lo), mid = lo.clone().add(hi).multiplyScalar(0.5);
     const r = Math.max(size.length() / 2, 5);
     this.key.target.position.copy(mid);
     this.key.position.copy(mid).add(new THREE.Vector3(-0.9, -1.1, 2.1).normalize().multiplyScalar(r * 4));
@@ -616,7 +638,7 @@ export class Viewport {
     this.section = k;
     this.sliced.value = k < 0.999 ? 1 : 0;
     this.cutAxis = axis;
-    const o = this.model.position[axis], lo = this.lo[axis] + o, hi = this.hi[axis] + o;
+    const [a, b] = this.span(), lo = a[axis], hi = b[axis];
     // From the front, from the left, and from above: what is nearest goes.
     const n = { x: [1, 0, 0], y: [0, 1, 0], z: [0, 0, -1] }[axis] as Vec3;
     this.clip.normal.set(...n);
@@ -627,7 +649,7 @@ export class Viewport {
   view(from: "iso" | "front" | "right" | "top", now = false, piece = -1) {
     const only = this.pieces[piece]?.mesh.geometry;
     only?.computeBoundingBox();
-    const lo = (only?.boundingBox!.min ?? this.lo).clone().add(this.model.position), hi = (only?.boundingBox!.max ?? this.hi).clone().add(this.model.position);
+    const o = this.model.position, [lo, hi] = only ? [only.boundingBox!.min.clone().add(o), only.boundingBox!.max.clone().add(o)] : this.span();
     const mid = lo.clone().add(hi).multiplyScalar(0.5);
     let r = Math.max(lo.distanceTo(hi) / 2, 4);
     if (this.mode === "flow") r *= 1.55;

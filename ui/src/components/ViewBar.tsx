@@ -47,7 +47,7 @@ export function ViewBar({ eyes, set, onView, views, adds }: { eyes: Eyes; set: (
 }
 
 /** Step through a sliced print, by hand or as a film. */
-export function LayerBar({ layers, layer, height, setLayer }: { layers: number; layer: number; height: number; setLayer: (n: number) => void }) {
+export function LayerBar({ layers, layer, height, each, setLayer }: { layers: number; layer: number; height: number; each?: [number, number]; setLayer: (n: number) => void }) {
   const [on, setOn] = useState(false), at = useRef(layer);
   at.current = layer;
   useEffect(() => {
@@ -60,7 +60,7 @@ export function LayerBar({ layers, layer, height, setLayer }: { layers: number; 
     <div className="float layer-bar">
       <IconButton icon={on ? Icons.pause : Icons.play} label={on ? "Pause" : "Play the print"} size="sm" onClick={() => { if (!on && layer >= layers) setLayer(1); setOn(!on); }} />
       <input type="range" className="range" aria-label="Layer" min={1} max={layers} value={layer} style={{ "--at": `${((layer - 1) / Math.max(1, layers - 1)) * 100}%` } as React.CSSProperties} onChange={(e) => { setOn(false); setLayer(+e.target.value); }} />
-      <span>Layer <b>{layer}</b> of {layers}<i>{(layer * height).toFixed(2)} mm</i></span>
+      <span>Layer <b>{layer}</b> of {layers}<i>{(layer * height).toFixed(2)} mm</i>{each && <i title="About how long this layer takes, and its plastic">{each[0] >= 90 ? `${(each[0] / 60).toFixed(1)} min` : `${Math.round(each[0])} s`}, {each[1].toFixed(2)} g</i>}</span>
     </div>
   );
 }
