@@ -120,6 +120,8 @@ pub struct Part {
 #[derive(Clone)]
 pub struct Model {
     pub parts: Vec<Part>,
+    /// Each part as the kernel has it, in the same order.
+    pub solids: Vec<Arc<Manifold>>,
     pub solid: Arc<Manifold>,
     pub mesh: Mesh,
     pub params: Vec<Param>,
@@ -1468,6 +1470,7 @@ pub fn build(
         let all: Vec<_> = st.parts.iter().map(|p| (*p.2.0).clone()).collect();
         Arc::new(Manifold::batch_boolean(&all, OpType::Add))
     };
+    let solids = st.parts.iter().map(|p| p.2.0.clone()).collect();
     let parts = st
         .parts
         .into_iter()
@@ -1479,6 +1482,7 @@ pub fn build(
         .collect();
     Ok(Model {
         parts,
+        solids,
         mesh: Mesh::from_solid(&whole),
         solid: whole,
         params: st.params,

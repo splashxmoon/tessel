@@ -56,6 +56,11 @@ pub enum Event {
 pub trait Workshop: Sync {
     /// Build and check a script; also writes a picture of it to `picture`.
     fn build(&self, script: &str, picture: &Path) -> Result<String, String>;
+    /// Pictures and measurements of the last built model, as asked for in
+    /// JSON. Says whether there is a picture.
+    fn look(&self, _ask: &str, _picture: &Path) -> Result<(bool, String), String> {
+        Err("Nothing can be inspected here.".into())
+    }
     /// Put the last built model in the wind tunnel.
     fn flow(&self, settings: &str) -> Result<String, String>;
     /// Run commands in the drawing window; also saves a picture of it.
@@ -990,6 +995,39 @@ fn work(
                     talk.push_str(&format!(
                         "\nTESSEL\nIt did not build: {e}\nSend the whole corrected script.\n"
                     ));
+                }
+            }
+            continue;
+        }
+        if let (None, Some((ask, said))) = (job.drawing, fenced(&reply, "look")) {
+            if !said.is_empty() {
+                tell(Event::Say(Who::Designer, said));
+            }
+            tell(Event::Step(
+                step,
+                "Inspect",
+                "Looking closer".into(),
+                ask.clone(),
+            ));
+            let file = dir.join(format!("look-{turn}.png"));
+            match shop.look(&ask, &file) {
+                Ok((shown, text)) => {
+                    let first = text.lines().next().unwrap_or("Inspected").to_string();
+                    tell(Event::StepDone(step, true, first, text.clone()));
+                    talk.push_str(&format!("\nTESSEL\n{text}"));
+                    if shown {
+                        talk.push_str(&format!("{}\n", look(&job.account.tool, &file)));
+                        picture = Some(file);
+                    }
+                }
+                Err(e) => {
+                    tell(Event::StepDone(
+                        step,
+                        false,
+                        "Not inspected".into(),
+                        e.clone(),
+                    ));
+                    talk.push_str(&format!("\nTESSEL\n{e}\n"));
                 }
             }
             continue;

@@ -2,11 +2,12 @@
 use serde_json::json;
 use std::path::Path;
 use std::sync::atomic::AtomicBool;
-use tessel::{agent, api, cfd, export, print, raster, script, slicer};
+use tessel::{agent, api, cfd, export, inspect, print, raster, script, slicer};
 
 const HELP: &str = "Tessel: CAD, 3D printing and airflow from a script
 
   tessel build model.rhai out.stl|out.3mf|out.png
+  tessel inspect model.rhai [out.png --look JSON] [--material PLA]
   tessel check model.rhai [--printer NAME] [--material PLA]
   tessel slice model.rhai out.gcode [--printer NAME] [--material PLA] [--layer 0.2] [--infill 15] [--walls 3] [--supports] [--brim]
   tessel flow  model.rhai [--direction +x] [--speed 10] [--fluid air|water] [--cells 32] [--ground]
@@ -72,6 +73,19 @@ fn run() -> Result<(), String> {
                 mat
             ))
         ),
+        Some("inspect") => {
+            let m = load()?;
+            let ask = opt("--look", "");
+            if ask.is_empty() {
+                println!("{}", inspect::facts(&m).tell(mat.density));
+            } else {
+                let (sheet, said) = inspect::look(&m, &ask)?;
+                if let Some(s) = sheet {
+                    save(&at(2)?, &s.png())?;
+                }
+                println!("{said}");
+            }
+        }
         Some("slice") => {
             let s = slicer::Settings {
                 layer: number("--layer", 0.2)?,
