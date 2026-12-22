@@ -123,12 +123,22 @@ pub fn facts(m: &Model) -> Facts {
 fn part(p: &Part, s: &Manifold) -> PartFacts {
     let (lo, hi) = bounds(s);
     let (volume, centre, inertia) = mass(&p.mesh);
-    let mut loose: Vec<_> = s
-        .decompose()
+    let mut pieces = s.decompose();
+    pieces.retain(|d| d.volume().abs() > 1e-3);
+    // A closed pocket comes apart as a piece of its own, and then the pieces
+    // hold more than the solid does. It lies inside an odd number of others.
+    let sum: f64 = pieces.iter().map(|d| d.volume()).sum();
+    let pockets = pieces.len() > 1 && sum > s.volume() * (1.0 + 1e-6) + 1e-3;
+    let mut loose: Vec<_> = pieces
         .iter()
-        // A closed pocket comes apart as a solid of its own, inside out.
-        .filter(|d| d.volume() > 1e-3)
-        .map(|d| {
+        .enumerate()
+        .filter(|(i, d)| {
+            let holds = |(j, e): &(usize, &Manifold)| {
+                j != i && e.volume() > d.volume() && d.difference(e).volume() < d.volume() * 1e-6
+            };
+            !pockets || pieces.iter().enumerate().filter(holds).count() % 2 == 0
+        })
+        .map(|(_, d)| {
             let (lo, hi) = bounds(d);
             (lo, hi, d.volume())
         })
