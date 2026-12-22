@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { DropdownMenu, type DropdownMenuItem } from "@/components/ui/dropdown-menu";
 import { IconButton } from "@/components/ui/icon-button";
 import { SegmentedControl } from "@/components/ui/segmented-control";
@@ -12,17 +12,9 @@ export type Eyes = { look: Look; flat: boolean; sizes: boolean; measure: boolean
 export const LOOKS: [Look, string][] = [["edges", "Shaded with edges"], ["plain", "Shaded"], ["xray", "See-through"], ["wire", "Edges only"]];
 
 /** How the model is looked at. */
-export function ViewBar({ eyes, set, onView, views, adds }: { eyes: Eyes; set: (e: Partial<Eyes>) => void; onView: (v: "iso" | "front" | "right" | "top") => void; views: DropdownMenuItem[]; adds: DropdownMenuItem[] | null }) {
-  return (
+export function ViewBar({ eyes, set, onView, views, adds, frame }: { eyes: Eyes; set: (e: Partial<Eyes>) => void; onView: (v: "iso" | "front" | "right" | "top") => void; views: DropdownMenuItem[]; adds: DropdownMenuItem[] | null; frame?: (bar: ReactNode) => ReactNode }) {
+  const bar = (
     <>
-      {eyes.cutting && (
-        <div className="float cutter">
-          <SegmentedControl aria-label="Cut along" size="sm" fullWidth value={eyes.axis} onChange={(axis) => set({ axis })} options={[{ value: "y", label: "Front" }, { value: "x", label: "Side" }, { value: "z", label: "Top" }]} />
-          <Slider label="Depth" unit="%" value={Math.round((1 - eyes.cut) * 100)} min={0} max={95} step={1} onLive={(v) => set({ cut: 1 - v / 100 })} onCommit={(v) => set({ cut: 1 - v / 100 })} />
-        </div>
-      )}
-      {eyes.measure && <div className="float hint">Click two points. Corners catch the pointer. <button className="link" onClick={() => set({ measure: false })}>Done</button></div>}
-      <div className="float tools-row" role="toolbar" aria-label="View">
         {adds && <>
           <DropdownMenu aria-label="Add a shape" side="top" width={190} items={adds}
             trigger={({ toggle, triggerProps }) => <Tooltip content="Add a shape"><IconButton icon={Icons.plus} label="Add a shape" size="sm" {...triggerProps} onClick={toggle} /></Tooltip>} />
@@ -41,7 +33,18 @@ export function ViewBar({ eyes, set, onView, views, adds }: { eyes: Eyes; set: (
           trigger={({ toggle, triggerProps }) => <IconButton icon={Icons.look} label="Style" size="sm" {...triggerProps} onClick={toggle} />}
           items={[...LOOKS.map(([v, label]) => ({ label, type: "radio" as const, checked: eyes.look === v, onSelect: () => set({ look: v }) })),
             { label: "Perspective", type: "checkbox" as const, divider: true, shortcut: "O", checked: !eyes.flat, onSelect: () => set({ flat: !eyes.flat }) }]} />
-      </div>
+    </>
+  );
+  return (
+    <>
+      {eyes.cutting && (
+        <div className="float cutter">
+          <SegmentedControl aria-label="Cut along" size="sm" fullWidth value={eyes.axis} onChange={(axis) => set({ axis })} options={[{ value: "y", label: "Front" }, { value: "x", label: "Side" }, { value: "z", label: "Top" }]} />
+          <Slider label="Depth" unit="%" value={Math.round((1 - eyes.cut) * 100)} min={0} max={95} step={1} onLive={(v) => set({ cut: 1 - v / 100 })} onCommit={(v) => set({ cut: 1 - v / 100 })} />
+        </div>
+      )}
+      {eyes.measure && <div className="float hint">Click two points. Corners, middles and centres catch the pointer. <button className="link" onClick={() => set({ measure: false })}>Done</button></div>}
+      {frame ? frame(bar) : <div className="float tools-row" role="toolbar" aria-label="View">{bar}</div>}
     </>
   );
 }
