@@ -127,7 +127,7 @@ export function ChatBar({ chat, empty, locked, onTurn, onModel, onGone, say }: S
             <svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" aria-hidden="true"><path d="m3 4.500 3 3 3-3" /></svg>
           </button>
         </Tooltip>
-        <Popover open={open} width={332} className="chats" aria-label={bin ? "Deleted chats" : "Past chats"}
+        <Popover open={open} width={322} className="chats" aria-label={bin ? "Deleted chats" : "Past chats"}
           onClose={() => {
             // Escape while naming gives up the name, not the list.
             if (naming && window.event?.type === "keydown") { const id = naming; quit.current = true; setNaming(null); focus(id); } else setOpen(false);
