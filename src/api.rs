@@ -9,7 +9,7 @@ use crate::mesh::Mesh;
 use crate::print::{self, Check, MACHINES, MATERIALS, machine, material};
 use crate::script::{self, Model, Param};
 use crate::skills;
-use crate::{bambu, cfd, export, inspect, raster, slicer};
+use crate::{bambu, cfd, export, flowdata, inspect, raster, slicer};
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
@@ -74,6 +74,11 @@ struct Flow {
     direction: String,
     report: Option<cfd::Report>,
     error: Option<String>,
+    /// What was asked of the tunnel, and the shape it was asked about.
+    settings: Option<cfd::Settings>,
+    mesh: Option<Arc<Mesh>>,
+    /// A series of runs for a polar, which a single run leaves alone.
+    sweep: flowdata::Sweeping,
 }
 #[derive(Default)]
 struct Chat {
@@ -465,6 +470,31 @@ impl App {
             "slice_stop" => Ok(json!(lock(&self.slice_stop).store(true, Ordering::Relaxed))),
             "flow" => self.start_flow(arg(a, "settings")?),
             "flow_stop" => Ok(json!(lock(&self.flow_stop).store(true, Ordering::Relaxed))),
+            "flow_sweep" => self.start_sweep(arg(a, "settings")?, arg(a, "sweep")?),
+            // Probes, the wake, the surface and files: all read the last run.
+            n if n.starts_with("flow_") => {
+                let (field, mesh, report, settings, table) = {
+                    let f = lock(&self.flow);
+                    (
+                        f.field.clone(),
+                        f.mesh.clone(),
+                        f.report.clone(),
+                        f.settings.clone(),
+                        f.sweep.table.clone(),
+                    )
+                };
+                flowdata::call(
+                    n,
+                    a,
+                    &flowdata::Have {
+                        field: field.as_deref(),
+                        report: report.as_ref(),
+                        settings: settings.as_ref(),
+                        mesh: mesh.as_deref(),
+                        table: table.as_ref(),
+                    },
+                )
+            }
             "accounts" => Ok(json!(agent::accounts())),
             "skills" => Ok(json!(skills::all(&arg::<String>(a, "dir")?))),
             "sign_in" => agent::sign_in(&arg::<String>(a, "tool")?, &arg::<String>(a, "dir")?)
@@ -663,14 +693,17 @@ impl App {
             }
             // lines, then per line: point count, x y z speed per point
             "streamlines" => {
-                let (f, dir) = {
+                let (f, dir, mesh) = {
                     let s = lock(&self.flow);
                     (
                         s.field.clone().ok_or("No airflow yet.")?,
                         s.direction.clone(),
+                        s.mesh.clone(),
                     )
                 };
-                let lines = cfd::streamlines(&f, &dir, 150);
+                // Along the real surface, not the grid's cubes of it.
+                let wall = mesh.map(|m| crate::wall::Wall::new(&m, 2.0 * f.cell));
+                let lines = cfd::streamlines_along(&f, wall.as_ref(), &dir, 150);
                 out.extend((lines.len() as u32).to_le_bytes());
                 for l in lines {
                     out.extend((l.len() as u32).to_le_bytes());
@@ -718,11 +751,14 @@ impl App {
     ) -> Result<cfd::Report, String> {
         {
             let mut f = lock(&self.flow);
-            let rev = f.field_rev;
+            let (rev, sweep) = (f.field_rev, std::mem::take(&mut f.sweep));
             *f = Flow {
                 running: true,
                 field_rev: rev,
                 direction: s.direction.clone(),
+                settings: Some(s.clone()),
+                mesh: Some(Arc::new(mesh.clone())),
+                sweep,
                 ..Default::default()
             };
         }
@@ -769,6 +805,53 @@ impl App {
         let app = self.clone();
         std::thread::spawn(move || {
             let _ = app.run_flow(&m.mesh, &s, &stop);
+        });
+        Ok(Value::Null)
+    }
+
+    /// One run after another for a polar. It shares the tunnel's stop switch,
+    /// so a sweep and a single run never fight over the processor.
+    fn start_sweep(
+        self: &Arc<Self>,
+        s: cfd::Settings,
+        sw: flowdata::Sweep,
+    ) -> Result<Value, String> {
+        let m = self.model()?;
+        sw.values()?;
+        let stop = renew(&self.flow_stop);
+        {
+            let mut f = lock(&self.flow);
+            f.running = false;
+            f.sweep = flowdata::Sweeping {
+                running: true,
+                ..Default::default()
+            };
+        }
+        let app = self.clone();
+        std::thread::spawn(move || {
+            let mine = || Arc::ptr_eq(&stop, &lock(&app.flow_stop));
+            let r = guard(|| {
+                flowdata::sweep(&m.mesh, &s, &sw, &stop, &|p, table| {
+                    if mine() {
+                        let mut f = lock(&app.flow);
+                        f.sweep.progress = p;
+                        if f.sweep.table.as_ref().map(|t| t.rows.len()) != Some(table.rows.len()) {
+                            f.sweep.table = Some(table.clone());
+                        }
+                    }
+                })
+            });
+            // Stopped by hand it keeps the rows it has; a newer job owns the rest.
+            let mut f = lock(&app.flow);
+            if !mine() && !f.sweep.running {
+                return;
+            }
+            f.sweep.running = false;
+            match r {
+                Ok(t) => f.sweep.table = Some(t),
+                Err(e) if e == "Stopped." => {}
+                Err(e) => f.sweep.error = Some(e),
+            }
         });
         Ok(Value::Null)
     }
@@ -983,8 +1066,12 @@ impl App {
         };
         let flow = {
             let f = lock(&self.flow);
+            // The same figures the agent is told and the files carry.
+            let numbers =
+                (f.report.as_ref().zip(f.settings.as_ref())).map(|(r, s)| flowdata::numbers(r, s));
             json!({"running": f.running, "progress": f.progress, "history": f.history, "field": f.field_rev,
-                   "report": f.report, "error": f.error, "direction": f.direction})
+                   "report": f.report, "error": f.error, "direction": f.direction,
+                   "settings": f.settings, "numbers": numbers, "sweep": f.sweep})
         };
         let chat = {
             let c = lock(&self.chat);
@@ -1240,11 +1327,26 @@ impl Workshop for Shop<'_> {
         looked(&m, ask, picture)
     }
 
+    fn act(&self, script: &str, ask: &str) -> Result<String, String> {
+        let m = lock(&self.built)
+            .clone()
+            .map_or_else(|| self.app.model(), Ok)?;
+        act(
+            &m,
+            script,
+            ask,
+            machine(&self.machine),
+            material(&self.material),
+            self.cancel,
+            &made_dir()?,
+        )
+    }
+
     fn flow(&self, settings: &str) -> Result<String, String> {
         let m = lock(&self.built)
             .clone()
             .map_or_else(|| self.app.model(), Ok)?;
-        let s = air_test(settings, &m.mesh)?;
+        let (s, sweep) = air_test(settings, &m.mesh)?;
         // Stopping the agent stops its wind tunnel: they share the switch. It
         // may still be in place from this agent's last test, so press only
         // someone else's.
@@ -1255,9 +1357,21 @@ impl Workshop for Shop<'_> {
                 *g = self.cancel.clone();
             }
         }
+        if let Some(sw) = sweep {
+            return flowdata::sweep(&m.mesh, &s, &sw, self.cancel, &|p, table| {
+                let mut f = lock(&self.app.flow);
+                f.sweep = flowdata::Sweeping {
+                    running: p < 1.0,
+                    progress: p,
+                    table: Some(table.clone()),
+                    error: None,
+                };
+            })
+            .map(|t| flowdata::describe_table(&t));
+        }
         self.app
             .run_flow(&m.mesh, &s, self.cancel)
-            .map(|r| describe_flow(&r))
+            .map(|r| told_flow(&r, &s))
     }
 
     /// The drawing lives in the window, so leave the commands there and wait.
@@ -1363,6 +1477,144 @@ fn swept(src: &str, m: &Model, cancel: &Arc<AtomicBool>) -> String {
     format!("\nSLIDERS: trouble at\n  {}", bad.join("\n  "))
 }
 
+/// Where the agent puts what it makes: ~/Documents/Tessel.
+fn made_dir() -> Result<PathBuf, String> {
+    let home = std::env::var_os("HOME").ok_or("There is no home folder.")?;
+    Ok(PathBuf::from(home).join("Documents").join("Tessel"))
+}
+
+/// A file name of its own in `dir`: never one that is there already.
+fn free_name(dir: &Path, name: &str, ext: &str) -> PathBuf {
+    let clean: String = name
+        .chars()
+        .map(|c| {
+            if c.is_alphanumeric() || " -_".contains(c) {
+                c
+            } else {
+                '-'
+            }
+        })
+        .collect();
+    let clean = clean.trim();
+    let base = if clean.is_empty() {
+        "Tessel model"
+    } else {
+        clean
+    };
+    (1..)
+        .map(|n| {
+            let stem = if n == 1 {
+                base.to_string()
+            } else {
+                format!("{base} {n}")
+            };
+            dir.join(format!("{stem}.{ext}"))
+        })
+        .find(|p| !p.exists())
+        .unwrap_or_else(|| dir.join(format!("{base}.{ext}")))
+}
+
+/// What the agent asks the app to do with the last model: save and export
+/// files, estimate a print, list what it saved. Never prints or deletes.
+fn act(
+    m: &Model,
+    script: &str,
+    ask: &str,
+    mach: &'static print::Machine,
+    mat: &'static print::Material,
+    cancel: &AtomicBool,
+    dir: &Path,
+) -> Result<String, String> {
+    let v: Value =
+        serde_json::from_str(ask).map_err(|e| format!("That is not JSON Tessel can read: {e}"))?;
+    let mut out = Vec::new();
+    let name = v["name"].as_str().unwrap_or("Tessel model");
+    let kinds: Vec<String> = match &v["export"] {
+        Value::String(k) => vec![k.clone()],
+        Value::Array(l) => l
+            .iter()
+            .filter_map(|k| k.as_str().map(String::from))
+            .collect(),
+        _ => Vec::new(),
+    };
+    if !kinds.is_empty() {
+        std::fs::create_dir_all(dir)
+            .map_err(|e| format!("Could not make {}: {e}", dir.display()))?;
+        for k in kinds {
+            let k = k.to_lowercase();
+            let (ext, data) = match k.as_str() {
+                "step" | "stp" => ("step", crate::step::step(&m.parts, name)),
+                "stl" => ("stl", export::stl(&m.printed().mesh)),
+                "3mf" => ("3mf", export::threemf(&m.printed().parts)),
+                "png" | "picture" => ("png", raster::sheet(&m.parts, &m.mesh, 900).png()),
+                "script" | "rhai" => ("rhai", script.as_bytes().to_vec()),
+                other => {
+                    out.push(format!(
+                        "Not saved: \"{other}\" is not step, stl, 3mf, png or script."
+                    ));
+                    continue;
+                }
+            };
+            let to = free_name(dir, name, ext);
+            std::fs::write(&to, &data)
+                .map_err(|e| format!("Could not save {}: {e}", to.display()))?;
+            out.push(format!(
+                "Saved {} ({} KB)",
+                to.display(),
+                data.len().div_ceil(1024)
+            ));
+        }
+    }
+    if let Some(e) = v.get("estimate") {
+        let mut s = slicer::Settings::default();
+        if let Some(x) = e["layer"].as_f64() {
+            s.layer = x.clamp(0.05, 0.6);
+        }
+        if let Some(x) = e["infill"].as_f64() {
+            s.infill = x.clamp(0.0, 100.0);
+        }
+        if let Some(x) = e["walls"].as_u64() {
+            s.walls = (x as usize).clamp(1, 10);
+        }
+        s.supports = e["supports"].as_bool().unwrap_or(false);
+        s.brim = e["brim"].as_bool().unwrap_or(false);
+        let mach = e["printer"].as_str().map_or(mach, machine);
+        let mat = e["material"].as_str().map_or(mat, material);
+        let p = slicer::slice(&m.printed().solid, &s, mach, mat, cancel)?;
+        let su = &p.summary;
+        out.push(format!(
+            "Print estimate on a {} in {}: {} layers of {} mm, about {:.0} min and {:.1} g ({:.2} m of filament){}, {}% infill, {} walls.",
+            mach.name,
+            mat.name,
+            su.layers,
+            su.height,
+            su.minutes,
+            su.grams,
+            su.metres,
+            if s.supports { ", with supports" } else { "" },
+            s.infill,
+            s.walls
+        ));
+    }
+    if v["files"].as_bool() == Some(true) {
+        let mut names: Vec<String> = std::fs::read_dir(dir)
+            .into_iter()
+            .flatten()
+            .filter_map(|e| e.ok().map(|e| e.file_name().to_string_lossy().into_owned()))
+            .collect();
+        names.sort();
+        out.push(if names.is_empty() {
+            format!("{} is empty.", dir.display())
+        } else {
+            format!("In {}: {}", dir.display(), names.join(", "))
+        });
+    }
+    if out.is_empty() {
+        return Err("Nothing to do: give export, estimate or files.".into());
+    }
+    Ok(out.join("\n"))
+}
+
 fn looked(m: &Model, ask: &str, picture: &Path) -> Result<(bool, String), String> {
     let (sheet, said) = inspect::look(m, ask)?;
     if let Some(s) = &sheet {
@@ -1390,17 +1642,44 @@ impl Workshop for Bench {
         let g = lock(&self.0);
         looked(g.as_ref().ok_or("Build a model first.")?, ask, picture)
     }
+    fn act(&self, script: &str, ask: &str) -> Result<String, String> {
+        let g = lock(&self.0);
+        let m = g.as_ref().ok_or("Build a model first.")?;
+        act(
+            m,
+            script,
+            ask,
+            &MACHINES[0],
+            &MATERIALS[0],
+            &AtomicBool::new(false),
+            &made_dir()?,
+        )
+    }
     fn flow(&self, settings: &str) -> Result<String, String> {
         let g = lock(&self.0);
         let m = g.as_ref().ok_or("Build a model first.")?;
-        let ask = air_test(settings, &m.mesh)?;
-        cfd::run(&m.mesh, &ask, &AtomicBool::new(false), &|_, _, _| {})
-            .map(|(r, _)| describe_flow(&r))
+        let (ask, sweep) = air_test(settings, &m.mesh)?;
+        let stop = AtomicBool::new(false);
+        if let Some(sw) = sweep {
+            return flowdata::sweep(&m.mesh, &ask, &sw, &stop, &|_, _| {})
+                .map(|t| flowdata::describe_table(&t));
+        }
+        cfd::run(&m.mesh, &ask, &stop, &|_, _, _| {}).map(|(r, _)| told_flow(&r, &ask))
     }
 }
 
-/// An agent's wind-tunnel request, with as many cells as this shape needs.
-fn air_test(settings: &str, mesh: &Mesh) -> Result<cfd::Settings, String> {
+/// What an agent is told about a run: the figures the window shows.
+fn told_flow(r: &cfd::Report, s: &cfd::Settings) -> String {
+    format!("{}\n{}", describe_flow(r), flowdata::describe(r, s))
+}
+
+/// An agent's wind-tunnel request, with as many cells as this shape needs,
+/// and the sweep it asked for, if any: {"sweep": {"kind": "angle", "from":
+/// -4, "to": 12, "steps": 5}}.
+fn air_test(
+    settings: &str,
+    mesh: &Mesh,
+) -> Result<(cfd::Settings, Option<flowdata::Sweep>), String> {
     #[derive(Deserialize)]
     struct Ask {
         direction: String,
@@ -1409,10 +1688,13 @@ fn air_test(settings: &str, mesh: &Mesh) -> Result<cfd::Settings, String> {
         fluid: String,
         #[serde(default)]
         ground: bool,
+        #[serde(default)]
+        sweep: Option<flowdata::Sweep>,
     }
     let a: Ask =
         serde_json::from_str(settings).map_err(|e| format!("those settings are not right: {e}"))?;
-    Ok(cfd::Settings {
+    let sweep = a.sweep;
+    let s = cfd::Settings {
         cells: if cfg!(test) {
             12
         } else {
@@ -1427,12 +1709,55 @@ fn air_test(settings: &str, mesh: &Mesh) -> Result<cfd::Settings, String> {
         },
         ground: a.ground,
         passes: 2.0,
-    })
+    };
+    Ok((s, sweep))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_agent_saves_files_and_estimates_a_print() {
+        let dir = std::env::temp_dir().join(format!("tessel-act-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let m = script::build_simple("box(20, 20, 10)").unwrap();
+        let go = |ask: &str| {
+            act(
+                &m,
+                "box(20, 20, 10)",
+                ask,
+                &MACHINES[0],
+                &MATERIALS[0],
+                &AtomicBool::new(false),
+                &dir,
+            )
+        };
+        let said =
+            go(r#"{"export": ["step", "stl", "script", "obj"], "name": "a/b plate"}"#).unwrap();
+        assert!(
+            said.contains("a-b plate.step")
+                && said.contains("a-b plate.stl")
+                && said.contains("a-b plate.rhai"),
+            "{said}"
+        );
+        assert!(said.contains("\"obj\" is not"), "{said}");
+        // A second save never overwrites the first.
+        assert!(
+            go(r#"{"export": "step", "name": "a/b plate"}"#)
+                .unwrap()
+                .contains("a-b plate 2.step")
+        );
+        let est = go(r#"{"estimate": {"layer": 0.2, "infill": 20}}"#).unwrap();
+        assert!(est.contains("min") && est.contains(" g "), "{est}");
+        assert!(
+            go(r#"{"files": true}"#)
+                .unwrap()
+                .contains("a-b plate 2.step")
+        );
+        assert!(go("{}").is_err() && go("not json").is_err());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     fn app() -> Arc<App> {
         let dir = {

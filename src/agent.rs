@@ -154,6 +154,11 @@ pub trait Workshop: Sync {
     fn draw(&self, _commands: &str, _picture: &Path) -> Result<String, String> {
         Err("There is no drawing window here.".into())
     }
+    /// Do something with the last built model, as asked for in JSON: save or
+    /// export files, estimate a print, list what was saved.
+    fn act(&self, _script: &str, _ask: &str) -> Result<String, String> {
+        Err("Files cannot be made here.".into())
+    }
 }
 
 /// Something the person attached.
@@ -793,8 +798,9 @@ How to answer. Each reply does exactly one of these:
 2. Inspect the last model that built: one sentence, then a ```look block with JSON. Up to 4 views and 12 measurements in one:
    {{\"views\": [{{\"cut\": {{\"axis\": \"y\", \"at\": 0}}}}, {{\"from\": \"iso below\", \"at\": [20, 0, 5], \"size\": 15}}, {{\"from\": \"front\", \"only\": [\"lid\"]}}], \"measure\": [{{\"through\": [0, 0, 5], \"along\": [1, 0, 0]}}, {{\"between\": [\"lid\", \"base\"]}}]}}
    from is front, back, left, right, top, bottom, iso, iso back, iso below or a direction; cut opens the model there; at and size zoom in; through sends a line through the model and lists where it enters and leaves material, which gives wall thicknesses and depths. Use it for what the picture cannot show: insides, joints, fits, walls.
-3. Test airflow on the last model that built: one sentence, then a ```flow block with JSON such as {{\"direction\": \"+x\", \"speed\": 20, \"fluid\": \"air\", \"ground\": false}}. direction is where the air goes: +x, -x, +y, -y, +z, -z. speed is in m/s; fluid is air or water. It takes from seconds to a minute. Use it when shape and airflow matter to the request.
-4. Finish: plain text without any block. Say what you made, the sizes that matter as MEASURED, how it is made (process and material), the fits and tolerances that matter, and anything the person should check. At most seven short sentences.
+3. Test airflow on the last model that built: one sentence, then a ```flow block with JSON such as {{\"direction\": \"+x\", \"speed\": 20, \"fluid\": \"air\", \"ground\": false}}. direction is where the air goes: +x, -x, +y, -y, +z, -z. speed is in m/s: up to 340 in air (above 100 the air compresses and the figures drift; above 240, Mach 0.7, compare shapes only and give no forces) and 10 in water; fluid is air or water. It takes from seconds to a minute. Add \"sweep\": {{\"kind\": \"angle\", \"from\": -4, \"to\": 12, \"steps\": 5}} for a table of Cl, Cd, Cm and L/D over angle of attack (degrees), \"yaw\" (degrees) or \"speed\" (m/s); each step is a full run, so keep steps to 5 or fewer. Use it when shape and airflow matter to the request.
+4. Act on the last model that built: one sentence, then a ```do block with JSON, such as {{\"export\": [\"step\", \"stl\"], \"name\": \"pillow block\"}} or {{\"estimate\": {{\"layer\": 0.2, \"infill\": 20, \"supports\": false, \"material\": \"PETG\", \"printer\": \"Bambu Lab P1S\"}}}} or {{\"files\": true}}. export saves step, stl, 3mf, png or script into ~/Documents/Tessel and never overwrites; estimate slices it for time and grams; files lists what is saved. Do it when the person asks for files, or a print time or cost; mention what you saved when you finish. Nothing here prints or deletes.
+5. Finish: plain text without any block. Say what you made, the sizes that matter as MEASURED, how it is made (process and material), the fits and tolerances that matter, and anything the person should check. At most seven short sentences.
 
 Before the first script, think it through as an engineer would:
 - What is it for, what does it hold or join, which way do the loads go, how is it put together and taken apart?
@@ -1290,6 +1296,27 @@ fn work(
                     talk.push_str(&format!("\nTESSEL\n{e}\n"));
                 }
             }
+            continue;
+        }
+        if let (None, Some((ask, said))) = (job.drawing, fenced(&reply, "do")) {
+            if !said.is_empty() {
+                tell(Event::Say(Who::Designer, said));
+            }
+            tell(Event::Step(
+                step,
+                "Files",
+                "Saving and working out".into(),
+                ask.clone(),
+            ));
+            tell(Event::Status("Making files".into()));
+            let script = good.as_ref().map_or(job.script, |g| g.0.as_str());
+            let (ok, text) = match shop.act(script, &ask) {
+                Ok(t) => (true, t),
+                Err(t) => (false, t),
+            };
+            let first = text.lines().next().unwrap_or("").to_string();
+            tell(Event::StepDone(step, ok, first, text.clone()));
+            talk.push_str(&format!("\nTESSEL\n{text}\n"));
             continue;
         }
         if let Some((settings, said)) = fenced(&reply, "flow") {
