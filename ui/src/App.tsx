@@ -897,12 +897,6 @@ export function App() {
         {mode === "design" && sel.length > 0 && !tools.owns && !locked && model && <PartBar parts={parts} sel={sel} handle={handle} setHandle={setHandle} snap={snap} setSnap={setSnap} unit={unit} drag={grab} view={view.current} locked={locked} color={sel.length === 1 ? model.parts[sel[0]]?.color ?? null : null} />}
         {!flat && <ViewBar eyes={eyes} set={setEyes} onView={(v) => view.current?.view(v, false, v === "iso" && mode === "design" && sel.length === 1 ? sel[0] : -1)} views={viewItems()} adds={null} frame={mode === "design" ? (bar) => <CommandLine t={tools} locked={locked || !model}>{bar}</CommandLine> : undefined} />}
       </div>
-      {mode === "flow" && !!poll?.flow.field && (
-        <div className="scale">
-          <div><i className="ramp" /><span>0</span><b>Air speed</b><span>1.4 × wind</span></div>
-          {flags.pressure && <div><i className="ramp ramp-p" /><span>Suction</span><b>Surface</b><span>Pressure</span></div>}
-        </div>
-      )}
 
       {down ? (
         <div className="starting"><EmptyState bare icon={Icons.warn} title="Tessel did not start" text={down} action={<Button variant="secondary" icon={Icons.refresh} onClick={() => location.reload()}>Try again</Button>} /></div>

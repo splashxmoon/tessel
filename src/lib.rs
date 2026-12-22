@@ -10,6 +10,7 @@ pub mod chats;
 pub mod engineering;
 pub mod export;
 pub mod faces;
+pub mod flowdata;
 pub mod inspect;
 pub mod live;
 pub mod mesh;
