@@ -17,5 +17,6 @@ pub mod raster;
 pub mod script;
 pub mod skills;
 pub mod slicer;
+pub mod step;
 pub mod svg;
 pub mod web;

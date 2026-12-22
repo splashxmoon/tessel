@@ -444,6 +444,11 @@ impl App {
                     "3mf" if a["plan"].is_object() => self.ready(a)?.threemf(),
                     "stl" => export::stl(&self.model()?.printed().mesh),
                     "3mf" => export::threemf(&self.model()?.printed().parts),
+                    // For other CAD programs: every part, bought ones too.
+                    "step" => {
+                        let name = p.file_stem().and_then(|s| s.to_str());
+                        crate::step::step(&self.model()?.parts, name.unwrap_or("Tessel model"))
+                    }
                     "png" => {
                         let m = self.model()?;
                         raster::sheet(&m.parts, &m.mesh, 700).png()
