@@ -113,7 +113,7 @@ export function DesignPanel(p: Props) {
 }
 
 type Step = { row: number; kind: "title" | "size" | "make" | "change" | "part"; text: string };
-const words = (s: string) => cap(s.replace(/_/g, " "));
+const words = (s: string) => cap(s);
 /** The script so far as a person would tell it. */
 function steps(src: string): Step[] {
   const out: Step[] = [];
@@ -178,4 +178,5 @@ function Reference({ text, onCopy }: { text: string; onCopy: (t: string) => void
     </div>
   );
 }
-export const cap = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
+/** "mac_width" as a person writes it. */
+export const cap = (s: string) => s.charAt(0).toUpperCase() + s.slice(1).replace(/_/g, " ");

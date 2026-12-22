@@ -63,11 +63,11 @@ struct Chat {
     /// Bumped with each model an agent makes, so the editor picks it up.
     script_rev: u64,
     script: String,
-    /// Commands waiting for the drawing window, and its answer to them.
     /// What the agent is writing just now, and the kind of block it is in.
     typing: String,
     kind: &'static str,
     sketching: String,
+    /// Commands waiting for the drawing window, and its answer to them.
     draw: Option<(u64, String)>,
     drawn: Option<Result<(String, String), String>>,
 }
@@ -161,6 +161,14 @@ impl App {
         if let Some(p) = &mut printer {
             p.access_code = (secrets.get)(&p.serial).unwrap_or_default();
         }
+        // The conversation goes on where it was left.
+        let mut chat = Chat::default();
+        if let Some((items, talk)) = std::fs::read(dir.join("chat.json"))
+            .ok()
+            .and_then(|b| serde_json::from_slice(&b).ok())
+        {
+            (chat.items, chat.talk) = (items, talk);
+        }
         Arc::new(App {
             dir,
             secrets,
@@ -171,7 +179,7 @@ impl App {
             slice_stop: Default::default(),
             flow: Default::default(),
             flow_stop: Default::default(),
-            chat: Default::default(),
+            chat: Mutex::new(chat),
             chat_stop: Default::default(),
             live: Default::default(),
             printer: Mutex::new(Machine {
@@ -322,6 +330,7 @@ impl App {
                 if !c.running {
                     c.items.clear();
                     c.talk.clear();
+                    self.keep_chat(&c);
                 }
                 Ok(Value::Null)
             }
@@ -572,6 +581,11 @@ impl App {
         Ok(Value::Null)
     }
 
+    fn keep_chat(&self, c: &Chat) {
+        let data = json!([c.items, c.talk]).to_string();
+        let _ = write(&self.dir.join("chat.json"), data.as_bytes());
+    }
+
     fn start_chat(self: &Arc<Self>, a: &Value) -> Result<Value, String> {
         let request: String = arg(a, "text")?;
         let script: String = arg(a, "script")?;
@@ -591,6 +605,7 @@ impl App {
             c.items
                 .push(json!({"kind": "say", "who": "You", "text": request}));
             c.talk.push((Who::You, request.clone()));
+            self.keep_chat(&c);
             old
         };
         let stop = renew(&self.chat_stop);
@@ -655,6 +670,7 @@ impl App {
                 }
                 Err(e) => c.items.push(json!({"kind": "error", "text": e})),
             }
+            app.keep_chat(&c);
         });
         Ok(Value::Null)
     }
@@ -1083,6 +1099,33 @@ mod tests {
         // Its switch must still stop it afterwards.
         cancel.store(true, Ordering::Relaxed);
         assert!(shop.flow(r#"{"direction": "+x", "speed": 0.1}"#).is_err());
+    }
+
+    #[test]
+    fn the_chat_is_still_there_after_a_restart() {
+        let a = app();
+        {
+            let mut c = lock(&a.chat);
+            c.items
+                .push(json!({"kind": "say", "who": "You", "text": "a hook"}));
+            c.talk.push((Who::You, "a hook".into()));
+            a.keep_chat(&c);
+        }
+        let again = || {
+            let none = Secrets {
+                get: Box::new(|_| None),
+                set: Box::new(|_, _| Ok(())),
+            };
+            App::new(a.dir.clone(), none)
+        };
+        let b = again();
+        assert_eq!(
+            b.call("poll", &json!({"chat": 0})).unwrap()["chat"]["items"][0]["text"],
+            "a hook"
+        );
+        assert_eq!(lock(&b.chat).talk.len(), 1);
+        b.call("chat_clear", &json!({})).unwrap();
+        assert!(lock(&again().chat).items.is_empty());
     }
 
     #[test]

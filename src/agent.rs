@@ -26,7 +26,7 @@ pub struct Account {
     pub detail: String,
 }
 
-#[derive(Clone, Copy, PartialEq, Serialize, Debug)]
+#[derive(Clone, Copy, PartialEq, Serialize, Deserialize, Debug)]
 pub enum Who {
     You,
     Designer,
