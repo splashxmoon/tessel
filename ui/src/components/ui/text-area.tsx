@@ -281,7 +281,7 @@ const css = /* css */ `
   --ui-ta-focus: var(--aui-focus, rgba(0, 96, 226, 0.7));
   --ui-ta-ease: cubic-bezier(0.22, 1, 0.36, 1);
 
-  --fs: 13.5px;
+  --fs: var(--t-3, 13px);
   --lh: 21px;
 
   display: flex;
@@ -289,7 +289,7 @@ const css = /* css */ `
   gap: 7px;
   min-width: 0;
   font-family: var(--aui-font, "Inter", "InterVariable", ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif);
-  font-size: 13.5px;
+  font-size: var(--t-3, 13px);
   line-height: 20px;
   color: var(--ui-ta-ink);
   -webkit-font-smoothing: antialiased;
@@ -386,7 +386,7 @@ const css = /* css */ `
   flex: 1;
   min-width: 0;
   margin: 0;
-  font-size: 12.5px;
+  font-size: var(--t-2, 12px);
   line-height: 17px;
   color: var(--ui-ta-subtle);
   overflow-wrap: anywhere;

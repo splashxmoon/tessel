@@ -10,6 +10,7 @@ import type { Ent, P, Shape } from "./geom.ts";
 import { setSheet } from "./more.ts";
 import { mark, paper, put, scene, toScreen, toWorld, type Eye } from "./paint.ts";
 import { RIBBON } from "./ribbon.ts";
+import { RibbonBar } from "@/components/RibbonBar";
 import { Side } from "./Side";
 import { portBox, size, type Port } from "./sheet.ts";
 import "./draft.css";
@@ -248,9 +249,6 @@ export function DraftView({ engine, ghost, dark, inset, onSave, onOpen, onNew, o
   useEffect(() => { if (logBox.current) logBox.current.scrollTop = 1e6; }, [engine.version, tall]);
 
   const found = useMemo(() => (ask ? [] : suggest(text)), [text, ask]);
-  const ribbon = useRef<HTMLDivElement>(null);
-  const edges = () => { const r = ribbon.current; if (!r) return; r.dataset.left = String(r.scrollLeft > 2); r.dataset.right = String(r.scrollLeft + r.clientWidth < r.scrollWidth - 2); };
-  useEffect(() => { edges(); const o = new ResizeObserver(edges); if (ribbon.current) o.observe(ribbon.current); return () => o.disconnect(); }, []);
   const doc = engine.doc, options = ask?.k === "key" || ask?.opts?.length ? ask.opts! : [], field = { id: "command", ref: input, value: text, autoComplete: "off", autoCorrect: "off", autoCapitalize: "off", spellCheck: false };
 
   return (
@@ -258,13 +256,11 @@ export function DraftView({ engine, ghost, dark, inset, onSave, onOpen, onNew, o
       <canvas ref={canvas} className="draft-canvas" aria-label="Drawing" />
       <div className="draft-tip" ref={tip} hidden />
       {ghost && <div className="agent-hand" ref={hand} hidden><svg width="18" height="20" viewBox="0 0 18 20"><path d="M2 2l5.2 14.5 2.5-5.7 5.8-2.3z" fill="currentColor" stroke="#fff" strokeWidth="1.5" strokeLinejoin="round" /></svg><p><b>{ghost.name}</b><span>{ghost.line}</span></p></div>}
-      <div className="ribbon" role="toolbar" aria-label="Drawing commands" ref={ribbon} onScroll={edges}
-        // In a narrow window the ribbon scrolls; the wheel scrolls it sideways, and its cut edge fades.
-        onWheel={(e) => { const r = e.currentTarget; if (r.scrollWidth > r.clientWidth && Math.abs(e.deltaY) > Math.abs(e.deltaX)) r.scrollLeft += e.deltaY; }}>
+      <RibbonBar label="Drawing commands" counts={RIBBON.map((r) => r.buttons.length)}>
         {RIBBON.map(({ title, buttons, more }) => <div key={title} role="group" aria-label={title}><div>{buttons.map((n) => <Tooltip key={n} content={COMMANDS[n][0]} shortcut={COMMANDS[n][2] ?? n}><IconButton icon={ART[n]} label={COMMANDS[n][0]} size="sm" pressed={engine.name === n} onClick={() => run(n)} /></Tooltip>)}</div>
           {more.length ? <DropdownMenu aria-label={`More in ${title}`} width={290} trigger={({ toggle, triggerProps }) => <button className="draft-more" aria-label={`More in ${title}`} {...triggerProps} onClick={toggle}>{title}<svg width="8" height="8" viewBox="0 0 8 8" aria-hidden="true"><path d="M1 2.500 4 5.500 7 2.500" fill="none" stroke="currentColor" strokeWidth="1.4" /></svg></button>}
             items={more.flatMap(([, names], i) => names.map((n, j) => ({ label: COMMANDS[n][0], shortcut: COMMANDS[n][2] ?? n, divider: i > 0 && j === 0, onSelect: () => run(n) })))} /> : <span>{title}</span>}</div>)}
-      </div>
+      </RibbonBar>
 
       <aside className="panel side" aria-label="Layers and properties"><div className="panel-body"><Side engine={engine} run={run} onStyles={() => setStyles(true)} /></div></aside>
 

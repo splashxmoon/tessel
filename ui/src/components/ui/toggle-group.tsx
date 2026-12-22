@@ -202,7 +202,7 @@ const css = /* css */ `
   /* Size: md */
   --ui-tgl-h: 30px;
   --ui-tgl-px: 12px;
-  --ui-tgl-fs: 13.5px;
+  --ui-tgl-fs: var(--t-3, 13px);
   --ui-tgl-icon-size: 15px;
   --ui-tgl-gap: 8px;
   --ui-tgl-pad: 3px;
@@ -223,7 +223,7 @@ const css = /* css */ `
   color: var(--ui-tgl-text);
   -webkit-font-smoothing: antialiased;
 }
-.ui-tgl[data-size="sm"] { --ui-tgl-h: 26px; --ui-tgl-px: 10px; --ui-tgl-fs: 12.5px; --ui-tgl-icon-size: 14px; --ui-tgl-gap: 6px; --ui-tgl-pad: 2px; --ui-tgl-r: calc(var(--aui-radius, 10px) - 1px); }
+.ui-tgl[data-size="sm"] { --ui-tgl-h: 26px; --ui-tgl-px: 10px; --ui-tgl-fs: var(--t-2, 12px); --ui-tgl-icon-size: 14px; --ui-tgl-gap: 6px; --ui-tgl-pad: 2px; --ui-tgl-r: calc(var(--aui-radius, 10px) - 1px); }
 .ui-tgl[data-size="lg"] { --ui-tgl-h: 36px; --ui-tgl-px: 16px; --ui-tgl-fs: 14px; --ui-tgl-icon-size: 16px; --ui-tgl-pad: 4px; --ui-tgl-r: calc(var(--aui-radius, 10px) + 3px); }
 .ui-tgl[data-disabled] { opacity: 0.5; }
 .ui-tgl *, .ui-tgl *::before, .ui-tgl *::after { box-sizing: border-box; }

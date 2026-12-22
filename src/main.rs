@@ -141,6 +141,7 @@ fn run() -> Result<(), String> {
                 dir: opt("--account", ""),
                 ready: true,
                 detail: String::new(),
+                models: Vec::new(),
             };
             let effort = opt("--effort", "");
             if !effort.is_empty() && !agent::EFFORTS.contains(&effort.as_str()) {

@@ -541,7 +541,7 @@ const css = /* css */ `
   min-width: 0;
   color: var(--ui-tcl-text);
   font-family: var(--aui-font, "Inter", ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif);
-  font-size: 13.5px;
+  font-size: var(--t-3, 13px);
   line-height: 1.4;
   letter-spacing: -0.006em;
   -webkit-font-smoothing: antialiased;
@@ -621,7 +621,7 @@ const css = /* css */ `
   overflow: hidden;
   color: var(--ui-tcl-ink);
   font-family: var(--ui-tcl-mono);
-  font-size: 12.5px;
+  font-size: var(--t-2, 12px);
   font-weight: 500;
   letter-spacing: 0;
   text-overflow: ellipsis;
@@ -642,7 +642,7 @@ const css = /* css */ `
   gap: 6px;
   flex: none;
   color: var(--ui-tcl-muted);
-  font-size: 12.5px;
+  font-size: var(--t-2, 12px);
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
   animation: ui-tcl-in 360ms var(--ui-tcl-ease) backwards;
@@ -699,7 +699,7 @@ const css = /* css */ `
   min-height: 24px;
 }
 .ui-tcl__label { color: var(--ui-tcl-muted); font-size: 12px; font-weight: 500; }
-.ui-tcl__pending { margin: 0; color: var(--ui-tcl-muted); font-size: 12.5px; }
+.ui-tcl__pending { margin: 0; color: var(--ui-tcl-muted); font-size: var(--t-2, 12px); }
 
 .ui-tcl__copy {
   all: unset;
@@ -775,7 +775,7 @@ const css = /* css */ `
   margin-left: -4px;
   border-radius: 5px;
   color: var(--ui-tcl-text);
-  font-size: 12.5px;
+  font-size: var(--t-2, 12px);
   font-weight: 500;
   cursor: pointer;
   transition: color 160ms ease;
@@ -818,7 +818,7 @@ const css = /* css */ `
   background: var(--ui-tcl-bg);
   box-shadow: inset 0 0 0 1px var(--ui-tcl-line), 0 1px 2px rgba(0, 0, 0, 0.04);
   color: var(--ui-tcl-ink);
-  font-size: 12.5px;
+  font-size: var(--t-2, 12px);
   font-weight: 500;
   cursor: pointer;
   transition: background-color 160ms ease;

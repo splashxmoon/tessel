@@ -416,7 +416,7 @@ const css = /* css */ `
 
   --h: 36px;
   --px: 12px;
-  --fs: 13.5px;
+  --fs: var(--t-3, 13px);
   --radius: var(--aui-radius, 10px);
 
   display: flex;
@@ -424,7 +424,7 @@ const css = /* css */ `
   gap: 7px;
   min-width: 0;
   font-family: var(--aui-font, "Inter", ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif);
-  font-size: 13.5px;
+  font-size: var(--t-3, 13px);
   line-height: 20px;
   color: var(--ui-nmi-ink);
   -webkit-font-smoothing: antialiased;
@@ -545,7 +545,7 @@ const css = /* css */ `
 .ui-nmi__message {
   margin: 0;
   padding: 0 2px;
-  font-size: 12.5px;
+  font-size: var(--t-2, 12px);
   line-height: 17px;
   color: var(--ui-nmi-subtle);
   overflow-wrap: anywhere;

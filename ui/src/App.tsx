@@ -7,7 +7,7 @@ import { IconButton } from "@/components/ui/icon-button";
 import { SegmentedControl } from "@/components/ui/segmented-control";
 import { Spinner } from "@/components/ui/spinner";
 import { Tooltip } from "@/components/ui/tooltip";
-import { Chat, type Queued } from "@/components/Chat";
+import { Chat, type Idea, type Queued } from "@/components/Chat";
 import { useDrafts } from "@/components/Chats";
 import { attach, attachPicture, MOST } from "@/lib/attach";
 import { cap, DesignPanel, type Tab, type Version } from "@/components/DesignPanel";
@@ -319,7 +319,7 @@ export function App() {
 
   const wide = mode === "design" && (tab === "script" || tab === "help");
   // The model always keeps some room: panels give way in a small window.
-  const room = vw - 440 - 52, left = panels.showRight ? Math.max(290, Math.min(panels.left, room - 298)) : panels.left;
+  const room = vw - 484 - 52, left = panels.showRight ? Math.max(290, Math.min(panels.left, room - 298)) : panels.left;
   const right = Math.max(298, Math.min(wide ? panels.wide : panels.right, room - (panels.showLeft ? left : 0)));
   const space = { left: panels.showLeft ? left + 26 : 0, right: panels.showRight ? right + 26 : 0 };
   const setPanels = (p: Partial<typeof PANELS>, done = true) => setPanelsState((o) => { const n = { ...o, ...p }; if (done) keep("panels", n); return n; });
@@ -632,10 +632,18 @@ export function App() {
     FACES: () => tools.setAim("face"), EDGES: () => tools.setAim("edge"), PIECES: () => tools.setAim("piece"), PARTS: () => tools.setAim("part"),
     SAVE: () => void save("script"), OPEN: () => void open(), NEW: newPart, EXPORT: () => void save("3mf"), STL: () => void save("stl"), PRINT: () => setMode("print"),
   };
-  const ideas = flat ? ["Add the missing dimensions", "Make it a solid"] : [
-    ...(check?.issues.filter((i) => i.level !== "ok").slice(0, 1).map((i) => `Fix this for printing: ${i.title.toLowerCase()}`) ?? []),
-    "Make it lighter but as strong", "Round the sharp edges", "Add a size I can adjust",
-  ].slice(0, 3);
+  // Next things to ask for: only what fits the workspace on screen.
+  const ideas: Idea[] = error || (flat ? !engine.doc.ents.length : !model?.parts.length) ? [] : flat ? [
+    { label: "Add the dimensions", ask: "Add the missing dimensions" }, { label: "Make it a solid", ask: "Make it a solid" },
+  ] : mode === "print" ? [
+    ...(check?.issues.filter((i) => i.level !== "ok").slice(0, 2).map((i) => ({ label: `Fix: ${i.title.toLowerCase()}`, ask: `Fix this for printing: ${i.title}. ${i.detail}` })) ?? []),
+    { label: "Use less plastic", ask: "Use less plastic without making it weaker where it matters" },
+  ] : mode === "flow" ? [
+    { label: "Lower the drag", ask: "Lower the drag of this shape, keep its size and purpose, and measure the result" },
+  ] : [
+    { label: "Make it lighter", ask: "Make it lighter but as strong" }, { label: "Round the edges", ask: "Round the sharp edges" },
+    ...(model?.params.length ? [] : [{ label: "Add a size", ask: "Add a size I can adjust" }]),
+  ];
 
   // A model or drawing dropped on the window opens; anything else, or anything dropped on the chat, goes to the agent.
   useEffect(() => {

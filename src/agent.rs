@@ -28,6 +28,87 @@ pub struct Account {
     pub dir: String,
     pub ready: bool,
     pub detail: String,
+    /// The models it may use, most capable first. Empty when unknown.
+    #[serde(default)]
+    pub models: Vec<Choice>,
+}
+
+/// One model an account offers, and how hard it can be asked to think.
+#[derive(Clone, Serialize, Deserialize, Debug, PartialEq)]
+pub struct Choice {
+    /// What is passed on: an alias for Claude, a slug for Codex.
+    pub id: String,
+    pub label: String,
+    pub about: String,
+    /// Which of `EFFORTS` it takes.
+    pub efforts: Vec<String>,
+}
+
+/// Claude's models by alias, which always means the newest of each kind.
+pub fn claude_models() -> Vec<Choice> {
+    [
+        (
+            "fable",
+            "Fable 5.2",
+            "The most capable. Best for mechanisms, assemblies and hard geometry.",
+        ),
+        (
+            "opus",
+            "Opus 5.5",
+            "Very capable. Strong on parts that fit together.",
+        ),
+        (
+            "sonnet",
+            "Sonnet 5.5",
+            "Fast and capable. Everyday parts and changes.",
+        ),
+        (
+            "haiku",
+            "Haiku 5.5",
+            "Fastest. Small changes and questions.",
+        ),
+    ]
+    .map(|(id, label, about)| Choice {
+        id: id.into(),
+        label: label.into(),
+        about: about.into(),
+        efforts: EFFORTS.map(String::from).to_vec(),
+    })
+    .to_vec()
+}
+
+/// The models a Codex sign-in lists, from the list Codex keeps for itself.
+pub fn codex_models(cache: &Path) -> Vec<Choice> {
+    let v: Value = std::fs::read(cache)
+        .ok()
+        .and_then(|b| serde_json::from_slice(&b).ok())
+        .unwrap_or_default();
+    let mut all: Vec<(i64, Choice)> = v["models"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|m| m["visibility"] == "list" && m["slug"].is_string())
+        .map(|m| {
+            let slug = m["slug"].as_str().unwrap_or_default();
+            let efforts = m["supported_reasoning_levels"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|l| l["effort"].as_str())
+                .filter(|e| EFFORTS.contains(e))
+                .map(String::from)
+                .collect();
+            let choice = Choice {
+                id: slug.into(),
+                label: m["display_name"].as_str().unwrap_or(slug).into(),
+                about: m["description"].as_str().unwrap_or_default().into(),
+                efforts,
+            };
+            (m["priority"].as_i64().unwrap_or(i64::MAX), choice)
+        })
+        .collect();
+    all.sort_by_key(|(p, _)| *p);
+    all.into_iter().map(|(_, c)| c).collect()
 }
 
 #[derive(Clone, Copy, PartialEq, Serialize, Deserialize, Debug)]
@@ -205,7 +286,21 @@ pub fn accounts() -> Vec<Account> {
             .map(|(tool, label, dir)| {
                 s.spawn(move || {
                     let (ready, detail) = signed_in(&tool, &dir);
+                    let models = if tool == "claude" {
+                        claude_models()
+                    } else {
+                        let home =
+                            std::env::var_os("CODEX_HOME")
+                                .map(PathBuf::from)
+                                .or_else(|| {
+                                    std::env::var_os("HOME")
+                                        .map(|h| PathBuf::from(h).join(".codex"))
+                                });
+                        home.map(|h| codex_models(&h.join("models_cache.json")))
+                            .unwrap_or_default()
+                    };
                     Account {
+                        models,
                         id: format!("{tool}:{dir}"),
                         tool,
                         label,
@@ -1163,6 +1258,35 @@ fn work(
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn lists_the_models_an_account_offers() {
+        let dir = std::env::temp_dir().join(format!("tessel-models-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let cache = dir.join("models_cache.json");
+        std::fs::write(
+            &cache,
+            json!({"models": [
+                {"slug": "old", "display_name": "Old", "visibility": "list", "priority": 9,
+                 "supported_reasoning_levels": [{"effort": "low"}, {"effort": "medium"}]},
+                {"slug": "hidden", "visibility": "hide", "priority": 0},
+                {"slug": "new", "display_name": "New", "description": "Most capable", "visibility": "list", "priority": 1,
+                 "supported_reasoning_levels": [{"effort": "low"}, {"effort": "max"}, {"effort": "ultra"}]}
+            ]})
+            .to_string(),
+        )
+        .unwrap();
+        let l = codex_models(&cache);
+        assert_eq!(
+            l.iter().map(|c| c.id.as_str()).collect::<Vec<_>>(),
+            ["new", "old"]
+        );
+        assert_eq!(l[0].efforts, ["low", "max"]);
+        assert_eq!(l[0].about, "Most capable");
+        assert!(codex_models(&dir.join("none.json")).is_empty());
+        assert_eq!(claude_models()[0].id, "fable");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn tells_an_agent_what_was_attached() {
