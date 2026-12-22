@@ -412,7 +412,7 @@ export function App() {
       l.flowing = p.flow.running;
       if (l.slicing && !p.slice.running) {
         l.slicing = false;
-        if (p.slice.error) say(p.slice.error, true);
+        if (p.slice.error) say(p.slice.error, p.slice.error !== "Stopped.");
         else if (p.slice.summary) {
           const n = view.current?.setPaths(await bin("toolpaths")) ?? 0;
           setEach((await call<[number, number][] | null>("layers")) ?? []);

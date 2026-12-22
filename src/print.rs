@@ -143,7 +143,7 @@ pub fn material(name: &str) -> &'static Material {
 #[derive(Clone, Serialize)]
 pub struct Fix {
     pub label: String,
-    /// "lay", "supports", "brim", "scale", "copies", "apart",
+    /// "lay", "spin", "supports", "brim", "scale", "copies", "apart",
     /// "petg" or "ask".
     pub act: &'static str,
     pub value: f64,
@@ -196,7 +196,9 @@ pub(crate) struct Survey {
     lumps: usize,
 }
 
-const STEEP: f32 = -std::f32::consts::FRAC_1_SQRT_2; // faces leaning out more than 45°
+// Faces leaning out more than 50 degrees, where the slicer starts to prop
+// them up: slicer::LEAN / hypot(1, LEAN).
+const STEEP: f32 = -0.768_22;
 /// Lines narrower than this are left out by slicers.
 const FINEST: f64 = 0.4;
 
@@ -337,7 +339,9 @@ fn fine_print(p: &Placed, b: &Body, scale: f64) -> [Option<V3>; 2] {
             let z = p.size[2] * (i as f64 + 0.5) / n as f64;
             let c = solid.slice(z);
             let largest = |lost: CrossSection, least: f64| {
-                lost.to_polygons()
+                // Rounding leaves a hair's breadth all along slanted outlines.
+                grow(&lost, -0.01)
+                    .to_polygons()
                     .into_iter()
                     .map(|r| {
                         let k = r.len() as f64;
@@ -460,7 +464,7 @@ pub fn check_plate(plate: &Plate, mat: &Material, s: &Settings) -> Check {
             "stop",
             "Too big for this printer",
             format!(
-                "{} is {:.0} x {:.0} x {:.0} mm and the {} prints up to {bw:.0} x {bd:.0} x {bh:.0} mm.",
+                "{} is {:.0} × {:.0} × {:.0} mm and the {} prints up to {bw:.0} × {bd:.0} × {bh:.0} mm.",
                 if several {
                     plate.bodies[p.body].name.as_str()
                 } else {
@@ -473,14 +477,20 @@ pub fn check_plate(plate: &Plate, mat: &Material, s: &Settings) -> Check {
             ),
             Some(p.body),
             None,
-            if down > 0.01 {
-                vec![fix(
-                    &format!("Scale to {:.0}%", down * 100.0),
-                    "scale",
-                    down,
-                )]
-            } else {
-                vec![]
+            {
+                let i = plate.pieces.iter().position(|q| q.body == p.body);
+                let mut fixes = Vec::new();
+                if let Some(deg) = i.and_then(|i| plate.slanted(i)) {
+                    fixes.push(fix("Lay it diagonally", "spin", deg));
+                }
+                if down > 0.01 {
+                    fixes.push(fix(
+                        &format!("Scale to {:.0}%", down * 100.0),
+                        "scale",
+                        down,
+                    ));
+                }
+                fixes
             },
         );
     } else if !plate.complete() && !plate.pieces.is_empty() {
@@ -683,7 +693,7 @@ pub fn check_plate(plate: &Plate, mat: &Material, s: &Settings) -> Check {
                     "warn",
                     "Needs supports",
                     is(&format!(
-                        "{:.1} cm² leans out more than 45 degrees or hangs in the air.{place}",
+                        "{:.1} cm² leans out more than 50 degrees or hangs in the air.{place}",
                         hang / 100.0
                     )),
                     me,
@@ -711,7 +721,8 @@ pub fn check_plate(plate: &Plate, mat: &Material, s: &Settings) -> Check {
                 vec![],
             );
         }
-        if let Some(at) = fused {
+        // Within one solid it only fills a sliver in.
+        if let Some(at) = fused.filter(|_| know.lumps > 1) {
             say(
                 "info",
                 "A gap may close up",

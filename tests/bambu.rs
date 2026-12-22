@@ -1143,3 +1143,26 @@ fn slicing_with_the_real_bambu_studio() {
         ))
     );
 }
+
+/// Something to look at the Print tab with, never a real printer:
+/// cargo test --test bambu -- --ignored --nocapture a_fake_to_look_at
+/// It prints the ports for the app's "printer_connect" call, and says what
+/// state it is in from the file named by TESSEL_FAKE_STATE.
+#[test]
+#[ignore = "runs for ten minutes"]
+fn a_fake_to_look_at() {
+    let fake = Fake::start(NEW, NEW);
+    println!("mqtt {} ftps {}", fake.mqtt, fake.ftps);
+    let file = std::env::var("TESSEL_FAKE_STATE").unwrap_or_default();
+    let mut last = String::new();
+    for _ in 0..600 {
+        let now = std::fs::read_to_string(&file).unwrap_or_default();
+        if now != last
+            && let Ok(v) = serde_json::from_str(&now)
+        {
+            fake.say(v);
+            last = now;
+        }
+        thread::sleep(Duration::from_secs(1));
+    }
+}

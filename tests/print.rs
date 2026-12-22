@@ -159,3 +159,62 @@ fn a_small_layer_gets_time_to_cool() {
     let p = cut("box(4, 4, 20)", &Settings::default());
     assert!(p.each[60][0] > 5.0, "{:?}", p.each[60]);
 }
+
+#[test]
+fn only_a_gap_between_loose_pieces_is_worth_a_warning() {
+    let gap = |src: &str| {
+        let c = check(
+            &build_simple(src).unwrap(),
+            machine("Prusa MK4"),
+            material("PLA"),
+        );
+        c.issues.iter().any(|i| i.title == "A gap may close up")
+    };
+    assert!(gap(
+        "box(20, 20, 10) - (cylinder(5.2, 30) - cylinder(5, 30))"
+    ));
+    // The sliver where a round post meets a wall fills in, and does no harm.
+    assert!(!gap(
+        "(box(40, 40, 20) - box(36, 36, 30)) + cylinder(4, 20).move(14.05, 0, 0)"
+    ));
+}
+
+#[test]
+fn a_slanted_block_has_no_small_details() {
+    for deg in [1, 17, 30, 45, 61] {
+        let c = check(
+            &build_simple(&format!("box(200, 40, 20).rotate(0, 0, {deg})")).unwrap(),
+            machine("Bambu Lab A1"),
+            material("PLA"),
+        );
+        assert_eq!(c.issues.len(), 1, "{deg}: {:?}", c.issues[0].title);
+    }
+}
+
+#[test]
+fn a_long_slope_gets_props_when_the_check_asks_for_them() {
+    // A slab leaning `deg` from upright.
+    let leaning = |deg: i32| {
+        let src = format!(
+            "(box(30, 6, 60).rotate({deg}, 0, 0).move(0, 0, 10)) & box(200, 200, 40).move(0, 0, 0)"
+        );
+        let on = Settings {
+            supports: true,
+            ..Default::default()
+        };
+        let c = check(
+            &build_simple(&src).unwrap(),
+            machine("Prusa MK4"),
+            material("PLA"),
+        );
+        let asks = c.issues.iter().any(|i| i.title == "Needs supports");
+        (
+            asks,
+            cut(&src, &on).summary.kinds[Kind::Support as usize][1],
+        )
+    };
+    let (asks, grams) = leaning(60);
+    assert!(asks && grams > 1.0, "{asks} {grams} g");
+    let (asks, grams) = leaning(40);
+    assert!(!asks && grams == 0.0, "{asks} {grams} g");
+}

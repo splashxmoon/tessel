@@ -90,6 +90,10 @@ pub(crate) fn grow(c: &CrossSection, d: f64) -> CrossSection {
         c.offset_with_params(d, 1, 2.0, 24)
     }
 }
+/// How far each layer may stick out past the one below, in layer heights,
+/// before it needs a support: 50 degrees from upright.
+pub(crate) const LEAN: f64 = 1.2;
+
 /// Drop slivers narrower than `w`.
 pub(crate) fn open(c: &CrossSection, w: f64) -> CrossSection {
     grow(&grow(c, -w / 2.0), w / 2.0)
@@ -267,10 +271,17 @@ pub fn slice_placed(
             if stopped() {
                 break;
             }
-            let hang = open(&outline[i].difference(&grow(&outline[i - 1], h * 1.2)), 0.6);
+            // How far it leans out past the layer `k` further down.
+            let past =
+                |k: usize| outline[i].difference(&grow(&outline[i - k], LEAN * h * k as f64));
+            // One layer finds what hangs in the air; a slope only shows over
+            // a few. What the layers in between hold up drops out below.
+            let far = ((2.0 / h).round() as usize).clamp(1, i);
+            let hang = open(&past(1), 0.6).union(&open(&past(far), 0.3));
             if let Some(c) = &carry {
                 let free = c.difference(&grow(&outline[i], 0.6));
-                support[i] = (!free.is_empty()).then(|| free.clone());
+                let kept = open(&free, 0.5);
+                support[i] = (!kept.is_empty()).then_some(kept);
                 carry = Some(free);
             }
             // Each overhang waits one layer, which leaves a gap that snaps off.

@@ -249,12 +249,37 @@ pub fn lay(b: &Body, now: &Turn, how: &Lay) -> Result<Turn, String> {
                 .max_by(|p, q| dot(**p, own).total_cmp(&dot(**q, own)))
                 .filter(|s| dot(**s, own) > 0.97)
                 .ok_or("It cannot stand on that face, because other parts of it stick out further. Pick another one.")?;
-            Ok(squared(b, downward(*side)))
+            let turn = squared(b, downward(*side));
+            // One facet of a curve is flat too, but nothing stands on it.
+            let wide = b.footing(&turn);
+            if wide < 2.0 {
+                return Err(format!(
+                    "It would stand on a strip only {wide:.1} mm wide and fall over. Pick a flatter face."
+                ));
+            }
+            Ok(turn)
         }
     }
 }
 
 impl Body {
+    /// The narrowest way across what touches the bed when turned like this.
+    fn footing(&self, t: &Turn) -> f64 {
+        let at = |v: &V3| [0, 1, 2].map(|i| (0..3).map(|j| t[i][j] * v[j] as f64).sum::<f64>());
+        let pts: Vec<_> = self.mesh.verts.iter().map(at).collect();
+        let low = pts.iter().fold(f64::MAX, |a, p| a.min(p[2]));
+        (0..36)
+            .map(|k| {
+                let (s, c) = (k as f64 * 5.0).to_radians().sin_cos();
+                let (lo, hi) = pts
+                    .iter()
+                    .filter(|p| p[2] < low + 0.05)
+                    .map(|p| p[0] * c + p[1] * s)
+                    .fold((f64::MAX, f64::MIN), |(a, b), v| (a.min(v), b.max(v)));
+                hi - lo
+            })
+            .fold(f64::MAX, f64::min)
+    }
     /// Every side it could stand on, the largest first.
     fn sides(&self) -> &[V3] {
         self.sides.get_or_init(|| {
@@ -527,6 +552,44 @@ impl Plate {
             plate.left[i] = p.choice.copies - n;
         }
         plate
+    }
+
+    /// The turn on the spot, in degrees, that makes room for a piece too long
+    /// for the bed the straight way.
+    pub fn slanted(&self, i: usize) -> Option<f64> {
+        let p = &self.pieces[i];
+        let b = &self.bodies[p.body];
+        if p.size[2] > self.machine.bed[2] {
+            return None;
+        }
+        let flat: Vec<_> = (b.mesh.verts.iter())
+            .map(|v| apply(&p.choice.turn, *v))
+            .collect();
+        let across = |deg: i32| {
+            let (s, c) = (deg as f64).to_radians().sin_cos();
+            let span = |x: f64, y: f64| {
+                let (lo, hi) = flat
+                    .iter()
+                    .map(|v| v[0] as f64 * x + v[1] as f64 * y)
+                    .fold((f64::MAX, f64::MIN), |(a, b), v| (a.min(v), b.max(v)));
+                (hi - lo) * self.plan.scale
+            };
+            span(c, -s).max(span(s, c))
+        };
+        let deg = (1..180).min_by(|a, b| across(*a).total_cmp(&across(*b)))?;
+        // Laid out for real, as some beds keep a corner free.
+        let mut plan = Plan {
+            scale: self.plan.scale,
+            apart: self.plan.apart,
+            ..Default::default()
+        };
+        for x in self.bodies.iter() {
+            let copies = u32::from(x.key == b.key);
+            let turn = times(&about(2, deg as f64), &p.choice.turn);
+            plan.pieces.insert(x.key.clone(), Choice { copies, turn });
+        }
+        let then = Plate::new(self.bodies.clone(), &plan, &self.machine);
+        (then.spots.len() == 1).then_some(deg as f64)
     }
 
     fn rect(&self, s: &Spot) -> Rect {

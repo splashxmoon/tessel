@@ -76,6 +76,7 @@ export function PrintPanel(p: Props) {
 
   const fix = (f: Fix, i: Issue) => {
     if (f.act === "lay") void bed.lay(f.value, "best");
+    else if (f.act === "spin" && i.piece !== null) void bed.lay(i.piece, { turn: [2, f.value] });
     else if (f.act === "supports") set({ supports: true });
     else if (f.act === "brim") set({ brim: true });
     else if (f.act === "scale") bed.setScale(f.value);
@@ -140,7 +141,7 @@ export function PrintPanel(p: Props) {
           </Section>
         )}
 
-        {done && <div ref={result}><Result {...p} bambu={machine.bambu} /></div>}
+        {done && <div className="outcome" ref={result}><Result {...p} bambu={machine.bambu} /></div>}
       </div>
       <Next {...p} machine={machine} done={done} fix={fix} />
     </section>
@@ -196,7 +197,7 @@ function OnBed({ bed }: { bed: Bed }) {
         </div>
       ) : several && <p className="note">Choose a piece, here or on the bed, to turn it.</p>}
       <div>
-        <Slider label="Size" unit="%" value={scale} min={10} max={300} step={1} origin={100} onCommit={(v) => bed.setScale(v / 100)} />
+        <Slider label="Size" unit="%" value={scale} min={10} max={Math.max(300, scale)} step={1} origin={100} onCommit={(v) => bed.setScale(v / 100)} />
         {largest !== scale && largest >= 10 && <p className="note small">The largest that fits is {largest}%. <button className="link" onClick={() => bed.setScale(largest / 100)}>Use it</button></p>}
       </div>
       {joined && <Switch label="Print touching parts separately" description="Off, parts that touch come out as one piece." placement="end" size="sm" checked={plan.apart} onChange={(e) => bed.setApart(e.target.checked)} />}
@@ -209,6 +210,7 @@ function OnBed({ bed }: { bed: Bed }) {
 
 function Result({ bed, poll, prefs, setPrefs, bambu }: Props & { bambu: boolean }) {
   const sum = poll!.slice.summary!, price = prefs.price[prefs.material] ?? USUAL[coin] ?? 20;
+  const idle = sum.minutes - sum.kinds.reduce((n, k) => n + k[0], 0);
   const [text, setText] = useState<string | null>(null);
   return (
     <Section id="result" title="What it takes" extra={bed.stale ? <Badge tone="warning" size="sm">Out of date</Badge> : undefined}>
@@ -221,7 +223,9 @@ function Result({ bed, poll, prefs, setPrefs, bambu }: Props & { bambu: boolean 
         <thead><tr><th>Line</th><th>Time</th><th>Plastic</th></tr></thead>
         <tbody>{PATH_NAMES.map((n, i) => sum.kinds[i][1] > 0 && (
           <tr key={n}><td><i style={{ background: PATH_COLORS[i] }} />{n}</td><td>{time(sum.kinds[i][0])}</td><td>{sum.kinds[i][1].toFixed(1)} g</td></tr>
-        ))}</tbody>
+        ))}
+          {idle >= 1 && <tr><td><i />Moving and cooling</td><td>{time(idle)}</td><td /></tr>}
+        </tbody>
       </table>
       <label className="price">Price of 1 kg of {prefs.material}
         <span>{coin}<input inputMode="decimal" value={text ?? price} onFocus={(e) => e.target.select()} onChange={(e) => setText(e.target.value)}
@@ -283,6 +287,7 @@ function Next({ bed, poll, printer: st, slicer, layers, done, machine, prefs, lo
       line = `${facts} Goes to ${own?.name || own?.model}.`;
       main = <Button size="lg" onClick={() => setAsking(true)}>Print</Button>;
     }
+    if (st?.error && slicer && live && !st.busy && machine.bambu) line = <span className="bad">It was not sent. {st.error}</span>;
   }
   const more: DropdownMenuItem[] = [
     ...(slicer ? [{ label: "Open in Bambu Studio", icon: Icons.open, disabled: c?.blocked, onSelect: onOpenInSlicer }] : []),
@@ -342,7 +347,8 @@ function Bambu({ printer: st, prefs, setPrefs, machines, slicer, say }: Props) {
   const live = !!s?.online;
   const active = ["preparing", "printing", "paused"].includes(s?.state ?? "");
   const paused = s?.state === "paused";
-  const its = (model?: string) => machines.find((m) => m.name === `Bambu Lab ${model}`) ?? (model?.startsWith("X1") ? machines.find((m) => m.name.startsWith("Bambu Lab X1")) : undefined);
+  // Models without a bed of their own here use the closest one, as the core does.
+  const its = (model?: string) => model ? machines.find((m) => m.name === `Bambu Lab ${model}`) ?? machines.find((m) => m.name === (/^[PX]/.test(model) ? "Bambu Lab X1 Carbon" : "Bambu Lab A1")) : undefined;
   const mine = its(own?.model);
 
   const join = async (printer: typeof BLANK | null) => {
@@ -382,7 +388,7 @@ function Bambu({ printer: st, prefs, setPrefs, machines, slicer, say }: Props) {
             <Badge tone={live ? (s!.state === "failed" ? "danger" : "success") : "neutral"} dot live={live && active} size="sm">{live ? STATES[s!.state] ?? cap(s!.state || "ready") : "Offline"}</Badge>
             <Tooltip content="Connection"><IconButton icon={Icons.gear} label="Printer connection" size="sm" onClick={edit} /></Tooltip>
           </div>
-          {!live && <><p className="note">{st?.error || s?.error || "Not connected. Check that it is on and on this network."}</p><Button size="sm" loading={busy === "join"} onClick={() => join(null)}>Reconnect</Button></>}
+          {!live && <><p className="note">{st?.error || s?.error || "Not connected. Check that it is on and on this network."}</p><Button size="sm" variant="secondary" loading={busy === "join"} onClick={() => join(null)}>Reconnect</Button></>}
           {live && s && <>
             <div className="temps"><span>Nozzle {heat(s.nozzle, s.nozzle_target)}</span><span>Bed {heat(s.bed, s.bed_target)}</span></div>
             {active && <>
@@ -419,7 +425,7 @@ function Bambu({ printer: st, prefs, setPrefs, machines, slicer, say }: Props) {
           <TextField label="Access code" type="password" autoComplete="off" hint={own?.has_code ? "Leave empty to keep the saved one." : "Eight characters. Kept in your Mac's keychain."} value={form.access_code} onChange={(e) => setForm({ ...form, access_code: e.target.value })} />
           <div className="pair">
             <TextField label="IP address" placeholder="192.168.1.50" value={form.ip} onChange={(e) => setForm({ ...form, ip: e.target.value })} />
-            <Select label="Model" value={form.model} onChange={(v) => setForm({ ...form, model: v })} options={[...new Set(["A1", "A1 mini", "P1S", "P1P", "X1 Carbon", form.model])].map((m) => ({ value: m, label: m }))} />
+            <Select label="Model" value={form.model} onChange={(v) => setForm({ ...form, model: v })} options={[...new Set(["A1", "A1 mini", "P1S", "P1P", "P2S", "X1 Carbon", "X1E", "H2S", "H2D", form.model])].map((m) => ({ value: m, label: m }))} />
           </div>
           <TextField label="Serial number" hint="On the printer's screen under Settings, then Device." value={form.serial} onChange={(e) => setForm({ ...form, serial: e.target.value })} />
           {err && <p className="note bad" role="alert">{err}</p>}

@@ -60,7 +60,7 @@ export type ModelInfo = {
 };
 export type Machine = { name: string; bed: Vec3; bambu: boolean; avoid: [number, number]; closed: boolean; bed_heat: number };
 export type Material = { name: string; density: number; nozzle: number; bed: number };
-export type Fix = { label: string; act: "lay" | "supports" | "brim" | "scale" | "copies" | "apart" | "petg" | "ask"; value: number };
+export type Fix = { label: string; act: "lay" | "spin" | "supports" | "brim" | "scale" | "copies" | "apart" | "petg" | "ask"; value: number };
 export type Issue = { level: "stop" | "warn" | "info" | "ok"; title: string; detail: string; piece: number | null; mark: "overhang" | "thin" | null; fixes: Fix[] };
 export type Check = {
   size: Vec3; volume_cm3: number; solid_grams: number; bed_contact_mm2: number;

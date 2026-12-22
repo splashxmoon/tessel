@@ -62,3 +62,4 @@
 .next > div { display: flex; align-items: center; gap: var(--s-4, 8px); }
 .next > div > .ui-button:first-child { flex: 1; }
 .howto { margin: 0; padding-left: 18px; display: flex; flex-direction: column; gap: var(--s-2, 4px); }
+.outcome { border-top: 1px solid var(--aui-border); padding-top: 10px; }

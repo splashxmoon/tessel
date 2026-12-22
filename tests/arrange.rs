@@ -279,7 +279,8 @@ fn too_large_says_the_scale_that_fits() {
     let p = plate(src, &Plan::default(), "Bambu Lab A1");
     let c = check_plate(&p, material("PLA"), &Settings::default());
     assert!(c.blocked && c.issues[0].title == "Too big for this printer");
-    let scale = c.issues[0].fixes[0].value;
+    let scale = c.issues[0].fixes.iter().find(|f| f.act == "scale");
+    let scale = scale.unwrap().value;
     assert!((scale - 0.82).abs() < 1e-9, "{scale}");
     let p = plate(
         src,
@@ -361,7 +362,7 @@ fn problems_come_with_a_place_and_a_fix() {
             .any(|i| i.title == "ABS in an open printer")
     );
     // A hinge gap that would fuse.
-    let gap = "box(30, 30, 10) - box(0.2, 20, 20)";
+    let gap = "box(30, 30, 10) - box(0.2, 40, 20)";
     assert!(
         look(gap, &plain, "PLA")
             .iter()
@@ -376,4 +377,128 @@ fn the_examples_all_lie_on_a_bed() {
         assert!(p.complete(), "{name}");
         sound(&p);
     }
+}
+
+// ---- Through the calls the interface makes ----
+
+fn app(script: &str) -> Arc<tessel::api::App> {
+    use tessel::api::{App, Secrets};
+    static N: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    let n = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let a = App::new(
+        std::env::temp_dir().join(format!("tessel-plate-{}-{n}", std::process::id())),
+        Secrets {
+            get: Box::new(|_| None),
+            set: Box::new(|_, _| Ok(())),
+        },
+    );
+    a.call("build", &serde_json::json!({"script": script}))
+        .unwrap();
+    a
+}
+fn ask(plan: serde_json::Value) -> serde_json::Value {
+    serde_json::json!({"plan": plan, "machine": "Prusa MK4", "material": "PLA", "settings": {}})
+}
+fn sliced(a: &Arc<tessel::api::App>, q: &serde_json::Value) -> serde_json::Value {
+    a.call("slice", q).unwrap();
+    for _ in 0..600 {
+        let s = a.call("poll", &serde_json::json!({"chat": 0})).unwrap()["slice"].clone();
+        if s["running"] == false {
+            return s;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    panic!("the slice never finished");
+}
+
+#[test]
+fn the_same_plan_goes_to_the_check_the_slice_and_the_file() {
+    let a = app("box(10, 20, 40)");
+    let before = a.bin("mesh").unwrap();
+    let fresh = ask(serde_json::json!({"pieces": {}, "scale": 1, "apart": false}));
+    let p = a.call("plate", &fresh).unwrap();
+    let key = p["bodies"][0]["key"].as_str().unwrap().to_string();
+    let with = |more: serde_json::Value| {
+        let mut q = fresh.clone();
+        for (k, v) in more.as_object().unwrap() {
+            q[k] = v.clone();
+        }
+        q
+    };
+    let turn = a
+        .call(
+            "lay",
+            &with(serde_json::json!({"piece": 0, "how": {"turn": [0, 90]}})),
+        )
+        .unwrap();
+    let plan = serde_json::json!({
+        "pieces": {key: {"copies": 3, "turn": turn}}, "scale": 0.5, "apart": false
+    });
+    let q = ask(plan.clone());
+    let p = a.call("plate", &q).unwrap();
+    assert_eq!(p["spots"].as_array().unwrap().len(), 3);
+    let tall = p["bodies"][0]["size"][2].as_f64().unwrap();
+    assert!((tall - 10.0).abs() < 1e-3, "{tall}");
+    // 10 mm at 0.2 mm a layer, not the 40 mm it was drawn.
+    assert_eq!(sliced(&a, &q)["summary"]["layers"], 50);
+    assert_eq!(a.call("layers", &q).unwrap().as_array().unwrap().len(), 50);
+    let out = std::env::temp_dir().join(format!("tessel-plan-{}.stl", std::process::id()));
+    let save = |plan: serde_json::Value| {
+        let q = serde_json::json!({"path": out, "kind": "stl", "plan": plan,
+            "machine": "Prusa MK4", "material": "PLA"});
+        a.call("save", &q).unwrap();
+        let b = std::fs::read(&out).unwrap();
+        u32::from_le_bytes(b[80..84].try_into().unwrap())
+    };
+    assert_eq!((save(plan), save(serde_json::Value::Null)), (36, 12));
+    // The design itself is never touched.
+    assert_eq!(a.bin("mesh").unwrap(), before);
+}
+
+#[test]
+fn what_cannot_be_printed_is_not_sliced_or_saved() {
+    let a = app("box(400, 20, 5)");
+    let q = ask(serde_json::json!({"pieces": {}, "scale": 1, "apart": false}));
+    let p = a.call("plate", &q).unwrap();
+    assert_eq!(p["check"]["blocked"], true);
+    let mut save = q.clone();
+    save["kind"] = "3mf".into();
+    save["path"] = serde_json::json!(std::env::temp_dir().join("tessel-never.3mf"));
+    assert!(a.call("save", &save).is_err());
+    assert!(a.call("slice", &q).is_err() || sliced(&a, &q)["error"].is_string());
+}
+
+#[test]
+fn a_round_side_is_no_side_to_stand_on() {
+    let m = build_simple("cylinder(10, 30)").unwrap();
+    let b = bodies(&m, false).unwrap();
+    let up = Choice::default().turn;
+    let e = lay(&b[0], &up, &Lay::Down([1.0, 0.0, 0.0])).unwrap_err();
+    assert!(e.contains("flatter"), "{e}");
+    assert!(lay(&b[0], &up, &Lay::Down([0.0, 0.0, 1.0])).is_ok());
+}
+
+#[test]
+fn a_long_piece_is_offered_the_diagonal() {
+    let m = build_simple("box(300, 40, 20)").unwrap();
+    let list = Arc::new(bodies(&m, false).unwrap());
+    let on = |bed: &str, plan: &Plan| {
+        let p = Plate::new(list.clone(), plan, machine(bed));
+        let c = check_plate(&p, material("PLA"), &Settings::default());
+        (p, c)
+    };
+    let (_, c) = on("Bambu Lab A1", &Plan::default());
+    let f = &c.issues[0].fixes[0];
+    assert!(c.blocked && f.act == "spin");
+    let up = Choice::default().turn;
+    let turn = lay(&list[0], &up, &Lay::Turn(2, f.value)).unwrap();
+    let mut plan = Plan::default();
+    plan.pieces
+        .insert(list[0].key.clone(), Choice { copies: 1, turn });
+    let (p, c) = on("Bambu Lab A1", &plan);
+    assert!(!c.blocked);
+    sound(&p);
+    // The P1S keeps a corner free, and that leaves too little room.
+    let (_, c) = on("Bambu Lab P1S", &Plan::default());
+    assert!(c.issues[0].fixes.iter().all(|f| f.act != "spin"));
 }
