@@ -279,19 +279,21 @@ const FIELD_CELLS: usize = 6_000_000;
 const LATTICE_SPEED: f64 = 0.08;
 /// Above this lattice speed the flow is nowhere near physical.
 const ABSURD_SPEED: f32 = 0.4;
-/// Planes of numbers kept per cell: the populations, then the velocity they
-/// carry and the eddy viscosity their last collision used.
-const P: usize = Q + 4;
+/// Planes of numbers kept per cell: the populations, then the velocity
+/// they carry.
+const P: usize = Q + 3;
 const VEL: usize = Q;
-const NUT: usize = Q + 3;
-/// The constant of the WALE model of the eddies smaller than a cell
-/// (Nicoud and Ducros 1999). Unlike Smagorinsky's, its viscosity is zero in
-/// plain shear, so a smooth boundary layer is not thickened by it.
+/// Smagorinsky's constant, for the eddies smaller than a cell in the open
+/// flow.
+const SMAGORINSKY: f64 = 0.12;
+/// The constant of the WALE model (Nicoud and Ducros 1999), used in the
+/// cells that touch the body. Smagorinsky's viscosity grows with any shear,
+/// so it rubs a smooth boundary layer with the friction of the cells: three
+/// times too much on a slender body. WALE's is zero in plain shear.
 const WALE: f64 = 0.325;
-/// How much of the friction stress is taken from the populations; the rest
-/// from the velocities of the cells around (Jacob, Malaspinas and Sagaut
-/// 2018). The blend is what keeps thin fluids stable without thickening them.
-const HYBRID: f32 = 0.98;
+/// How much of the Smagorinsky term stays on beside the body. WALE alone
+/// there lets a wing's trailing edge run away.
+const WALL_SHARE: f32 = 0.25;
 /// The thinnest and thickest fluid, in the units of the finest grid. Thinner
 /// than this the relaxation time is 0.5 to the last digit a float holds.
 /// Thicker, and a grid would relax at 1 or close to it, where a collision
@@ -432,7 +434,7 @@ struct Level {
     speed: f32,
     /// Relaxation time per column: thicker towards the outlet to swallow wakes.
     tau: Vec<f32>,
-    /// The WALE constant squared, 0 when the flow is smooth.
+    /// Smagorinsky term, 0 when the flow is smooth.
     les: f32,
 }
 
@@ -440,13 +442,7 @@ struct Level {
 /// Volume viscosity is set so that the stress's trace relaxes at once, which
 /// damps sound waves and keeps thin fluids stable.
 #[inline(always)]
-fn collide(
-    f: &mut [[f32; B]; Q],
-    tau: &[f32; B],
-    u: &mut [[f32; B]; 3],
-    strain: Option<&[[f32; B]; 6]>,
-    hybrid: &[f32; B],
-) {
+fn collide(f: &mut [[f32; B]; Q], tau: &[f32; B], u: &mut [[f32; B]; 3], les: &[f32; B]) {
     for k in 0..B {
         let s = |i: usize| f[i][k] + f[i + 1][k];
         let d = |i: usize| f[i][k] - f[i + 1][k];
@@ -473,22 +469,12 @@ fn collide(
         let nyz = s15 - s17 - eyz;
         let mean = (nxx + nyy + nzz) * (1.0 / 3.0);
         let (nxx, nyy, nzz) = (nxx - mean, nyy - mean, nzz - mean);
-        let keep = 1.0 - 1.0 / tau[k];
+        let size =
+            (nxx * nxx + nyy * nyy + nzz * nzz + 2.0 * (nxy * nxy + nxz * nxz + nyz * nyz)).sqrt();
+        let t = tau[k];
+        let t = 0.5 * (t + (t * t + les[k] * size * inv).sqrt());
+        let keep = 1.0 - 1.0 / t;
         (u[0][k], u[1][k], u[2][k]) = (jx * inv, jy * inv, jz * inv);
-        let (nxx, nyy, nzz, nxy, nxz, nyz) = match strain {
-            Some(s) => {
-                let w = (hybrid[k] - 1.0) * (2.0 / 3.0) * rho * tau[k];
-                (
-                    hybrid[k] * nxx + w * s[0][k],
-                    hybrid[k] * nyy + w * s[1][k],
-                    hybrid[k] * nzz + w * s[2][k],
-                    hybrid[k] * nxy + w * s[3][k],
-                    hybrid[k] * nxz + w * s[4][k],
-                    hybrid[k] * nyz + w * s[5][k],
-                )
-            }
-            None => (nxx, nyy, nzz, nxy, nxz, nyz),
-        };
         let axx = 4.5 * (exx + keep * nxx);
         let ayy = 4.5 * (eyy + keep * nyy);
         let azz = 4.5 * (ezz + keep * nzz);
@@ -620,7 +606,15 @@ impl Level {
                         ^ (z as u32).wrapping_mul(83492791);
                     let hash = hash.wrapping_mul(2654435761);
                     let part = |bits: u32| ((bits & 0xffff) as f32 / 32768.0 - 1.0) * uneven;
-                    let u = [self.speed, part(hash), part(hash >> 16)];
+                    // And the wind starts a little askew, which the tunnel's
+                    // walls put right within a few body lengths. A wake that
+                    // sheds eddies needs such a push to start: in perfectly
+                    // even wind it stays symmetric for a hundred diameters.
+                    let u = [
+                        self.speed,
+                        0.03 * self.speed + part(hash),
+                        0.02 * self.speed + part(hash >> 16),
+                    ];
                     let wind = populations(0.0, u, [0.0; 6], 1.0);
                     for i in 0..Q {
                         slab[i * plane + j] = wind[i];
@@ -810,8 +804,7 @@ impl Level {
         let mut force = [0.0f64; 9];
         let mut f = [[0.0f32; B]; Q];
         let mut u = [[0.0f32; B]; 3];
-        let mut strain = [[0.0f32; B]; 6];
-        let mut blend = [1.0f32; B];
+        let mut nut = [0.0f32; B];
         let hole = self.hole.filter(|[a, b]| (a[2]..b[2]).contains(&z));
         for y in self.lo[1]..self.hi[1] {
             let hole = hole.filter(|[a, b]| (a[1]..b[1]).contains(&y));
@@ -848,8 +841,12 @@ impl Level {
                         f[i][k] = s[k] + push[i];
                     }
                 }
+                let mut touches = [false; B];
+                let mut touching = false;
                 while let Some(l) = links.next_if(|l| (l.x as usize) < x + B) {
                     let (lx, i) = (l.x as usize, l.dir as usize);
+                    touches[lx - x] = true;
+                    touching = true;
                     let o = opposite(i);
                     let here = z * slab + y * nx + lx;
                     // What set off towards the wall comes back from it. The
@@ -896,20 +893,18 @@ impl Level {
                     }
                 }
                 let mut tau: [f32; B] = self.tau[x..x + B].try_into().unwrap();
-                let mut nut = [0.0f32; B];
-                if self.les > 0.0 {
-                    self.eddies(src, [x, y, z], &mut nut, &mut strain, &mut blend);
+                let mut les = [self.les; B];
+                if self.les > 0.0 && touching {
+                    // Beside the body: WALE in place of most of Smagorinsky.
+                    self.eddies(src, [x, y, z], &mut nut);
                     for k in 0..B {
-                        tau[k] += 3.0 * nut[k];
+                        if touches[k] {
+                            tau[k] += 3.0 * nut[k];
+                            les[k] = WALL_SHARE * self.les;
+                        }
                     }
                 }
-                collide(
-                    &mut f,
-                    &tau,
-                    &mut u,
-                    (self.les > 0.0).then_some(&strain),
-                    &blend,
-                );
+                collide(&mut f, &tau, &mut u, &les);
                 for i in 0..Q {
                     let at = (i * ny + y) * nx + x;
                     out[at..at + B].copy_from_slice(&f[i]);
@@ -918,8 +913,6 @@ impl Level {
                     let at = ((VEL + a) * ny + y) * nx + x;
                     out[at..at + B].copy_from_slice(&u[a]);
                 }
-                let at = (NUT * ny + y) * nx + x;
-                out[at..at + B].copy_from_slice(&nut);
             }
             if self.outer {
                 // Outlet: copy the last column, at the reference density.
@@ -950,20 +943,10 @@ impl Level {
         force
     }
 
-    /// For B cells of a row from `x` on, from the velocities of the cells
-    /// around them one step ago: the eddy viscosity by the WALE model, the
-    /// rate of strain (xx, yy, zz, xy, xz, yz), and how much of the friction
-    /// stress to take from the populations (all of it beside the body,
-    /// where the cells around are no guide to the strain).
-    #[inline(always)]
-    fn eddies(
-        &self,
-        src: &[f32],
-        [x, y, z]: [usize; 3],
-        nut: &mut [f32; B],
-        strain: &mut [[f32; B]; 6],
-        blend: &mut [f32; B],
-    ) {
+    /// The eddy viscosity of B cells of a row from `x` on by the WALE model,
+    /// from the velocities of the cells around them one step ago. A cell of
+    /// the body holds no velocity, which is what the wall asks for.
+    fn eddies(&self, src: &[f32], [x, y, z]: [usize; 3], nut: &mut [f32; B]) {
         let [nx, ny, _] = self.n;
         let slab = self.slab();
         let row = |a: usize, dz: i32, dy: i32| -> &[f32] {
@@ -973,24 +956,19 @@ impl Level {
             &src[at - 1..at + B + 1]
         };
         let floor = self.ground && z == 1;
-        let body = !self.solid.is_empty();
         // g[a][b]: how fast velocity a changes along b.
         let mut g = [[[0.0f32; B]; 3]; 3];
-        // Whether each of the six cells around holds any velocity at all:
-        // a cell of the body holds exactly none.
-        let mut moving = [[false; B]; 6];
         for a in 0..3 {
             let here = row(a, 0, 0);
             let (north, south) = (row(a, 0, 1), row(a, 0, -1));
             let (up, down) = (row(a, 1, 0), row(a, -1, 0));
             // Under the floor is its mirror image, or for a floor that
             // grips, air moving so that the floor itself moves with the wind.
-            let (keep, add) = match (floor, self.slippery, a) {
-                (false, ..) => (0.0, 0.0),
-                (true, true, 2) => (-1.0, 0.0),
-                (true, true, _) => (1.0, 0.0),
-                (true, false, 0) => (-1.0, 2.0 * self.speed),
-                (true, false, _) => (-1.0, 0.0),
+            let (keep, add) = match (self.slippery, a) {
+                (true, 2) => (-1.0, 0.0),
+                (true, _) => (1.0, 0.0),
+                (false, 0) => (-1.0, 2.0 * self.speed),
+                (false, _) => (-1.0, 0.0),
             };
             for k in 0..B {
                 let below = if floor {
@@ -1001,28 +979,14 @@ impl Level {
                 g[a][0][k] = 0.5 * (here[k + 2] - here[k]);
                 g[a][1][k] = 0.5 * (north[k + 1] - south[k + 1]);
                 g[a][2][k] = 0.5 * (up[k + 1] - below);
-                moving[0][k] |= here[k + 2] != 0.0;
-                moving[1][k] |= here[k] != 0.0;
-                moving[2][k] |= north[k + 1] != 0.0;
-                moving[3][k] |= south[k + 1] != 0.0;
-                moving[4][k] |= up[k + 1] != 0.0;
-                moving[5][k] |= floor || down[k + 1] != 0.0;
             }
         }
+        let wale = (WALE * WALE) as f32;
         for k in 0..B {
-            let free = moving.iter().all(|m| m[k]) || !body;
-            blend[k] = if free { HYBRID } else { 1.0 };
             let (gxx, gxy, gxz) = (g[0][0][k], g[0][1][k], g[0][2][k]);
             let (gyx, gyy, gyz) = (g[1][0][k], g[1][1][k], g[1][2][k]);
             let (gzx, gzy, gzz) = (g[2][0][k], g[2][1][k], g[2][2][k]);
-            let spread = (gxx + gyy + gzz) * (1.0 / 3.0);
             let (sxy, sxz, syz) = (0.5 * (gxy + gyx), 0.5 * (gxz + gzx), 0.5 * (gyz + gzy));
-            strain[0][k] = gxx - spread;
-            strain[1][k] = gyy - spread;
-            strain[2][k] = gzz - spread;
-            strain[3][k] = sxy;
-            strain[4][k] = sxz;
-            strain[5][k] = syz;
             // The square of the gradient, and its symmetric part less the trace.
             let qxx = gxx * gxx + gxy * gyx + gxz * gzx;
             let qyy = gyx * gxy + gyy * gyy + gyz * gzy;
@@ -1039,10 +1003,9 @@ impl Level {
             let dd = dxx * dxx + dyy * dyy + dzz * dzz + 2.0 * (dxy * dxy + dxz * dxz + dyz * dyz);
             let ss = gxx * gxx + gyy * gyy + gzz * gzz + 2.0 * (sxy * sxy + sxz * sxz + syz * syz);
             let root = dd.sqrt();
-            let top = dd * root;
             let bottom = ss * ss * ss.sqrt() + dd * root.sqrt();
             nut[k] = if bottom > 1e-30 {
-                self.les * top / bottom
+                wale * dd * root / bottom
             } else {
                 0.0
             };
@@ -1767,6 +1730,32 @@ pub fn run_with(
         notes
             .push("The mesh is not closed everywhere, so parts of the body may be missing.".into());
     }
+    // The passage between the floor and the body: a few cells cannot carry
+    // the air a real gap does, so it backs up and lifts the body.
+    let mut passage: Option<usize> = None;
+    if ground {
+        let (mut under, mut narrow, mut least) = (0usize, 0usize, usize::MAX);
+        for y in first[1]..end[1] {
+            for x in first[0]..end[0] {
+                let Some(z) = (first[2]..end[2]).find(|z| solid[(z * ny + y) * nx + x]) else {
+                    continue;
+                };
+                let gap = z - first[2];
+                under += 1;
+                if (1..4).contains(&gap) {
+                    narrow += 1;
+                    least = least.min(gap);
+                }
+            }
+        }
+        if narrow * 10 > under * 3 {
+            passage = Some(least);
+            notes.push(format!(
+                "The gap between the floor and the body is only {least} to 3 cells high under {:.0}% of it. That few cannot carry the air a real gap does: it backs up, and the lift comes out too high (downforce too low). Use more cells: a gap needs 4 at least, better 8.",
+                100.0 * narrow as f64 / under as f64
+            ));
+        }
+    }
     let ratio = filled as f64 * h.powi(3) / (mesh.volume().abs()).max(1e-30);
     if ratio < 0.25 && leaks == 0 {
         return Err("The body is mostly thinner than one grid cell. Use more cells.".into());
@@ -1827,7 +1816,11 @@ pub fn run_with(
     }
     let turbulent = simulated >= 500.0;
     let slippery = ground && turbulent;
-    let les = if turbulent { (WALE * WALE) as f32 } else { 0.0 };
+    let les = if turbulent {
+        (18.0 * 2f64.sqrt() * SMAGORINSKY * SMAGORINSKY) as f32
+    } else {
+        0.0
+    };
 
     // How far each cell near the surface is from it, in cells.
     let reach = 2.0f32;
@@ -2290,6 +2283,9 @@ pub fn run_with(
     let model = match o.friction.as_str() {
         "model" => 1.0,
         "grid" => 0.0,
+        // A blunt body's friction is small either way, and what the cells
+        // give there is the measure the blunt figures were checked with.
+        _ if !slender => 0.0,
         _ => ((4.0 - layer) / 2.0).clamp(0.0, 1.0),
     };
     let friction: [f64; 3] =
@@ -2327,7 +2323,18 @@ pub fn run_with(
         }
     }
     let pressure = pressure.map(|p| p * squeeze);
-    let total: [f64; 3] = std::array::from_fn(|k| pressure[k] + friction[k]);
+    // Only the drag takes the modelled friction. Across the wind the cells'
+    // own split of pressure from friction is not sharp enough to tell a
+    // few percent of a wing's lift from friction, so lift and side force
+    // stay as the cells gave them.
+    let total: [f64; 3] = std::array::from_fn(|k| {
+        pressure[k]
+            + if k == 0 {
+                friction[k]
+            } else {
+                friction_grid[k]
+            }
+    });
     let (cd, cy, cz) = (total[0], total[1], total[2]);
     if slender && thickness / h < ENOUGH {
         for name in ["cd", "cl", "ld"] {
@@ -2348,6 +2355,13 @@ pub fn run_with(
     if !settled {
         withheld.push("cd: the drag had not settled by the end of the run".into());
     }
+    if let Some(cells) = passage {
+        for name in ["cl", "ld", "cm"] {
+            withheld.push(format!(
+                "{name}: the gap under the body is as little as {cells} cells high, too few to carry its air"
+            ));
+        }
+    }
     if sums.read < 0.9 * sums.area {
         withheld.push(format!(
             "cd_friction: the flow could be read over only {:.0}% of the skin",
@@ -2363,7 +2377,12 @@ pub fn run_with(
     } else {
         &lift
     };
-    let beat = stats::beat(swinging, per_sample).filter(|(_, size)| *size > 0.002);
+    // A wake's beat lies between Strouhal numbers of about 0.05 and 0.45,
+    // and swings the force by a few percent at least. Faster or fainter
+    // beats are sound crossing the tunnel, not eddies.
+    let beat = stats::beat(swinging, per_sample).filter(|(f, size)| {
+        *size > 0.01f64.max(0.02 * size_of) && (0.05..=0.45).contains(&(f * width / length))
+    });
     let strouhal = beat.map(|(f, _)| f * width / length);
     let shedding_hz = beat.map(|(f, _)| f * s.speed / (length * 1e-3));
     if let (Some(st), Some(hz)) = (strouhal, shedding_hz) {
