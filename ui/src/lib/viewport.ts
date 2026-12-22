@@ -182,11 +182,7 @@ export class Viewport {
       this.controls.update();
       const moving = this.mode === "flow" && this.streams?.visible && !this.still;
       if (moving) (this.streams!.material as THREE.ShaderMaterial).uniforms.time.value = t / 1000;
-      if (this.dirty || moving) {
-        this.dirty = false;
-        this.renderer.render(this.scene, this.camera);
-        this.drawOver();
-      }
+      if (this.dirty || moving) this.draw();
     };
     this.raf = requestAnimationFrame(loop);
   }
@@ -208,10 +204,18 @@ export class Viewport {
   }
 
   private resize() {
-    const w = Math.max(1, this.host.clientWidth), h = Math.max(1, this.host.clientHeight);
+    const w = Math.max(1, this.host.clientWidth), h = Math.max(1, this.host.clientHeight), was = this.renderer.getSize(new THREE.Vector2());
+    if (was.x === w && was.y === h) return;
     this.renderer.setSize(w, h);
     this.camera.aspect = w / h;
     this.shift();
+    // A new size empties the canvas. Left for the next frame, that shows as a flicker.
+    this.draw();
+  }
+  private draw() {
+    this.dirty = false;
+    this.renderer.render(this.scene, this.camera);
+    this.drawOver();
   }
   private shift() {
     const w = Math.max(1, this.host.clientWidth), h = Math.max(1, this.host.clientHeight);

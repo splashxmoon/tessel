@@ -58,7 +58,7 @@ fn run() -> Result<(), String> {
             let data = match Path::new(&out).extension().and_then(|e| e.to_str()) {
                 Some("stl") => export::stl(&m.mesh),
                 Some("3mf") => export::threemf(&m.parts),
-                Some("png") => raster::sheet(&m, 700).png(),
+                Some("png") => raster::sheet(&m.parts, &m.mesh, 700).png(),
                 _ => return Err("The output must end in .stl, .3mf or .png".into()),
             };
             save(&out, &data)?;
@@ -134,6 +134,9 @@ fn run() -> Result<(), String> {
                 script: &start,
                 drawing: None,
                 history: &[],
+                files: &[],
+                web: flag("--web"),
+                skills: &[],
                 review: flag("--review"),
                 cancel: &AtomicBool::new(false),
             };

@@ -2,6 +2,7 @@
 //! usable from the desktop app, the command line or by AI agents.
 pub mod agent;
 pub mod api;
+pub mod attach;
 pub mod bambu;
 pub mod cfd;
 pub mod export;
@@ -10,4 +11,7 @@ pub mod mesh;
 pub mod print;
 pub mod raster;
 pub mod script;
+pub mod skills;
 pub mod slicer;
+pub mod svg;
+pub mod web;

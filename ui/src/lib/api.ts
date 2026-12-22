@@ -32,6 +32,8 @@ export const pickOpen = (kind: "rhai" | "dxf" = "rhai") => shell<string | null>(
 export const openUrl = (url: string) => shell<null>("open_url", { url });
 /** Show a file in Finder, or open it in the program that owns it. */
 export const reveal = (path: string) => shell<null>("reveal", { path });
+/** Colour what is behind the page like the page. */
+export const tone = (dark: boolean) => { if (inApp) void shell("tone", { dark }); };
 /** Small things this window remembers, like the width of a panel. */
 export function recall<T>(key: string, or: T): T {
   try { const v = localStorage.getItem(key); return v === null ? or : (JSON.parse(v) as T); } catch { return or; }
@@ -64,10 +66,13 @@ export type Check = {
   overhang_mm2: number; thinnest_mm: number; bodies: number; issues: Issue[];
 };
 export type Account = { id: string; tool: string; label: string; dir: string; ready: boolean; detail: string };
+/** A file given to the agent. The thumbnail is only for showing it here. */
+export type Attached = { id: string; name: string; kind: "picture" | "mesh" | "pdf" | "text"; about?: string; thumb?: string };
+export type Skill = { name: string; about: string };
 export type ChatItem = {
   kind: "say" | "step" | "error";
   who?: "You" | "Designer" | "Reviewer";
-  text?: string;
+  text?: string; files?: Attached[] | null;
   id?: number; name?: string; summary?: string; input?: string; output?: string; error?: string;
   state?: "running" | "success" | "error"; at?: number; took?: number;
 };
@@ -104,10 +109,12 @@ export type FlowSettings = { direction: string; speed: number; fluid: string; ce
 export type Prefs = {
   machine: string; material: string; slice: SliceSettings; flow: FlowSettings;
   account: string; model: string; review: boolean;
+  /** The agent may look things up online, and the skills it should leave alone. */
+  web: boolean; skillsOff: string[];
 };
 export const DEFAULTS: Prefs = {
   machine: "Bambu Lab A1", material: "PLA",
   slice: { layer: 0.2, walls: 3, infill: 15, shells: 4, supports: false, brim: false, speed: 100 },
   flow: { direction: "+x", speed: 20, fluid: "air", cells: 32, ground: false, passes: 2 },
-  account: "", model: "", review: true,
+  account: "", model: "", review: true, web: true, skillsOff: [],
 };

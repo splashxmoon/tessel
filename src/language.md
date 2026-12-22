@@ -14,6 +14,9 @@ SOLIDS (centred in x and y, sitting on z = 0; sphere and torus are centred on th
 
 SKETCHES (flat outlines in x, y, centred on the origin)
   circle(r)   rect(w, h)   rounded_rect(w, h, r)   polygon([[x, y], ...])
+  svg(d, width)         outline from SVG path data: d is a path's d="..." or a list of them; width in mm, height follows,
+                        turned upright and centred. svg(d, width, [x, y, w, h]) takes the viewBox as what is width wide and
+                        centred, so paths of one logo made one by one still line up (use - to cut one from another)
   naca("2412", chord)   leading edge at x = 0, chord along +x, thickness along y
   gear(module, teeth)   mesh two gears at a distance of module * (teeth1 + teeth2) / 2
   a + b, a - b, a & b, .move(x, y), .rotate(deg), .offset(d), .fillet(r)

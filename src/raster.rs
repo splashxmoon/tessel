@@ -1,7 +1,8 @@
 //! Draws a model to a picture without a screen, so agents can look at their
 //! own work and the command line can make previews.
+use crate::mesh::Mesh;
 use crate::mesh::{V3, dot, norm};
-use crate::script::Model;
+use crate::script::Part;
 
 pub struct Image {
     pub w: usize,
@@ -23,7 +24,7 @@ impl Image {
 }
 
 /// Four views on one sheet: three-quarter, front, right and top.
-pub fn sheet(model: &Model, cell: usize) -> Image {
+pub fn sheet(parts: &[Part], mesh: &Mesh, cell: usize) -> Image {
     let (w, h) = (cell * 2, cell * 2);
     let mut img = Image {
         w,
@@ -38,7 +39,14 @@ pub fn sheet(model: &Model, cell: usize) -> Image {
         ([1.0, 0.0, 0.0], [0.0, 1.0, 0.0]),
     ];
     for (i, v) in views.iter().enumerate() {
-        draw(model, *v, &mut img, (i % 2 * cell, i / 2 * cell), cell);
+        draw(
+            parts,
+            mesh,
+            *v,
+            &mut img,
+            (i % 2 * cell, i / 2 * cell),
+            cell,
+        );
     }
     for i in 0..w {
         for p in [(i, cell), (cell, i)] {
@@ -49,9 +57,16 @@ pub fn sheet(model: &Model, cell: usize) -> Image {
     img
 }
 
-fn draw(model: &Model, (right, up): (V3, V3), img: &mut Image, at: (usize, usize), cell: usize) {
+fn draw(
+    parts: &[Part],
+    mesh: &Mesh,
+    (right, up): (V3, V3),
+    img: &mut Image,
+    at: (usize, usize),
+    cell: usize,
+) {
     let eye = crate::mesh::cross(right, up); // towards the viewer
-    let (lo, hi) = model.mesh.bounds();
+    let (lo, hi) = mesh.bounds();
     let mid = [0, 1, 2].map(|k| (lo[k] + hi[k]) / 2.0);
     let span = {
         let reach = |axis: V3| -> f32 { (0..3).map(|k| (axis[k] * (hi[k] - lo[k])).abs()).sum() };
@@ -69,7 +84,7 @@ fn draw(model: &Model, (right, up): (V3, V3), img: &mut Image, at: (usize, usize
         eye[2] + 0.4 * up[2] - 0.4 * right[2],
     ]);
     let mut depth = vec![f32::MIN; cell * cell];
-    for part in &model.parts {
+    for part in parts {
         let (corners, _) = part.mesh.draw_data();
         for t in corners.chunks_exact(3) {
             let p = [project(t[0].pos), project(t[1].pos), project(t[2].pos)];

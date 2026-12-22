@@ -158,8 +158,27 @@ li:hover .on-hover, li:focus-within .on-hover, .on-hover[aria-expanded="true"] {
 .say-error { color: var(--bad); background: color-mix(in srgb, var(--accent) 11%, transparent); border-radius: 12px; padding: 10px 12px; }
 .chat-foot { padding: 0 12px 12px; }
 .composer { position: relative; }
-.composer textarea { padding-right: 52px; user-select: text; }
-.composer-send { position: absolute; right: 8px; bottom: 8px; }
+.composer textarea { padding-bottom: 46px; user-select: text; }
+.composer-bar { position: absolute; left: 6px; right: 8px; bottom: 7px; display: flex; align-items: center; gap: 2px; pointer-events: none; }
+.composer-bar > * { pointer-events: auto; }
+.composer-bar > span:empty { flex: 1; pointer-events: none; }
+.files, .say .files { display: flex; flex-flow: row wrap; gap: 6px; padding: 0; list-style: none; }
+.composer .files { margin-bottom: 8px; }
+.files li { position: relative; animation: rise 220ms cubic-bezier(0.22, 1, 0.36, 1); }
+.say-You .file { background: var(--aui-surface); }
+.file { display: flex; align-items: center; gap: 6px; height: 48px; max-width: 190px; padding: 0 12px 0 9px; border: 0; border-radius: 11px; background: var(--soft); box-shadow: inset 0 0 0 1px var(--aui-border); }
+.file span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.file svg { flex: none; }
+[data-picture] > .file { padding: 0; width: 48px; overflow: hidden; }
+.file img { width: 100%; height: 100%; object-fit: cover; }
+.file:not(:disabled) { cursor: zoom-in; }
+.file-off { position: absolute; top: -5px; right: -5px; width: 19px; height: 19px; padding: 0; display: grid; place-items: center; border: 0; border-radius: 50%; background: var(--aui-ink); color: var(--aui-surface); }
+.file-off::after { content: ""; position: absolute; inset: -4px; }
+.file-off svg { width: 13px; height: 13px; }
+.file-wait { width: 48px; height: 48px; border-radius: 11px; background: var(--soft); }
+.file-view { display: grid; place-items: center; min-height: 120px; }
+.file-view img { max-width: 100%; max-height: 66vh; border-radius: 10px; }
+.file-view pre { width: 100%; max-height: 62vh; overflow: auto; font: 12px/1.5 ui-monospace, "SF Mono", Menlo, monospace; user-select: text; }
 .connect { display: flex; flex-direction: column; gap: 10px; padding: 12px; border-radius: 13px; background: var(--soft); }
 .connect p { color: var(--aui-muted); }
 
@@ -339,7 +358,8 @@ li:hover .on-hover, li:focus-within .on-hover, .on-hover[aria-expanded="true"] {
 .keys dt { color: var(--aui-muted); }
 .keys kbd { font: 550 12px var(--aui-font); background: var(--soft); border-radius: 6px; padding: 2px 7px; white-space: nowrap; }
 .dropping { position: absolute; inset: 0; z-index: 20; display: grid; place-items: center; background: color-mix(in srgb, var(--page-b) 78%, transparent); pointer-events: none; }
-.dropping p { padding: 22px 30px; border-radius: 18px; background: var(--aui-surface); box-shadow: var(--lift); font-size: 16px; font-weight: 600; }
+.dropping p { padding: 22px 30px; border-radius: 18px; background: var(--aui-surface); box-shadow: var(--lift); font-size: 16px; font-weight: 600; text-align: center; }
+.dropping small { display: block; margin-top: 4px; font-size: 12px; font-weight: 400; color: var(--aui-muted); }
 .scale { position: absolute; left: calc(var(--left) + 18px); bottom: 74px; display: flex; flex-direction: column; gap: 10px; width: 170px; color: var(--aui-muted); font-size: 12px; pointer-events: none; }
 .scale > div { display: flex; justify-content: space-between; flex-wrap: wrap; }
 .scale b { font-weight: 500; color: var(--aui-ink); }

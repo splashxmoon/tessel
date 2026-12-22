@@ -6,7 +6,9 @@ import { TextArea } from "@/components/ui/text-area";
 import { ThinkingLoader } from "@/components/ui/thinking-loader";
 import { ToolCallCard } from "@/components/ui/tool-call-card";
 import { Tooltip } from "@/components/ui/tooltip";
-import type { Account, ChatItem, Poll, Prefs } from "@/lib/api";
+import type { Account, Attached, ChatItem, Poll, Prefs, Skill } from "@/lib/api";
+import { MOST } from "@/lib/attach";
+import { Files, FileView } from "./Files";
 import { Icons } from "./icons";
 
 const IDEAS = [
@@ -39,6 +41,8 @@ const Words = memo(function Words({ text }: { text: string }) {
   return <>{blocks}</>;
 });
 
+export type Queued = { text: string; files: Attached[] };
+
 type Props = {
   items: ChatItem[];
   chat: Poll["chat"] | null;
@@ -49,27 +53,43 @@ type Props = {
   flat: boolean;
   draft: string;
   setDraft: (s: string) => void;
-  onAsk: (text: string) => void;
+  onAsk: (text: string, files?: Attached[]) => void;
+  /** Chosen for the next message, and how many are still being read. */
+  files: Attached[];
+  setFiles: (f: Attached[]) => void;
+  adding: number;
+  onAttach: (l: File[]) => void;
+  onShot: () => void;
+  skills: Skill[];
   onStop: () => void;
   onClear: () => void;
   onAccounts: () => void;
   /** Sent while the agent works: it goes out when the agent is done. */
-  queued: string | null;
-  setQueued: (t: string | null) => void;
+  queued: Queued | null;
+  setQueued: (q: Queued | null) => void;
   /** Next things worth asking for. */
   ideas: string[];
   onCopy: (t: string) => void;
   onHide: () => void;
 };
 
-export function Chat({ items, chat, accounts, prefs, setPrefs, flat, draft, setDraft, onAsk, onStop, onClear, onAccounts, queued, setQueued, ideas, onCopy, onHide }: Props) {
+export function Chat({ items, chat, accounts, prefs, setPrefs, flat, draft, setDraft, onAsk, files, setFiles, adding, onAttach, onShot, skills, onStop, onClear, onAccounts, queued, setQueued, ideas, onCopy, onHide }: Props) {
   const box = useRef<HTMLDivElement>(null);
   const [stick, setStick] = useState(true);
   const busy = !!chat?.running;
   const account = accounts?.find((a) => a.id === prefs.account);
   const ready = !!account?.ready;
   useEffect(() => { if (stick && box.current) box.current.scrollTop = box.current.scrollHeight; }, [items, chat?.status, chat?.typing, chat?.live?.row, chat?.sketching, stick]);
-  const send = () => { const t = draft.trim(); if (t && ready) { if (busy) setQueued(queued ? `${queued}\n${t}` : t); else onAsk(t); setDraft(""); setStick(true); } };
+  const pick = useRef<HTMLInputElement>(null);
+  const [open, setOpen] = useState<Attached | null>(null);
+  const some = !!draft.trim() || files.length > 0;
+  const send = () => {
+    if (!some || !ready || adding) return;
+    const text = draft.trim() || "Use what I attached.";
+    if (busy) setQueued({ text: queued ? `${queued.text}\n${text}` : text, files: [...(queued?.files ?? []), ...files] }); else onAsk(text, files);
+    setDraft(""); setFiles([]); setStick(true);
+  };
+  const again = (text: string, l: Attached[]) => { setDraft(text); setFiles(l); document.getElementById("ask")?.focus(); };
   const mine = items.filter((i) => i.who === "You").map((i) => i.text!), back = useRef(-1);
   const code = chat?.live?.script ?? chat?.sketching ?? "", tail = busy && chat?.kind ? code.trimEnd().split("\n").slice(-6) : [];
   const last = items.at(-1);
@@ -95,6 +115,17 @@ export function Chat({ items, chat, accounts, prefs, setPrefs, flat, draft, setD
             })),
             ...(claude ? [{ label: "Model", divider: true, submenu: MODELS.map(([v, l]) => ({ label: l, type: "radio" as const, checked: prefs.model === v, onSelect: () => setPrefs({ model: v }) })) }] : []),
             { label: "Second agent reviews", description: "Fresh eyes check the design. Uses more of your plan.", type: "checkbox" as const, checked: prefs.review, keepOpen: true, divider: !claude, onSelect: () => setPrefs({ review: !prefs.review }) },
+            { label: "Look things up online", description: "Search, read pages and fetch files such as a logo.", type: "checkbox" as const, checked: prefs.web, keepOpen: true, onSelect: () => setPrefs({ web: !prefs.web }) },
+            ...(skills.length ? [{
+              label: "Skills", icon: Icons.book, submenu: [{
+                label: "All skills", type: "checkbox" as const, keepOpen: true, checked: !skills.some((s) => prefs.skillsOff.includes(s.name)),
+                onSelect: () => setPrefs({ skillsOff: skills.some((s) => prefs.skillsOff.includes(s.name)) ? [] : skills.map((s) => s.name) }),
+              }, ...skills.map((s, i) => ({
+                divider: !i,
+                label: s.name, type: "checkbox" as const, keepOpen: true, checked: !prefs.skillsOff.includes(s.name),
+                onSelect: () => setPrefs({ skillsOff: prefs.skillsOff.includes(s.name) ? prefs.skillsOff.filter((n) => n !== s.name) : [...prefs.skillsOff, s.name] }),
+              }))],
+            }] : []),
             { label: "Accounts and sign-in", divider: true, icon: Icons.person, onSelect: onAccounts },
           ]}
         />
@@ -120,10 +151,11 @@ export function Chat({ items, chat, accounts, prefs, setPrefs, flat, draft, setD
           ) : (
             <div key={i} className={`say say-${m.who}`}>
               {m.who === "Reviewer" && <span className="say-who">Reviewer</span>}
+              {!!m.files?.length && <Files files={m.files} onOpen={setOpen} />}
               <Words text={m.text!} />
               <span className="say-tools">
                 <button aria-label="Copy message" title="Copy" onClick={() => onCopy(m.text!)}>{Icons.copy}</button>
-                {m.who === "You" && <button aria-label="Write this again" title="Edit and send again" onClick={() => { setDraft(m.text!); document.getElementById("ask")?.focus(); }}>{Icons.pen}</button>}
+                {m.who === "You" && <button aria-label="Write this again" title="Edit and send again" onClick={() => again(m.text!, m.files ?? [])}>{Icons.pen}</button>}
               </span>
             </div>
           ))}
@@ -138,8 +170,8 @@ export function Chat({ items, chat, accounts, prefs, setPrefs, flat, draft, setD
       </div>
       <footer className="chat-foot">
         {!stick && items.length > 0 && <button className="to-end" onClick={() => { setStick(true); }}>{Icons.down}Latest</button>}
-        {queued && <div className="queued"><span><b>Next:</b> {queued}</span><button className="link" onClick={() => { setDraft(queued); setQueued(null); }}>Edit</button></div>}
-        {!busy && !draft && last?.who === "Designer" && ideas.length > 0 && <div className="ideas">{ideas.map((t) => <button key={t} onClick={() => onAsk(t)}>{t}</button>)}</div>}
+        {queued && <div className="queued"><span><b>Next:</b> {queued.text}{queued.files.length > 0 && ` (${queued.files.length} attached)`}</span><button className="link" onClick={() => { again(queued.text, queued.files); setQueued(null); }}>Edit</button></div>}
+        {!busy && !some && last?.who === "Designer" && ideas.length > 0 && <div className="ideas">{ideas.map((t) => <button key={t} onClick={() => onAsk(t)}>{t}</button>)}</div>}
         {accounts && !ready ? (
           <div className="connect">
             <p>Use the Claude or ChatGPT plan you already have. No API key needed.</p>
@@ -147,8 +179,10 @@ export function Chat({ items, chat, accounts, prefs, setPrefs, flat, draft, setD
           </div>
         ) : (
           <div className="composer">
+            <Files files={files} adding={adding} onOpen={setOpen} onRemove={(id) => setFiles(files.filter((f) => f.id !== id))} />
             <TextArea id="ask" aria-label="Message to the agent" placeholder={busy ? "Add something for when it is done" : flat ? "Describe a drawing or a change" : "Describe a part or a change"} value={draft} minRows={2} maxRows={9}
               onChange={(e) => { back.current = -1; setDraft(e.target.value); }}
+              onPaste={(e) => { const l = [...e.clipboardData.files]; if (l.length && !e.clipboardData.getData("text/plain")) { e.preventDefault(); onAttach(l); } }}
               onKeyDown={(e) => {
                 // Up brings back what was asked before.
                 if ((e.key === "ArrowUp" || e.key === "ArrowDown") && (!draft || back.current >= 0) && mine.length) {
@@ -156,13 +190,18 @@ export function Chat({ items, chat, accounts, prefs, setPrefs, flat, draft, setD
                   back.current = Math.min(mine.length - 1, back.current + (e.key === "ArrowUp" ? 1 : -1));
                   setDraft(back.current < 0 ? "" : mine[mine.length - 1 - back.current]);
                 } if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); send(); } }} />
-            <div className="composer-send">
-              {busy && !draft.trim()
+            <input ref={pick} type="file" multiple hidden aria-label="Files for the agent" onChange={(e) => { onAttach([...e.target.files!]); e.target.value = ""; }} />
+            <div className="composer-bar">
+              <Tooltip content="Attach photos, sketches, PDFs, STL or text"><IconButton icon={Icons.clip} label="Attach files" size="sm" disabled={files.length + adding >= MOST} onClick={() => pick.current?.click()} /></Tooltip>
+              <Tooltip content="Attach what you see now"><IconButton icon={Icons.camera} label="Attach a picture of this view" size="sm" disabled={files.length + adding >= MOST} onClick={onShot} /></Tooltip>
+              <span />
+              {busy && !some
                 ? <IconButton icon={Icons.stop} label="Stop the agent" variant="primary" onClick={onStop} />
-                : <IconButton icon={Icons.send} label={busy ? "Send when it is done" : "Send"} variant="primary" disabled={!draft.trim() || !ready} onClick={send} />}
+                : <IconButton icon={Icons.send} label={busy ? "Send when it is done" : "Send"} variant="primary" disabled={!some || !ready || adding > 0} onClick={send} />}
             </div>
           </div>
         )}
+        <FileView file={open} onClose={() => setOpen(null)} />
       </footer>
     </section>
   );
