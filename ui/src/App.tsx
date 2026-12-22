@@ -636,7 +636,7 @@ export function App() {
   const ideas: Idea[] = error || (flat ? !engine.doc.ents.length : !model?.parts.length) ? [] : flat ? [
     { label: "Add the dimensions", ask: "Add the missing dimensions" }, { label: "Make it a solid", ask: "Make it a solid" },
   ] : mode === "print" ? [
-    ...(check?.issues.filter((i) => i.level !== "ok").slice(0, 2).map((i) => ({ label: `Fix: ${i.title.toLowerCase()}`, ask: `Fix this for printing: ${i.title}. ${i.detail}` })) ?? []),
+    ...(check?.issues.filter((i, n, all) => (i.level === "stop" || i.level === "warn") && all.findIndex((j) => j.title === i.title) === n).slice(0, 2).map((i) => ({ label: `Fix: ${i.title.toLowerCase()}`, ask: `Fix this for printing: ${i.title}. ${i.detail}` })) ?? []),
     { label: "Use less plastic", ask: "Use less plastic without making it weaker where it matters" },
   ] : mode === "flow" ? [
     { label: "Lower the drag", ask: "Lower the drag of this shape, keep its size and purpose, and measure the result" },
