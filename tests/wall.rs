@@ -1,5 +1,5 @@
 use std::sync::atomic::AtomicBool;
-use tessel::cfd::{Settings, run, streamlines, streamlines_along};
+use tessel::cfd::{Settings, paths_through, run, streamlines, streamlines_along};
 use tessel::script::build_simple;
 use tessel::wall::Wall;
 
@@ -50,7 +50,7 @@ fn smoke_goes_round_the_real_body_not_the_grid() {
             .fold(f32::MIN, f32::max)
     };
     let plain = streamlines(&f, "+x", 120);
-    let wall = Wall::new(&mesh, 2.0 * f.cell);
+    let wall = Wall::new(&mesh, f.cell);
     let kept = streamlines_along(&f, Some(&wall), "+x", 120);
     println!(
         "deepest: grid alone {:.2} mm, along the wall {:.2} mm",
@@ -77,4 +77,21 @@ fn smoke_goes_round_the_real_body_not_the_grid() {
         })
         .count();
     assert!(close >= 5, "only {close} paths came near the ball");
+
+    // A rake straight at the ball: its lines part round it, none through it.
+    let seeds: Vec<[f32; 3]> = (0..21)
+        .map(|i| [-40.0, 0.0, -20.0 + 2.0 * i as f32])
+        .collect();
+    let rake = paths_through(&f, Some(&wall), &seeds);
+    assert_eq!(rake.len(), seeds.len());
+    assert!(rake.iter().filter(|l| l.len() > 3).count() >= 18);
+    assert!(
+        deepest(&rake) < 0.05,
+        "a rake line went {} mm into the ball",
+        deepest(&rake)
+    );
+    assert!(
+        rake.iter().any(|l| l.iter().any(|p| p[0] > 30.0)),
+        "no rake line got past the ball"
+    );
 }

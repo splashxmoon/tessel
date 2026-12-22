@@ -1,5 +1,5 @@
 import * as THREE from "three";
-import { keep, recall } from "./api";
+import { bin, keep, recall } from "./api";
 import * as F from "./flowmath";
 import type { V3 } from "./flowmath";
 
@@ -21,13 +21,15 @@ export type Look = {
    *  its reach is the body (a little past each side), along the wind it is all that was measured. */
   at: number;
   bands: boolean;
-  /** Pressure on the surface. */
+  /** Colour on the surface. */
   skin: boolean;
+  /** What the surface shows: the pressure on it, or how fast the air runs just off it. */
+  skinOf: "pressure" | "speed";
   cores: boolean;
   /** How much of the spinning air the cores take in, 0 to 1. */
   core: number;
 };
-export const LOOK: Look = { lines: "tubes", seed: "around", count: 48, rake: F.RAKE, slice: "speed", axis: "y", at: 0.5, bands: true, skin: true, cores: false, core: 0.5 };
+export const LOOK: Look = { lines: "tubes", seed: "around", count: 48, rake: F.RAKE, slice: "speed", axis: "y", at: 0.5, bands: true, skin: true, skinOf: "pressure", cores: false, core: 0.5 };
 /** The wind of the run on show, for scales in real units. */
 export type Wind = { speed: number; fluid: string; q: number };
 /** The slice's reach and place in mm along its axis, and which way that is for the wind. */
@@ -75,9 +77,9 @@ type Shader = { uniforms: Record<string, THREE.IUniform>; vertexShader: string; 
 
 export class FlowView {
   private grid: F.Grid | null = null;
-  /** The model's triangles, and the wall made of them once a rake needs it. */
-  private surface: (() => Float32Array) | null = null;
-  private wall: F.Wall | null | undefined;
+  /** The rake lines the core is tracing along the real surface, by request. */
+  private exactDue = 0;
+  private asked = 0;
   private box: F.Box | null = null;
   private direction = "+x";
   private tex: THREE.Data3DTexture | null = null;
@@ -120,8 +122,9 @@ export class FlowView {
       }`;
     const head = /* glsl */ `uniform float time; uniform float top; uniform float period; varying float v; varying float s; varying float e; ${COLOURS}`;
     // A tube lit from the eye: bright along its middle, with a pulse that runs with the air.
+    // Sorted with the see-through things, so it comes after the slice (see the plane).
     this.tube = new THREE.ShaderMaterial({
-      uniforms: this.lineU, vertexShader: round, side: THREE.DoubleSide,
+      uniforms: this.lineU, vertexShader: round, side: THREE.DoubleSide, transparent: true,
       fragmentShader: `${head}
         void main() {
           float h = sqrt(max(0.0, 1.0 - e * e)), k = fract(s / period - time * 0.45);
@@ -174,7 +177,10 @@ export class FlowView {
       }),
     );
     this.plane.visible = false;
-    this.plane.renderOrder = 3;
+    // Drawn before the lines: a slice standing in front of them would
+    // otherwise paint over every line just behind it, and they would seem
+    // to vanish into the body.
+    this.plane.renderOrder = 1;
 
     const ink = new THREE.Color(getComputedStyle(stage.host).getPropertyValue("--accent").trim() || "#ef6a47");
     this.rakeLine = new THREE.Line(new THREE.BufferGeometry().setAttribute("position", new THREE.BufferAttribute(new Float32Array(6), 3)), new THREE.LineBasicMaterial({ color: ink, depthTest: false, transparent: true }));
@@ -220,7 +226,7 @@ export class FlowView {
   /** The Airflow tab came to the front, or went away. */
   show(on: boolean) {
     this.on = on;
-    this.u.flowSkin.value = on && this.tex && this.look.skin ? 1 : 0;
+    this.u.flowSkin.value = on && this.tex && this.look.skin ? (this.look.skinOf === "speed" ? 2 : 1) : 0;
     this.legend.hidden = !on || !this.grid;
   }
 
@@ -231,15 +237,17 @@ export class FlowView {
       .replace("#include <common>", "#include <common>\nvarying vec3 vFlowAt; varying vec3 vFlowOut;")
       .replace("#include <begin_vertex>", "#include <begin_vertex>\nvFlowAt = position; vFlowOut = normal;");
     s.fragmentShader = s.fragmentShader
-      .replace("#include <common>", `#include <common>\nprecision highp sampler3D; varying vec3 vFlowAt; varying vec3 vFlowOut; uniform float flowSkin; ${FIELD} ${COLOURS}`)
+      .replace("#include <common>", `#include <common>\nprecision highp sampler3D; varying vec3 vFlowAt; varying vec3 vFlowOut; uniform float flowSkin; uniform float top; ${FIELD} ${COLOURS}`)
       .replace("#include <color_fragment>", `#include <color_fragment>
-        if (flowSkin > 0.5) { vec3 q = vFlowAt + normalize(vFlowOut) * flowCell * 1.5; if (within(q)) diffuseColor.rgb = pow(pressRamp(pressAt(at(q).w)), vec3(2.2)); }`);
+        if (flowSkin > 0.5) {
+          // Read a cell and a half off the surface, where the grid has air rather than body.
+          vec3 q = vFlowAt + normalize(vFlowOut) * flowCell * 1.5;
+          if (within(q)) { vec4 d = at(q); diffuseColor.rgb = pow(flowSkin > 1.5 ? speedRamp(length(d.xyz) / top) : pressRamp(pressAt(d.w)), vec3(2.2)); }
+        }`);
   }
 
   /** The measured flow, as the core packs it, or none. */
-  setField(data: ArrayBuffer | null, direction = "+x", surface: (() => Float32Array) | null = null) {
-    this.surface = surface;
-    this.wall = undefined;
+  setField(data: ArrayBuffer | null, direction = "+x") {
     this.tex?.dispose();
     this.tex = null;
     this.grid = null;
@@ -334,9 +342,9 @@ export class FlowView {
     if (g && this.box) {
       ends = F.rakeEnds(this.box, this.direction, l.rake);
       if (l.seed === "rake") {
-        // Kept to the real surface, as the core keeps its own lines.
-        if (this.wall === undefined) { const t = this.surface?.(); this.wall = t?.length ? new F.Wall(t, 2 * g.cell) : null; }
-        lines = F.rakeLines(g, ends[0], ends[1], Math.max(2, Math.min(160, l.count)), this.wall).map(thin);
+        // At once from the grid alone, then from the core kept to the real surface.
+        lines = F.rakeLines(g, ends[0], ends[1], Math.max(2, Math.min(160, l.count))).map(thin);
+        this.exact();
       }
       const p = this.rakeLine.geometry.getAttribute("position") as THREE.BufferAttribute, d = this.rakeDots.geometry.getAttribute("position") as THREE.BufferAttribute;
       p.setXYZ(0, ...ends[0]); p.setXYZ(1, ...ends[1]);
@@ -348,6 +356,25 @@ export class FlowView {
     this.dress();
   }
 
+  /** The rake's lines kept to the real surface of the body. The core traces
+   *  them in a few milliseconds where the page would take seconds on a fine
+   *  mesh, so they are asked for once the rake rests, and replace the grid's. */
+  private exact() {
+    clearTimeout(this.exactDue);
+    if (this.drag || this.look.seed !== "rake" || !this.grid) return;
+    const ask = ++this.asked, grid = this.grid;
+    this.exactDue = window.setTimeout(async () => {
+      const e = state.ends, n = Math.max(2, Math.min(160, this.look.count));
+      if (!e) return;
+      try {
+        const got = F.parseLines(await bin(`rake:${[...e[0], ...e[1], n].map((v) => +v.toFixed(3)).join(",")}`));
+        if (ask !== this.asked || this.drag || grid !== this.grid || this.look.seed !== "rake") return;
+        this.swap(got.filter((l) => l.length >= 8).map(thin));
+        this.dress();
+      } catch { /* the grid's own lines stay */ }
+    }, 150);
+  }
+
   /** Lay the lines down as short lengths of tube, one instance each. */
   private swap(lines: Float32Array[] | null) {
     if (this.lines) { this.stage.air.remove(this.lines); this.lines.geometry.dispose(); this.lines = null; }
@@ -356,8 +383,10 @@ export class FlowView {
     const a = new Float32Array(n * 4), b = new Float32Array(n * 4), t = new Float32Array(n * 2);
     let at = 0;
     lines.forEach((f, i) => {
-      // Each line's pulses start somewhere else along it.
-      let run = ((i * 0.618034) % 1) * this.lineU.period.value * 2;
+      // Each line's pulses start somewhere else along it, at random: an even
+      // stagger lines the pulses of neighbouring lines up into slanted streaks
+      // that look like air zigzagging, when every line runs straight.
+      let run = scatter(i) * this.lineU.period.value * 2;
       for (let p = 0; p + 4 < f.length; p += 4, at++) {
         const q = p + 4;
         a.set(f.subarray(p, q), at * 4);
@@ -430,6 +459,7 @@ export class FlowView {
   private drop(e: PointerEvent) {
     if (!this.drag || e.pointerId !== this.drag.id) return;
     this.drag = null;
+    this.exact();
     this.stage.hold(false);
     this.stage.host.style.cursor = "";
   }
@@ -475,12 +505,14 @@ export class FlowView {
     const scale = (name: string, unit: string, stops: Parameters<typeof F.cssRamp>[0], marks: [number, string][], note = "") =>
       `<div class="flow-key"><p><b>${name}</b><span>${unit}</span></p><i style="background:${F.cssRamp(stops)}"></i><ol>${marks.map(([at, text]) => `<li style="left:${at * 100}%">${text}</li>`).join("")}</ol>${note && `<small>${note}</small>`}</div>`;
     const even = (top: number, n = 4): [number, string][] => Array.from({ length: n + 1 }, (_, i) => [i / n, F.short((top * i) / n, top)]);
-    if (l.lines !== "off" || l.slice === "speed" || l.cores) {
-      rows.push(w ? scale("Air speed", "m/s", F.SPEED, even(TOP * w.speed), `Wind ${F.short(w.speed)} m/s, in ${w.fluid}`) : scale("Air speed", "× wind", F.SPEED, even(TOP)));
+    const speedSkin = l.skin && l.skinOf === "speed", pressSkin = l.skin && l.skinOf !== "speed";
+    if (l.lines !== "off" || l.slice === "speed" || l.cores || speedSkin) {
+      const name = speedSkin && l.lines === "off" && l.slice !== "speed" ? "Air speed by the surface" : "Air speed";
+      rows.push(w ? scale(name, "m/s", F.SPEED, even(TOP * w.speed), `Wind ${F.short(w.speed)} m/s, in ${w.fluid}${speedSkin ? ". The surface shows the air just off it." : ""}`) : scale(name, "× wind", F.SPEED, even(TOP)));
     }
-    if (l.skin || l.slice === "pressure") {
+    if (pressSkin || l.slice === "pressure") {
       const pa = (cp: number) => (w ? ` <span>${F.short(cp * w.q, w.q)} Pa</span>` : "");
-      rows.push(scale(l.skin ? "Pressure on the surface" : "Pressure", "Cp", F.PRESSURE, [[0, `−${P_LO}${pa(-P_LO)}`], [0.5, "0"], [1, `+${P_HI}${pa(P_HI)}`]], "Blue pulls, red pushes. Cp is pressure over the wind's own."));
+      rows.push(scale(pressSkin ? "Pressure on the surface" : "Pressure", "Cp", F.PRESSURE, [[0, `−${P_LO}${pa(-P_LO)}`], [0.5, "0"], [1, `+${P_HI}${pa(P_HI)}`]], "Blue pulls, red pushes. Cp is pressure over the wind's own."));
     }
     if (l.slice === "spin") {
       const top = this.u.spinTop.value * (w ? w.speed * 1000 : 1);
@@ -498,6 +530,12 @@ export class FlowView {
 
 const clamp = (v: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, v));
 /** Every other point of a line traced in half cells: enough to look smooth. */
+/** A number from 0 to 1 that looks random but is the same for the same `i`. */
+function scatter(i: number): number {
+  let h = Math.imul(i + 0x9e3779b9, 0x85ebca6b);
+  h = Math.imul(h ^ (h >>> 13), 0xc2b2ae35);
+  return ((h ^ (h >>> 16)) >>> 0) / 4294967296;
+}
 function thin(l: Float32Array): Float32Array {
   const n = l.length / 4, m = Math.ceil((n - 1) / 2) + 1, out = new Float32Array(m * 4);
   for (let i = 0; i < m; i++) out.set(l.subarray(Math.min(n - 1, i * 2) * 4, Math.min(n - 1, i * 2) * 4 + 4), i * 4);

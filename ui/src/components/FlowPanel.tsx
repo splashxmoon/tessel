@@ -295,14 +295,25 @@ function View({ look }: { look: Look }) {
     <>
       <Field label="Streamlines"><SegmentedControl aria-label="Streamlines" size="sm" fullWidth value={look.lines} onChange={(v) => set({ lines: v as Look["lines"] })} options={[{ value: "off", label: "Off" }, { value: "tubes", label: "Tubes" }, { value: "particles", label: "Particles" }]} /></Field>
       {look.lines !== "off" && (
-        <Field label="Start them" hint={look.seed === "rake" ? "Drag the rake's middle dot in the view to move it, an end to turn or stretch it." : undefined}>
+        <Field label="Start them" hint={look.seed === "rake" ? "Drag the rake's middle dot in the view to move it, an end to turn or stretch it, or use the sliders below." : undefined}>
           <SegmentedControl aria-label="Start the lines" size="sm" fullWidth value={look.seed} onChange={(v) => set({ seed: v as Look["seed"] })} options={[{ value: "around", label: "All round" }, { value: "rake", label: "From a rake" }]} />
         </Field>
       )}
       {look.lines !== "off" && look.seed === "rake" && (
         <>
           <Slider label="Lines" value={look.count} min={8} max={160} step={4} onLive={(v) => set({ count: v })} onCommit={(v) => set({ count: v })} />
-          <Slider label="Rake along the body" unit="lengths" value={rake.along} min={-1} max={2.5} step={0.05} origin={LOOK.rake.along} onLive={(v) => set({ rake: { ...rake, along: v } })} onCommit={(v) => set({ rake: { ...rake, along: v } })} />
+          <Field label="Rake">
+            <SegmentedControl aria-label="Rake" size="sm" fullWidth value={rake.turn === 0 ? "up" : rake.turn === 90 ? "flat" : ""} onChange={(v) => set({ rake: { ...rake, turn: v === "flat" ? 90 : 0, length: v === "flat" ? Math.max(rake.length, 2.2) : rake.length } })} options={[{ value: "up", label: "Standing" }, { value: "flat", label: "Lying flat" }]} />
+          </Field>
+          {([
+            ["along", "Along the body", "lengths", -1, 2.5, 0.05],
+            ["up", "Height", "of its height", -0.6, 0.8, 0.02],
+            ["across", "Side to side", "of its width", -0.8, 0.8, 0.02],
+            ["length", "Size", "heights", 0.1, 4, 0.05],
+            ["turn", "Turn", "°", 0, 180, 5],
+          ] as const).map(([k, label, unit, min, max, step]) => (
+            <Slider key={k} label={label} unit={unit} value={rake[k]} min={min} max={max} step={step} origin={LOOK.rake[k]} onLive={(v) => set({ rake: { ...rake, [k]: v } })} onCommit={(v) => set({ rake: { ...rake, [k]: v } })} />
+          ))}
           <button className="link quiet" onClick={() => set({ rake: LOOK.rake, count: LOOK.count })}>Put the rake back</button>
         </>
       )}
@@ -319,7 +330,8 @@ function View({ look }: { look: Look }) {
           <Switch size="sm" placement="end" label="Contour bands" description="Even steps with lines between them" checked={look.bands} onChange={(e) => set({ bands: e.target.checked })} />
         </>
       )}
-      <Switch size="sm" placement="end" label="Pressure on the surface" description="Cp: blue pulls, red pushes" checked={look.skin} onChange={(e) => set({ skin: e.target.checked })} />
+      <Switch size="sm" placement="end" label="Colour the surface" description={look.skinOf === "speed" ? "Air speed just off it: where the air speeds up and stalls" : "Cp: blue pulls, red pushes"} checked={look.skin} onChange={(e) => set({ skin: e.target.checked })} />
+      {look.skin && <SegmentedControl aria-label="What the surface shows" size="sm" fullWidth value={look.skinOf} onChange={(v) => set({ skinOf: v as "pressure" | "speed" })} options={[{ value: "pressure", label: "Pressure" }, { value: "speed", label: "Air speed" }]} />}
       <Switch size="sm" placement="end" label="Vortex cores" description="Where the air spins more than it shears (Q)" checked={look.cores} onChange={(e) => set({ cores: e.target.checked })} />
       {look.cores && <Slider label="How much to show" unit="%" value={Math.round(look.core * 100)} min={0} max={100} step={5} onLive={(v) => set({ core: v / 100 })} onCommit={(v) => set({ core: v / 100 })} />}
     </>

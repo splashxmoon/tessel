@@ -22,12 +22,15 @@ pub struct Near {
     pub out: P,
 }
 
-/// A body's triangles, filed by the boxes of a grid they come near.
+/// A body's triangles, filed by the small boxes of a grid they pass through.
 pub struct Wall {
     tris: Vec<[P; 3]>,
     normal: Vec<P>,
+    /// Each triangle's bounds, to pass over the far ones cheaply.
+    bounds: Vec<[P; 2]>,
     lo: P,
     size: f32,
+    reach: f32,
     boxes: HashMap<[i32; 3], Vec<u32>>,
 }
 
@@ -43,6 +46,15 @@ fn cross(a: P, b: P) -> P {
         a[2] * b[0] - a[0] * b[2],
         a[0] * b[1] - a[1] * b[0],
     ]
+}
+/// The squared distance from p to a box.
+fn gap2(p: P, [lo, hi]: [P; 2]) -> f32 {
+    (0..3)
+        .map(|k| {
+            let d = (lo[k] - p[k]).max(p[k] - hi[k]).max(0.0);
+            d * d
+        })
+        .sum()
 }
 fn along(a: P, d: P, t: f32) -> P {
     [a[0] + d[0] * t, a[1] + d[1] * t, a[2] + d[2] * t]
@@ -100,26 +112,37 @@ impl Wall {
         let mut lo = [f32::MAX; 3];
         for p in tris.iter().flatten() {
             for k in 0..3 {
-                lo[k] = lo[k].min(p[k] - reach);
+                lo[k] = lo[k].min(p[k]);
             }
         }
+        // Boxes half the reach across: a fine mesh puts few triangles in each,
+        // and a search ring by ring from a point stops as soon as no box left
+        // can hold anything nearer.
+        let bounds = tris
+            .iter()
+            .map(|[a, b, c]| {
+                [
+                    std::array::from_fn(|k| a[k].min(b[k]).min(c[k])),
+                    std::array::from_fn(|k| a[k].max(b[k]).max(c[k])),
+                ]
+            })
+            .collect();
         let mut wall = Wall {
             tris,
             normal,
+            bounds,
             lo,
-            size: reach,
+            size: reach / 2.0,
+            reach,
             boxes: HashMap::new(),
         };
         for (t, tri) in wall.tris.iter().enumerate() {
             let (mut a, mut b) = ([i32::MAX; 3], [i32::MIN; 3]);
             for p in tri {
-                let (l, h) = (
-                    wall.cell(along(*p, [1.0; 3], -reach)),
-                    wall.cell(along(*p, [1.0; 3], reach)),
-                );
+                let c = wall.cell(*p);
                 for k in 0..3 {
-                    a[k] = a[k].min(l[k]);
-                    b[k] = b[k].max(h[k]);
+                    a[k] = a[k].min(c[k]);
+                    b[k] = b[k].max(c[k]);
                 }
             }
             for z in a[2]..=b[2] {
@@ -139,44 +162,65 @@ impl Wall {
 
     /// The surface near `p`, if it is within reach.
     pub fn near(&self, p: P) -> Option<Near> {
-        let list = self.boxes.get(&self.cell(p))?;
-        let (mut best, mut at, mut gap) = (f32::MAX, [0.0; 3], 0.0f32);
-        let mut side = 1.0f32;
-        for &t in list {
-            let q = nearest(p, self.tris[t as usize]);
-            let d = sub(p, q);
-            let dd = dot(d, d);
-            // Ties are corners and edges shared by several triangles: the one
-            // that faces the point most squarely tells the side best.
-            let face = dot(d, self.normal[t as usize]);
-            let square = if dd > 0.0 {
-                face.abs() / dd.sqrt()
-            } else {
-                1.0
-            };
-            if dd < best * (1.0 - 1e-5) || (dd <= best * (1.0 + 1e-5) && square > gap) {
-                (best, at, gap) = (dd, q, square);
-                side = if face < 0.0 { -1.0 } else { 1.0 };
+        let c = self.cell(p);
+        // Nothing beyond reach counts.
+        let (mut best, mut at, mut gap, mut side, mut which) =
+            (self.reach * self.reach, [0.0; 3], 0.0f32, 1.0f32, None);
+        let rings = (self.reach / self.size).ceil() as i32 + 1;
+        for r in 0..=rings {
+            // Every box on ring r is at least r - 1 boxes from p.
+            let close = (r - 1).max(0) as f32 * self.size;
+            if close * close > best {
+                break;
+            }
+            for z in -r..=r {
+                for y in -r..=r {
+                    for x in -r..=r {
+                        if x.abs().max(y.abs()).max(z.abs()) != r {
+                            continue;
+                        }
+                        let b = [c[0] + x, c[1] + y, c[2] + z];
+                        let lo: P = std::array::from_fn(|k| self.lo[k] + b[k] as f32 * self.size);
+                        if gap2(p, [lo, along(lo, [1.0; 3], self.size)]) > best {
+                            continue;
+                        }
+                        let Some(list) = self.boxes.get(&b) else {
+                            continue;
+                        };
+                        for &t in list {
+                            if gap2(p, self.bounds[t as usize]) > best {
+                                continue;
+                            }
+                            let q = nearest(p, self.tris[t as usize]);
+                            let d = sub(p, q);
+                            let dd = dot(d, d);
+                            if dd > best * (1.0 + 1e-5) {
+                                continue;
+                            }
+                            // Ties are corners and edges shared by several
+                            // triangles: the one that faces the point most
+                            // squarely tells the side best.
+                            let face = dot(d, self.normal[t as usize]);
+                            let square = if dd > 0.0 {
+                                face.abs() / dd.sqrt()
+                            } else {
+                                1.0
+                            };
+                            if dd < best * (1.0 - 1e-5) || square > gap {
+                                (best, at, gap, which) = (dd, q, square, Some(t));
+                                side = if face < 0.0 { -1.0 } else { 1.0 };
+                            }
+                        }
+                    }
+                }
             }
         }
-        if best == f32::MAX {
-            return None;
-        }
+        let t = which?;
         let dist = best.sqrt();
         let out = if dist > 1e-5 {
             sub(p, at).map(|v| v * side / dist)
         } else {
             // On the surface itself: the face's own way out.
-            let t = list
-                .iter()
-                .min_by(|a, b| {
-                    let d = |t: &u32| {
-                        let q = nearest(p, self.tris[*t as usize]);
-                        dot(sub(p, q), sub(p, q))
-                    };
-                    d(a).total_cmp(&d(b))
-                })
-                .copied()?;
             self.normal[t as usize]
         };
         Some(Near {

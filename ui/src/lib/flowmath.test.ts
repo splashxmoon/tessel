@@ -131,34 +131,6 @@ test("colours and scales", () => {
   assert.deepEqual([F.short(-0.5), F.short(12.345), F.short(1234.5), F.short(0.01234), F.short(0)], ["−0.5", "12.3", "1235", "0.0123", "0"]);
 });
 
-/** A box from -5 to 5 on every axis, as triangles turned outwards. */
-function box(): Float32Array {
-  const c = (i: number): F.V3 => [i & 1 ? 5 : -5, i & 2 ? 5 : -5, i & 4 ? 5 : -5];
-  const quads = [[0, 2, 3, 1], [4, 5, 7, 6], [0, 1, 5, 4], [2, 6, 7, 3], [0, 4, 6, 2], [1, 3, 7, 5]];
-  return new Float32Array(quads.flatMap(([a, b, c2, d]) => [a, b, c2, a, c2, d].flatMap(c)));
-}
-
-test("the wall knows inside from outside and which way is out", () => {
-  const w = new F.Wall(box(), 4);
-  const top = w.near([1, 1, 7])!;
-  near(top.dist, 2, 1e-5); near(top.out[2], 1, 1e-5);
-  const inside = w.near([0, 4, 0])!;
-  near(inside.dist, -1, 1e-5); near(inside.out[1], 1, 1e-5);
-  assert.equal(w.near([0, 0, 30]), null);
-});
-
-test("with the wall a line slides round the real body, which the grid missed", () => {
-  // Air slanting into a box the coarse grid never saw.
-  const g = grid([30, 30, 12], 2, [-30, -30, -11], () => [0.95, 0.31, 0]);
-  const inside = (l: Float32Array) => { for (let i = 0; i < l.length; i += 4) if (Math.max(Math.abs(l[i]), Math.abs(l[i + 1]), Math.abs(l[i + 2])) < 5 - 1e-4) return true; return false; };
-  const seed: F.V3 = [-14, -4, 0];
-  assert.ok(inside(F.trace(g, seed)), "without the wall the line should cross the box");
-  const l = F.trace(g, seed, undefined, new F.Wall(box(), 4));
-  assert.ok(!inside(l), "with the wall the line stays outside");
-  // And it gets past: it ends beyond the box, not stuck on its face.
-  assert.ok(l[l.length - 4] > 5 || l[l.length - 3] > 5, `ends at ${l[l.length - 4]}, ${l[l.length - 3]}`);
-});
-
 test("the height slice runs from the bottom of the build to its top", () => {
   // A car 160 x 66 x 54 mm on the floor, in 5 mm cells, as Normal detail gives it.
   const g = grid([48, 24, 18], 5, [-117.5, -57.5, -2.5], () => [1, 0, 0], (x, y, z) => Math.abs(x) < 80 && Math.abs(y) < 33 && z > 0 && z < 54);

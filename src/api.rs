@@ -83,6 +83,9 @@ struct Flow {
 #[derive(Default)]
 struct Chat {
     running: bool,
+    /// Which run is the current one: a stopped run may still be finishing a
+    /// step, and nothing it says after that counts.
+    run: u64,
     status: String,
     /// How long the agent has been at its status, and how much it has thought.
     clock: String,
@@ -500,7 +503,10 @@ impl App {
             "sign_in" => agent::sign_in(&arg::<String>(a, "tool")?, &arg::<String>(a, "dir")?)
                 .map(|_| Value::Null),
             "ask" => self.start_chat(a),
-            "ask_stop" => Ok(json!(lock(&self.chat_stop).store(true, Ordering::Relaxed))),
+            "ask_stop" => {
+                self.stop_chat();
+                Ok(Value::Null)
+            }
             "attach" => {
                 let data = from_base64(&arg::<String>(a, "data")?);
                 let kept = attach::keep(&self.attachments(), &arg::<String>(a, "name")?, &data)?;
@@ -570,6 +576,40 @@ impl App {
             return std::fs::read(p).map_err(|e| e.to_string());
         }
         let mut out = Vec::new();
+        // "rake:" and its two ends and line count: the lines through it, kept
+        // to the real surface, as "streamlines" sends them.
+        if let Some(r) = name.strip_prefix("rake:") {
+            let v: Vec<f32> = r.split(',').filter_map(|v| v.parse().ok()).collect();
+            let [ax, ay, az, bx, by, bz, n] = v[..] else {
+                return Err("A rake needs two ends and a count.".into());
+            };
+            let (f, mesh) = {
+                let s = lock(&self.flow);
+                (s.field.clone().ok_or("No airflow yet.")?, s.mesh.clone())
+            };
+            let n = (n as usize).clamp(1, 400);
+            let seeds: Vec<[f32; 3]> = (0..n)
+                .map(|i| {
+                    let t = if n > 1 {
+                        i as f32 / (n - 1) as f32
+                    } else {
+                        0.5
+                    };
+                    [ax + (bx - ax) * t, ay + (by - ay) * t, az + (bz - az) * t]
+                })
+                .collect();
+            let wall = mesh.map(|m| crate::wall::Wall::new(&m, f.cell));
+            let lines: Vec<_> = cfd::paths_through(&f, wall.as_ref(), &seeds)
+                .into_iter()
+                .filter(|l| l.len() >= 2)
+                .collect();
+            out.extend((lines.len() as u32).to_le_bytes());
+            for l in lines {
+                out.extend((l.len() as u32).to_le_bytes());
+                floats(&mut out, l.into_iter().flatten());
+            }
+            return Ok(out);
+        }
         match name {
             // parts, then each as put() writes it
             "mesh" | "live" => {
@@ -702,7 +742,7 @@ impl App {
                     )
                 };
                 // Along the real surface, not the grid's cubes of it.
-                let wall = mesh.map(|m| crate::wall::Wall::new(&m, 2.0 * f.cell));
+                let wall = mesh.map(|m| crate::wall::Wall::new(&m, f.cell));
                 let lines = cfd::streamlines_along(&f, wall.as_ref(), &dir, 150);
                 out.extend((lines.len() as u32).to_le_bytes());
                 for l in lines {
@@ -887,7 +927,7 @@ impl App {
             Some(what) => format!("{request}\n\n(Chosen on screen as they asked: {what}.)"),
             None => request.clone(),
         };
-        let (history, files) = {
+        let (history, files, run) = {
             let mut c = lock(&self.chat);
             if c.running {
                 return Err("The agent is still working on the last request.".into());
@@ -923,8 +963,10 @@ impl App {
             k.talk.push((Who::You, said));
             let _ = c.chats.keep();
             c.running = true;
+            c.run += 1;
             c.status = "Starting".into();
-            (old, files)
+            let run = c.run;
+            (old, files, run)
         };
         let stop = renew(&self.chat_stop);
         let app = self.clone();
@@ -970,14 +1012,23 @@ impl App {
                         if let Event::Script(_) = e {
                             live.settle(std::time::Duration::from_secs(8), &stop);
                         }
-                        app.hear(e, &live)
+                        app.hear(e, &live, run)
                     })
                 });
                 live.close();
                 r
             });
-            *lock(&app.live) = None;
+            {
+                let mut l = lock(&app.live);
+                if l.as_ref().is_some_and(|l| Arc::ptr_eq(l, &live)) {
+                    *l = None;
+                }
+            }
             let mut c = lock(&app.chat);
+            // Stopped: the chat was closed then, and may have moved on since.
+            if c.run != run || !c.running {
+                return;
+            }
             c.running = false;
             c.draw = None;
             c.typing.clear();
@@ -999,12 +1050,45 @@ impl App {
         Ok(Value::Null)
     }
 
+    /// Stop the agent and close its turn at once. Its tools may take a few
+    /// seconds to notice (a long build step cannot be cut short), but the
+    /// chat is free again straight away and the run's late words are dropped.
+    fn stop_chat(&self) {
+        let mut c = lock(&self.chat);
+        lock(&self.chat_stop).store(true, Ordering::Relaxed);
+        if !c.running {
+            return;
+        }
+        c.running = false;
+        c.draw = None;
+        c.typing.clear();
+        c.sketching.clear();
+        c.kind = "";
+        c.status.clear();
+        c.clock.clear();
+        c.chats
+            .work()
+            .items
+            .push(json!({"kind": "error", "text": "Stopped."}));
+        c.chats.end();
+        drop(c);
+        // The model it was writing stops showing too.
+        if let Some(l) = lock(&self.live).take() {
+            l.close();
+        }
+    }
+
     fn live(&self) -> Option<Arc<Live>> {
         lock(&self.live).clone()
     }
 
-    fn hear(&self, e: Event, live: &Live) {
+    fn hear(&self, e: Event, live: &Live, run: u64) {
         let mut c = lock(&self.chat);
+        // A stopped run finishing its step says nothing more, and least of
+        // all puts its model in place of the one on show.
+        if c.run != run || !c.running {
+            return;
+        }
         match e {
             Event::Status(s) => {
                 // A new turn: nothing is being written yet.
@@ -1842,18 +1926,57 @@ mod tests {
     }
 
     #[test]
+    fn stop_frees_the_chat_at_once_and_drops_what_the_run_says_after() {
+        let a = app();
+        let run = {
+            let mut c = lock(&a.chat);
+            c.running = true;
+            c.run += 1;
+            c.status = "Building".into();
+            c.run
+        };
+        let live = Live::default();
+        a.call("ask_stop", &json!({})).unwrap();
+        let (rev, items) = {
+            let mut c = lock(&a.chat);
+            assert!(!c.running && c.status.is_empty());
+            let items = c.chats.work().items.clone();
+            assert_eq!(items.last().unwrap()["text"], "Stopped.");
+            (c.script_rev, items.len())
+        };
+        // The run was in the middle of a long build; it ends and speaks up.
+        a.hear(Event::Script("box(9, 9, 9)".into()), &live, run);
+        a.hear(Event::Say(Who::Designer, "Here it is.".into()), &live, run);
+        a.hear(Event::Status("Round 2".into()), &live, run);
+        let mut c = lock(&a.chat);
+        assert_eq!(
+            c.script_rev, rev,
+            "a stopped run must not replace the model"
+        );
+        assert_eq!(c.chats.work().items.len(), items);
+        assert!(c.status.is_empty() && !c.running);
+    }
+
+    #[test]
     fn the_window_follows_a_script_being_written() {
         let a = app();
         let live = Arc::new(Live::default());
         *lock(&a.live) = Some(live.clone());
+        let run = {
+            let mut c = lock(&a.chat);
+            c.running = true;
+            c.run += 1;
+            c.run
+        };
         assert!(a.bin("live").is_err());
         let stop = Arc::new(AtomicBool::new(false));
         std::thread::scope(|t| {
             t.spawn(|| live.run(&stop));
-            a.hear(Event::Typing("A box.".into()), &live);
+            a.hear(Event::Typing("A box.".into()), &live, run);
             a.hear(
                 Event::Live("rhai", "let a = box(9, 9, 9);\nlet b = sph".into()),
                 &live,
+                run,
             );
             live.settle(std::time::Duration::from_secs(9), &stop);
             let c = a.call("poll", &json!({"chat": 0})).unwrap()["chat"].clone();
@@ -1872,7 +1995,7 @@ mod tests {
             // Frame 1, part 0 active, one part; its mesh follows its colour and name.
             assert_eq!([u(0), u(1), u(2), u(7)], [1, 0, 1, 1]);
             assert_eq!(u(8), 36, "corners of a box");
-            a.hear(Event::Status("Looking".into()), &live);
+            a.hear(Event::Status("Looking".into()), &live, run);
             assert!(a.call("poll", &json!({"chat": 0})).unwrap()["chat"]["live"].is_null());
             live.close();
         });
