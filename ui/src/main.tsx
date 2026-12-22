@@ -2,6 +2,7 @@ import { createRoot } from "react-dom/client";
 import { App } from "./App";
 import "./styles.css";
 import "./design.css";
+import "./chats.css";
 
 // Development only: #hold keeps the page "loading" for a while, for pictures.
 if (import.meta.env.DEV && location.hash.includes("hold")) {

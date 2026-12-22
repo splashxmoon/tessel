@@ -8,6 +8,7 @@ import { SegmentedControl } from "@/components/ui/segmented-control";
 import { Spinner } from "@/components/ui/spinner";
 import { Tooltip } from "@/components/ui/tooltip";
 import { Chat, type Queued } from "@/components/Chat";
+import { useDrafts } from "@/components/Chats";
 import { attach, attachPicture, MOST } from "@/lib/attach";
 import { cap, DesignPanel, type Tab, type Version } from "@/components/DesignPanel";
 import { FlowPanel, type Flags, type Run } from "@/components/FlowPanel";
@@ -102,7 +103,7 @@ export function App() {
   const [saved, setSaved] = useState<string | null>(null);
   const [recent, setRecent] = useState<string[]>(() => recall("recent", []));
   const [runs, setRuns] = useState<Run[]>([]);
-  const [queued, setQueued] = useState<Queued | null>(null);
+  const [queued, setQueued] = useState<Queued[]>([]);
   const [files, setFiles] = useState<Attached[]>([]);
   const [adding, setAdding] = useState(0);
   const [skills, setSkills] = useState<Skill[]>([]);
@@ -122,7 +123,7 @@ export function App() {
   const [plan, setPlan] = useState<string | null>(null);
   const host = useRef<HTMLDivElement>(null);
   const view = useRef<Viewport | null>(null);
-  const live = useRef({ mode: "design" as Mode, tools: null as Tools | null, menu: (_i: number, _x: number, _y: number) => {}, handle: (_k: Handle, _v: [number, number, number], _d: boolean) => {}, script: "", prefs: DEFAULTS, rev: 0, items: 0, chatRev: 0, field: 0, flowing: false, slicing: false, polling: false, drawn: 0, frame: 0, shown: false, phase: "", name: "Claude", asked: "", line: "", version: "", tested: "" });
+  const live = useRef({ mode: "design" as Mode, tools: null as Tools | null, menu: (_i: number, _x: number, _y: number) => {}, handle: (_k: Handle, _v: [number, number, number], _d: boolean) => {}, script: "", prefs: DEFAULTS, rev: 0, items: 0, chatRev: 0, field: 0, flowing: false, slicing: false, polling: false, drawn: 0, frame: 0, shown: false, phase: "", name: "Claude", asked: "", line: "", version: "", tested: "", chat: "" });
   /** The agent's drawing as it grows, one command at a time. */
   const sketch = useRef<{ engine: Engine; text: string; at: number; whole: boolean } | null>(null);
   live.current.script = script;
@@ -383,7 +384,8 @@ export function App() {
     if (l.polling) return;
     l.polling = true;
     try {
-      const p = await call<Poll>("poll", { chat: l.items });
+      const p = await call<Poll>("poll", { chat: l.items, of: l.chat });
+      l.chat = p.chat.id;
       setPoll(p);
       const c = p.chat;
       if (c.running) {
@@ -454,6 +456,8 @@ export function App() {
       }
     } catch { /* the next look tries again */ } finally { l.polling = false; }
   }, [load, build, say, engine]);
+  /** Another chat is on show: fetch it now, not at the next look. */
+  const turned = useCallback(async () => { while (live.current.polling) await new Promise((r) => setTimeout(r, 20)); await look(); }, [look]);
   const active = !!(poll?.chat.running || poll?.flow.running || poll?.slice.running || poll?.printer.busy);
   useEffect(() => { void look(); }, [look]);
   useEffect(() => {
@@ -509,19 +513,20 @@ export function App() {
     await look();
   });
   const flow = (over: Partial<Prefs["flow"]> = {}) => attempt(async () => { await call("flow", { settings: { ...prefs.flow, ...over } }); await look(); });
-  const ask = (t: string, files: Attached[] = []) => attempt(async () => {
+  const ask = (t: string, files: Attached[] = [], chat = live.current.chat) => attempt(async () => {
     const drawing = mode === "draft" ? engine.describe() : null;
     Object.assign(live.current, { frame: 0, phase: "", asked: t.split("\n")[0].slice(0, 60) });
     const account = accounts?.find((a) => a.id === prefs.account);
-    await call("ask", { text: t, script, drawing, account, model: prefs.model, review: prefs.review, web: prefs.web, skillsOff: prefs.skillsOff, files, machine: prefs.machine, material: prefs.material });
+    await call("ask", { chat, text: t, script, drawing, account, model: prefs.model, review: prefs.review, web: prefs.web, skillsOff: prefs.skillsOff, files, machine: prefs.machine, material: prefs.material });
     await look();
   });
   const locked = !!poll?.chat.running;
+  const drafts = useDrafts(poll?.chat.id ?? "", draft, setDraft, files, setFiles);
   const account = accounts?.find((a) => a.id === prefs.account);
   live.current.name = account?.tool === "codex" ? "Codex" : "Claude";
-  useEffect(() => { if (!locked && queued) { setQueued(null); void ask(queued.text, queued.files); } }, [locked, queued]); // eslint-disable-line
+  useEffect(() => { if (!locked && queued.length) { const [q, ...rest] = queued; setQueued(rest); void ask(q.text, q.files, q.chat); } }, [locked, queued]); // eslint-disable-line
   /** Stop means stop: what was waiting goes back in the box. */
-  const stop = () => { if (queued) { setDraft(queued.text); setFiles((l) => [...queued.files, ...l]); setQueued(null); } void call("ask_stop"); };
+  const stop = () => { queued.forEach(drafts.back); setQueued([]); void call("ask_stop"); };
   useEffect(() => { if (account) void call<Skill[]>("skills", { dir: account.dir }).then(setSkills, () => {}); }, [account?.id]); // eslint-disable-line
   /** Read files one after another; each shows as soon as it is in. */
   const gather = async (jobs: (() => Promise<Attached>)[]) => {
@@ -719,6 +724,8 @@ export function App() {
 
   const actions = useMemo<Action[]>(() => !asking ? [] : [
     { group: "Do", label: "Ask the agent", icon: Icons.spark, keys: "⌘J", words: "chat claude codex", run: write },
+    { group: "Do", label: "New chat", icon: Icons.plus, words: "agent conversation", run: () => void attempt(async () => { await call("chat_new"); await turned(); write(); }) },
+    { group: "Do", label: "Past chats", icon: Icons.search, words: "agent conversation history find", run: () => { setPanels({ showLeft: true }); setTimeout(() => document.getElementById("past-chats")?.click(), 80); } },
     { group: "Do", label: "Slice for printing", icon: Icons.layers, off: !model || locked, run: () => { setMode("print"); void slice(); } },
     { group: "Do", label: "Run the wind tunnel", icon: Icons.wind, words: "airflow cfd drag", off: !model || locked, run: () => { setMode("flow"); void flow(); } },
     { group: "Do", label: "Measure", icon: Icons.ruler, keys: "M", words: "distance", off: mode === "draft", run: () => setEyes({ measure: true }) },
@@ -830,8 +837,7 @@ export function App() {
       </nav>
 
       {panels.showLeft && <><Chat items={items} chat={poll?.chat ?? null} accounts={accounts} prefs={prefs} setPrefs={setPrefs} flat={flat} draft={draft} setDraft={setDraft}
-        onAsk={ask} files={files} setFiles={setFiles} adding={adding} onAttach={addFiles} onShot={shoot} skills={skills} onStop={stop} onAccounts={() => setShowAccounts(true)} queued={queued} setQueued={setQueued} ideas={ideas} onCopy={(t) => copy(t, "Message")} onHide={() => setPanels({ showLeft: false })}
-        onClear={() => void call("chat_clear").then(() => { live.current.items = 0; setItems([]); })} />
+        onAsk={ask} files={files} setFiles={setFiles} adding={adding} onAttach={addFiles} onShot={shoot} skills={skills} onStop={stop} onAccounts={() => setShowAccounts(true)} queued={queued} setQueued={setQueued} script={script} onTurn={turned} say={say} onModel={(src, title) => { example({ name: `From the chat "${title}"`, script: src }); setMode("design"); say("The model from that chat is back. Undo returns to the one you had."); }} ideas={ideas} onCopy={(t) => copy(t, "Message")} onHide={() => setPanels({ showLeft: false })} />
         <Edge side="left" width={left} min={290} max={Math.min(560, vw - space.right - 460)} usual={PANELS.left} onWidth={(left, done) => { setSizing(!done); setPanels({ left }, done); }} /></>}
       {panels.showRight && <Edge side="right" width={right} min={wide ? 340 : 298} max={Math.min(760, vw - space.left - 460)} usual={wide ? PANELS.wide : PANELS.right} onWidth={(w, done) => { setSizing(!done); setPanels(wide ? { wide: w } : { right: w }, done); }} />}
 
@@ -860,7 +866,7 @@ export function App() {
 
       {mode === "design" && <Ribbon t={tools} locked={locked || !model} />}
       <div className="tools" data-flat={flat || undefined}>
-        {locked && poll && <LiveBar poll={poll} name={live.current.name} items={items} onStop={stop} />}
+        {locked && poll && <LiveBar poll={poll} name={live.current.name} items={poll.chat.work?.id === poll.chat.id ? items : []} onStop={stop} />}
         {mode === "print" && layers > 0 && !locked && <LayerBar layers={layers} layer={layer} height={prefs.slice.layer} setLayer={(n) => { setLayerState(n); view.current?.setLayer(n); }} />}
         {mode === "design" && !locked && model && (tools.tool ? <ToolBar key={tools.tool.id} t={tools} unit={unit} /> : (tools.chosen || tools.spots.length > 0) && <ChosenBar t={tools} unit={unit} handle={handle} setHandle={setHandle} drag={grab} onAsk={write} />)}
         {mode === "design" && sel.length > 0 && !tools.owns && !locked && model && <PartBar parts={parts} sel={sel} handle={handle} setHandle={setHandle} snap={snap} setSnap={setSnap} unit={unit} drag={grab} view={view.current} locked={locked} color={sel.length === 1 ? model.parts[sel[0]]?.color ?? null : null} />}

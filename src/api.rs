@@ -2,6 +2,7 @@
 //! Long work runs on its own thread; the interface polls for progress.
 use crate::agent::{self, Account, Event, Who, Workshop};
 use crate::attach::{self, Attachment};
+use crate::chats::Chats;
 use crate::live::Live;
 use crate::mesh::Mesh;
 use crate::print::{self, Check, MACHINES, MATERIALS, machine, material};
@@ -60,8 +61,7 @@ struct Flow {
 struct Chat {
     running: bool,
     status: String,
-    items: Vec<Value>,
-    talk: Vec<(Who, String)>,
+    chats: Chats,
     /// Bumped with each model an agent makes, so the editor picks it up.
     script_rev: u64,
     script: String,
@@ -116,7 +116,7 @@ fn renew(m: &Mutex<Arc<AtomicBool>>) -> Arc<AtomicBool> {
     *g = Arc::new(AtomicBool::new(false));
     g.clone()
 }
-fn write(path: &Path, data: &[u8]) -> Result<(), String> {
+pub(crate) fn write(path: &Path, data: &[u8]) -> Result<(), String> {
     // Whole or not at all: never leave half a project behind.
     let tmp = path.with_extension("tessel-part");
     std::fs::write(&tmp, data)
@@ -169,24 +169,10 @@ impl App {
             p.access_code = (secrets.get)(&p.serial).unwrap_or_default();
         }
         // The conversation goes on where it was left.
-        let mut chat = Chat::default();
-        if let Some((items, talk)) = std::fs::read(dir.join("chat.json"))
-            .ok()
-            .and_then(|b| serde_json::from_slice(&b).ok())
-        {
-            (chat.items, chat.talk) = (items, talk);
-        }
-        // Files picked but never sent have nothing to belong to.
-        let sent = sent_files(&chat.items);
-        for f in std::fs::read_dir(dir.join("attachments"))
-            .into_iter()
-            .flatten()
-            .flatten()
-        {
-            if !sent.iter().any(|s| *s.id == *f.file_name()) {
-                let _ = std::fs::remove_file(f.path());
-            }
-        }
+        let chat = Chat {
+            chats: Chats::start(&dir),
+            ..Default::default()
+        };
         Arc::new(App {
             dir,
             secrets,
@@ -237,6 +223,7 @@ impl App {
     }
 
     pub fn call(self: &Arc<Self>, name: &str, a: &Value) -> Result<Value, String> {
+        let id = || arg::<String>(a, "id");
         match name {
             "start" => {
                 let saved = std::fs::read_to_string(self.dir.join("session.rhai")).ok();
@@ -392,17 +379,18 @@ impl App {
                 let kept = attach::keep(&self.attachments(), &arg::<String>(a, "name")?, &data)?;
                 Ok(json!(kept))
             }
-            "chat_clear" => {
-                let mut c = lock(&self.chat);
-                if !c.running {
-                    c.items.clear();
-                    c.talk.clear();
-                    self.keep_chat(&c);
-                    let _ = std::fs::remove_dir_all(self.attachments());
-                }
-                Ok(Value::Null)
-            }
-            "poll" => Ok(self.poll(a["chat"].as_u64().unwrap_or(0) as usize)),
+            "chats" => Ok(lock(&self.chat)
+                .chats
+                .list(a["find"].as_str().unwrap_or(""))),
+            "chat_new" => Ok(json!(lock(&self.chat).chats.fresh())),
+            "chat_open" => lock(&self.chat).chats.open(&id()?).map(|_| Value::Null),
+            "chat_rename" => (lock(&self.chat).chats)
+                .rename(&id()?, &arg::<String>(a, "title")?)
+                .map(|_| Value::Null),
+            "chat_delete" => lock(&self.chat).chats.delete(&id()?).map(|_| Value::Null),
+            "chat_restore" => lock(&self.chat).chats.restore(&id()?).map(|_| Value::Null),
+            "chat_model" => lock(&self.chat).chats.model(&id()?).map(|s| json!(s)),
+            "poll" => Ok(self.poll(a["chat"].as_u64().unwrap_or(0) as usize, a["of"].as_str())),
             "printer_find" => bambu::discover(4.0).map(|l| json!(l)),
             "printer_connect" => self.printer_connect(a),
             "printer_forget" => {
@@ -663,11 +651,6 @@ impl App {
         self.dir.join("attachments")
     }
 
-    fn keep_chat(&self, c: &Chat) {
-        let data = json!([c.items, c.talk]).to_string();
-        let _ = write(&self.dir.join("chat.json"), data.as_bytes());
-    }
-
     fn start_chat(self: &Arc<Self>, a: &Value) -> Result<Value, String> {
         let request: String = arg(a, "text")?;
         let script: String = arg(a, "script")?;
@@ -693,9 +676,13 @@ impl App {
             if c.running {
                 return Err("The agent is still working on the last request.".into());
             }
-            let old = c.talk.clone();
+            c.chats.begin(a["chat"].as_str().unwrap_or(""))?;
+            let k = c.chats.work();
+            k.script = script.clone();
+            let old = k.talk.clone();
             // What came with earlier messages can still be asked about.
-            let mut files: Vec<_> = sent_files(&c.items)
+            let mut files: Vec<_> = k
+                .files()
                 .into_iter()
                 .filter(|f| !fresh.iter().any(|n| n.id == f.id))
                 .collect();
@@ -711,16 +698,16 @@ impl App {
                     })
                 })
                 .collect();
-            c.running = true;
-            c.status = "Starting".into();
-            c.items
+            k.items
                 .push(json!({"kind": "say", "who": "You", "text": request, "files": a["files"]}));
             let mut said = request.clone();
             for f in &fresh {
                 said.push_str(&format!("\n(attached {})", f.name));
             }
-            c.talk.push((Who::You, said));
-            self.keep_chat(&c);
+            k.talk.push((Who::You, said));
+            let _ = c.chats.keep();
+            c.running = true;
+            c.status = "Starting".into();
             (old, files)
         };
         let stop = renew(&self.chat_stop);
@@ -780,20 +767,16 @@ impl App {
             c.sketching.clear();
             c.kind = "";
             c.status.clear();
-            // A step cut short must not keep spinning.
-            for i in c.items.iter_mut().filter(|i| i["state"] == "running") {
-                i["state"] = json!("error");
-                i["error"] = json!("Stopped before it finished.");
-            }
+            let k = c.chats.work();
             match r {
                 Ok(text) => {
-                    c.talk.push((Who::Designer, text.clone()));
-                    c.items
+                    k.talk.push((Who::Designer, text.clone()));
+                    k.items
                         .push(json!({"kind": "say", "who": Who::Designer, "text": text}));
                 }
-                Err(e) => c.items.push(json!({"kind": "error", "text": e})),
+                Err(e) => k.items.push(json!({"kind": "error", "text": e})),
             }
-            app.keep_chat(&c);
+            c.chats.end();
         });
         Ok(Value::Null)
     }
@@ -825,16 +808,17 @@ impl App {
             }
             Event::Say(who, text) => {
                 c.typing.clear();
-                c.talk.push((who, text.clone()));
-                c.items
+                let k = c.chats.work();
+                k.talk.push((who, text.clone()));
+                k.items
                     .push(json!({"kind": "say", "who": who, "text": text}));
             }
-            Event::Step(id, name, summary, input) => c.items.push(json!({
+            Event::Step(id, name, summary, input) => c.chats.work().items.push(json!({
                 "kind": "step", "id": id, "name": name, "summary": summary, "input": input,
                 "state": "running", "at": now_ms(),
             })),
             Event::StepDone(id, ok, summary, output) => {
-                if let Some(i) = c
+                if let Some(i) = (c.chats.work())
                     .items
                     .iter_mut()
                     .rev()
@@ -847,13 +831,15 @@ impl App {
                 }
             }
             Event::Script(s) => {
+                c.chats.work().script = s.clone();
+                let _ = c.chats.keep();
                 c.script = s;
                 c.script_rev += 1;
             }
         }
     }
 
-    fn poll(&self, seen: usize) -> Value {
+    fn poll(&self, seen: usize, of: Option<&str>) -> Value {
         let slice = {
             let s = lock(&self.slice);
             json!({"running": s.running, "error": s.error, "summary": s.print.as_ref().map(|p| p.summary.clone())})
@@ -866,13 +852,21 @@ impl App {
         let chat = {
             let c = lock(&self.chat);
             // Steps change after they appear, so resend from the oldest live one.
-            let changing = c
+            let here = c.chats.here();
+            // Counted in another chat: that one is no longer on show.
+            let seen = if of.is_some_and(|id| id != here.id) {
+                0
+            } else {
+                seen
+            };
+            let changing = here
                 .items
                 .iter()
                 .position(|i| i["state"] == "running")
-                .unwrap_or(c.items.len());
-            let from = seen.min(changing).min(c.items.len());
-            json!({"running": c.running, "status": c.status, "from": from, "items": c.items[from..],
+                .unwrap_or(here.items.len());
+            let from = seen.min(changing).min(here.items.len());
+            json!({"running": c.running, "status": c.status, "from": from, "items": here.items[from..],
+                   "id": here.id, "title": here.name(), "work": c.chats.working(), "news": c.chats.news(),
                    "rev": c.script_rev, "script": if c.script_rev > 0 { Some(&c.script) } else { None },
                    "draw": c.draw.as_ref().map(|(id, s)| json!({"id": id, "script": s})),
                    "typing": c.typing, "kind": c.kind, "sketching": c.sketching,
@@ -1021,7 +1015,7 @@ fn put(out: &mut Vec<u8>, m: &Mesh) {
 fn floats(out: &mut Vec<u8>, v: impl IntoIterator<Item = f32>) {
     v.into_iter().for_each(|x| out.extend(x.to_le_bytes()));
 }
-fn now_ms() -> u64 {
+pub(crate) fn now_ms() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_millis() as u64)
@@ -1118,15 +1112,6 @@ impl Workshop for Shop<'_> {
         lock(&self.app.chat).draw = None;
         Err("The drawing window did not answer.".into())
     }
-}
-
-/// The files sent with the messages of a chat, oldest first.
-fn sent_files(items: &[Value]) -> Vec<Attachment> {
-    items
-        .iter()
-        .filter_map(|i| serde_json::from_value::<Vec<Attachment>>(i["files"].clone()).ok())
-        .flatten()
-        .collect()
 }
 
 fn from_base64(s: &str) -> Vec<u8> {
@@ -1268,9 +1253,11 @@ mod tests {
         assert!(a.bin("file:../chat.json").is_err());
         {
             let mut c = lock(&a.chat);
-            c.items
+            c.chats
+                .work()
+                .items
                 .push(json!({"kind": "say", "who": "You", "text": "", "files": [sent]}));
-            a.keep_chat(&c);
+            c.chats.keep().unwrap();
         }
         let none = Secrets {
             get: Box::new(|_| None),
@@ -1281,35 +1268,6 @@ mod tests {
         let gone = json!({"text": "x", "script": "", "machine": "", "material": "", "files": [unsent],
             "account": {"id": "x", "tool": "claude", "label": "", "dir": "", "ready": true, "detail": ""}});
         assert!(b.call("ask", &gone).unwrap_err().contains("b.txt is gone"));
-        b.call("chat_clear", &json!({})).unwrap();
-        assert!(b.bin(&id(&sent)).is_err());
-    }
-
-    #[test]
-    fn the_chat_is_still_there_after_a_restart() {
-        let a = app();
-        {
-            let mut c = lock(&a.chat);
-            c.items
-                .push(json!({"kind": "say", "who": "You", "text": "a hook"}));
-            c.talk.push((Who::You, "a hook".into()));
-            a.keep_chat(&c);
-        }
-        let again = || {
-            let none = Secrets {
-                get: Box::new(|_| None),
-                set: Box::new(|_, _| Ok(())),
-            };
-            App::new(a.dir.clone(), none)
-        };
-        let b = again();
-        assert_eq!(
-            b.call("poll", &json!({"chat": 0})).unwrap()["chat"]["items"][0]["text"],
-            "a hook"
-        );
-        assert_eq!(lock(&b.chat).talk.len(), 1);
-        b.call("chat_clear", &json!({})).unwrap();
-        assert!(lock(&again().chat).items.is_empty());
     }
 
     #[test]
