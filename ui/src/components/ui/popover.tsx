@@ -300,7 +300,7 @@ const css = /* css */ `
   box-shadow: var(--ui-pop-shadow);
   color: var(--ui-pop-ink);
   font-family: var(--aui-font, "Inter", "InterVariable", ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif);
-  font-size: 13.5px;
+  font-size: var(--t-3, 13px);
   line-height: 20px;
   font-weight: 400;
   text-align: start;
@@ -328,7 +328,7 @@ const css = /* css */ `
 .ui-pop__head { display: grid; gap: 2px; min-width: 0; }
 .ui-pop__head:not(:last-child) { margin-bottom: 14px; }
 .ui-pop__title { margin: 0; font-weight: 500; color: var(--ui-pop-strong); overflow-wrap: anywhere; }
-.ui-pop__desc { margin: 0; font-size: 12.5px; line-height: 17px; color: var(--ui-pop-muted); overflow-wrap: anywhere; }
+.ui-pop__desc { margin: 0; font-size: var(--t-2, 12px); line-height: 17px; color: var(--ui-pop-muted); overflow-wrap: anywhere; }
 
 @keyframes ui-pop-in { from { opacity: 0; transform: scale(0.96) translateY(-4px); } }
 @keyframes ui-pop-in-up { from { opacity: 0; transform: scale(0.96) translateY(4px); } }

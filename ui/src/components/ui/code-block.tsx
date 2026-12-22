@@ -346,7 +346,7 @@ const css = /* css */ `
   background: var(--ui-code-tray);
   color: var(--ui-code-ink);
   font-family: var(--aui-font, "Inter", ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif);
-  font-size: 13.5px;
+  font-size: var(--t-3, 13px);
   line-height: 20px;
   -webkit-font-smoothing: antialiased;
 }
@@ -365,7 +365,7 @@ const css = /* css */ `
   flex: 1;
   min-width: 0;
   overflow: hidden;
-  font-size: 12.5px;
+  font-size: var(--t-2, 12px);
   line-height: 16px;
   font-weight: 500;
   color: var(--ui-code-muted);
@@ -429,7 +429,7 @@ const css = /* css */ `
   margin: 0;
   padding: 12px 0;
   font-family: var(--ui-code-mono);
-  font-size: 12.5px;
+  font-size: var(--t-2, 12px);
   line-height: 20px;
   color: var(--ui-code-ink);
   tab-size: 2;

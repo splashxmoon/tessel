@@ -319,7 +319,7 @@ export function App() {
 
   const wide = mode === "design" && (tab === "script" || tab === "help");
   // The model always keeps some room: panels give way in a small window.
-  const room = vw - 440 - 52, left = panels.showRight ? Math.max(290, Math.min(panels.left, room - 298)) : panels.left;
+  const room = vw - 484 - 52, left = panels.showRight ? Math.max(290, Math.min(panels.left, room - 298)) : panels.left;
   const right = Math.max(298, Math.min(wide ? panels.wide : panels.right, room - (panels.showLeft ? left : 0)));
   const space = { left: panels.showLeft ? left + 26 : 0, right: panels.showRight ? right + 26 : 0 };
   const setPanels = (p: Partial<typeof PANELS>, done = true) => setPanelsState((o) => { const n = { ...o, ...p }; if (done) keep("panels", n); return n; });

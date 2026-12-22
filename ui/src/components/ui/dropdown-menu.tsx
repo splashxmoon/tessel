@@ -460,7 +460,7 @@ function MenuLevel({ id, items, empty, labelledBy, label, onPick, onClose, onBac
                   <span className="ui-dm__text" title={item.label}>
                     {item.label}
                   </span>
-                  {item.description && <span className="ui-dm__desc" title={item.description}>{item.description}</span>}
+                  {item.description && <span className="ui-dm__desc">{item.description}</span>}
                 </span>
                 {item.shortcut && <kbd className="ui-dm__kbd">{item.shortcut}</kbd>}
                 {item.submenu && (
@@ -676,7 +676,7 @@ const css = /* css */ `
   --ui-dm-icon: var(--aui-muted, #8f8f8f);
   --ui-dm-faint: var(--aui-placeholder, #a3a3a3);
   --ui-dm-line: var(--aui-border, #ececec);
-  --ui-dm-glow: #f4f4f5;
+  --ui-dm-glow: var(--hover, #f4f4f5);
   --ui-dm-danger: var(--aui-danger, #d92d20);
   --ui-dm-danger-glow: color-mix(in srgb, var(--aui-red, #f04438) 8%, transparent);
   --ui-dm-shadow: var(--aui-shadow-popover, 0 0 0 1px rgba(0, 0, 0, 0.06), 0 18px 40px -12px rgba(0, 0, 0, 0.18), 0 4px 12px -4px rgba(0, 0, 0, 0.06));
@@ -710,7 +710,7 @@ const css = /* css */ `
   box-shadow: var(--ui-dm-shadow);
   color: var(--ui-dm-ink);
   font-family: var(--aui-font, "Inter", "InterVariable", ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif);
-  font-size: 13.5px;
+  font-size: var(--t-3, 13px);
   line-height: 20px;
   font-weight: 400;
   text-align: start;
@@ -792,8 +792,9 @@ const css = /* css */ `
 
 /* Long names stay on one line – the full name on hover */
 .ui-dm__label { display: grid; flex: 1; gap: 1px; min-width: 0; }
-.ui-dm__text, .ui-dm__desc { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
-.ui-dm__desc { font-size: 12.5px; line-height: 17px; font-weight: 400; color: var(--ui-dm-icon); }
+.ui-dm__text { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+/* A description is there to be read: it takes the lines it needs */
+.ui-dm__desc { font-size: var(--t-2, 12px); line-height: 17px; white-space: normal; overflow-wrap: anywhere; text-wrap: pretty; font-weight: 400; color: var(--ui-dm-icon); }
 
 .ui-dm__kbd { flex: none; padding-left: 16px; font: inherit; font-size: 12px; font-weight: 400; letter-spacing: 0.04em; color: var(--ui-dm-faint); }
 .ui-dm__more, .ui-dm__check { display: grid; flex: none; place-items: center; width: 14px; height: 14px; }
@@ -829,7 +830,7 @@ const css = /* css */ `
   --ui-dm-icon: var(--aui-muted, #8b8b92);
   --ui-dm-faint: var(--aui-placeholder, #5c5c63);
   --ui-dm-line: var(--aui-border, #2a2a2e);
-  --ui-dm-glow: #26262a;
+  --ui-dm-glow: var(--hover, #323237);
   --ui-dm-danger: var(--aui-danger, #ff8a7a);
   --ui-dm-danger-glow: color-mix(in srgb, var(--aui-red, #ff6b5f) 14%, transparent);
   --ui-dm-shadow: var(--aui-shadow-popover, 0 0 0 1px rgba(255, 255, 255, 0.06), 0 18px 40px -12px rgba(0, 0, 0, 0.6));
