@@ -402,7 +402,7 @@ export function App() {
         setFlowRev(l.rev);
       }
       if (p.flow.running && !l.flowing && !l.field) view.current?.setField(null);
-      if (p.flow.running && !l.flowing) l.tested = l.version;
+      if (p.flow.running && !l.flowing) l.tested = l.version === "Where you left off" ? "As opened" : l.version;
       if (l.flowing && !p.flow.running && p.flow.report) {
         const r = p.flow.report, f = l.prefs.flow;
         setRuns((o) => [...o, { cd: r.cd, drag: r.drag_n, lift: r.lift_n, what: `${f.fluid}, ${p.flow.direction}, ${f.speed} m/s`, at: Date.now(), label: l.tested || undefined, area: r.frontal_area_mm2 }].slice(-8));

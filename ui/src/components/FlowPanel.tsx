@@ -42,7 +42,7 @@ const verdict = (cd: number) =>
 
 const force = (n: number) => {
   const a = Math.abs(n);
-  const [k, unit, d] = a >= 1 ? [1, "N", 2] : a >= 0.001 ? [1000, "mN", a >= 0.1 ? 0 : 1] : [1e6, "µN", 0];
+  const [k, unit, d] = a >= 1 ? [1, "N", 2] : a >= 0.001 ? [1000, "mN", a >= 0.01 ? 0 : 1] : [1e6, "µN", 0];
   return { value: n * (k as number), unit: unit as string, digits: d as number };
 };
 const said = (n: number) => { const f = force(n); return `${f.value.toFixed(f.digits).replace("-", "−")} ${f.unit}`; };
@@ -97,7 +97,7 @@ function Result({ r, up }: { r: FlowReport; up: boolean }) {
   const lift = none(r.lift_n) ? "Hardly any" : `${said(Math.abs(r.lift_n))} ${up ? (r.lift_n > 0 ? "to the back" : "to the front") : r.lift_n > 0 ? "up" : "down"}`;
   return (
     <>
-      <div className="drag">
+      <div className="pull">
         <b><NumberTicker value={f.value} format={{ maximumFractionDigits: f.digits }} /> {f.unit}</b>
         <p>of drag, like the weight of {weight(r.drag_n)}</p>
       </div>
@@ -176,7 +176,6 @@ export function FlowPanel({ runs, onForget, prefs, setPrefs, flow, stale, busy, 
           <Switch size="sm" placement="end" label="Run longer" description="Twice the time, for shapes whose drag keeps changing" checked={s.passes > 2} onChange={(e) => set({ passes: e.target.checked ? 4 : 2 })} />
         </Section>
 
-        {flow?.error && !run && <Notice level="bad">{flow.error}</Notice>}
         {run && (
           <div className="running">
             <p><strong>Air is flowing</strong><span>{Math.round(k * 100)}%{left !== null && `, ${left < 60 ? `about ${Math.max(5, Math.ceil(left / 5) * 5)} s` : `about ${Math.ceil(left / 60)} min`} left`}</span></p>
@@ -189,7 +188,7 @@ export function FlowPanel({ runs, onForget, prefs, setPrefs, flow, stale, busy, 
             {stale && <Notice level="warn">The model changed after this run. Run it again for current numbers.</Notice>}
             <Result r={r} up={/z/.test(flow!.direction)} />
             {!r.settled && s.passes <= 2 && <Notice level="warn" action={<button className="link" disabled={busy} onClick={() => { set({ passes: 4 }); onRun({ passes: 4 }); }}>Run longer</button>}>The drag was still changing at the end, so take it as a rough figure.</Notice>}
-            {rough && <p className="note small">Best for comparing shapes. Real air is finer than this grid, so slim shapes show too much drag.</p>}
+            {rough && <p className="note small">Best for comparing shapes. On its own, a slim shape shows more drag here than in real air.</p>}
             <Button variant="secondary" icon={Icons.spark} onClick={onImprove} disabled={busy}>Ask the agent to lower it</Button>
           </Section>
         )}
@@ -218,6 +217,7 @@ export function FlowPanel({ runs, onForget, prefs, setPrefs, flow, stale, busy, 
         )}
       </div>
       <footer className="panel-foot">
+        {flow?.error && !run && <Notice level="bad">{flow.error}</Notice>}
         {run ? <Button variant="secondary" icon={Icons.stop} onClick={onStop}>Stop</Button>
           : <Button icon={Icons.wind} onClick={() => onRun()} disabled={busy}>{r ? "Run again" : "Run wind tunnel"}</Button>}
       </footer>
