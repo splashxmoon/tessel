@@ -21,13 +21,15 @@ export type Look = {
    *  its reach is the body (a little past each side), along the wind it is all that was measured. */
   at: number;
   bands: boolean;
-  /** Pressure on the surface. */
+  /** Colour on the surface. */
   skin: boolean;
+  /** What the surface shows: the pressure on it, or how fast the air runs just off it. */
+  skinOf: "pressure" | "speed";
   cores: boolean;
   /** How much of the spinning air the cores take in, 0 to 1. */
   core: number;
 };
-export const LOOK: Look = { lines: "tubes", seed: "around", count: 48, rake: F.RAKE, slice: "speed", axis: "y", at: 0.5, bands: true, skin: true, cores: false, core: 0.5 };
+export const LOOK: Look = { lines: "tubes", seed: "around", count: 48, rake: F.RAKE, slice: "speed", axis: "y", at: 0.5, bands: true, skin: true, skinOf: "pressure", cores: false, core: 0.5 };
 /** The wind of the run on show, for scales in real units. */
 export type Wind = { speed: number; fluid: string; q: number };
 /** The slice's reach and place in mm along its axis, and which way that is for the wind. */
@@ -120,8 +122,9 @@ export class FlowView {
       }`;
     const head = /* glsl */ `uniform float time; uniform float top; uniform float period; varying float v; varying float s; varying float e; ${COLOURS}`;
     // A tube lit from the eye: bright along its middle, with a pulse that runs with the air.
+    // Sorted with the see-through things, so it comes after the slice (see the plane).
     this.tube = new THREE.ShaderMaterial({
-      uniforms: this.lineU, vertexShader: round, side: THREE.DoubleSide,
+      uniforms: this.lineU, vertexShader: round, side: THREE.DoubleSide, transparent: true,
       fragmentShader: `${head}
         void main() {
           float h = sqrt(max(0.0, 1.0 - e * e)), k = fract(s / period - time * 0.45);
@@ -174,7 +177,10 @@ export class FlowView {
       }),
     );
     this.plane.visible = false;
-    this.plane.renderOrder = 3;
+    // Drawn before the lines: a slice standing in front of them would
+    // otherwise paint over every line just behind it, and they would seem
+    // to vanish into the body.
+    this.plane.renderOrder = 1;
 
     const ink = new THREE.Color(getComputedStyle(stage.host).getPropertyValue("--accent").trim() || "#ef6a47");
     this.rakeLine = new THREE.Line(new THREE.BufferGeometry().setAttribute("position", new THREE.BufferAttribute(new Float32Array(6), 3)), new THREE.LineBasicMaterial({ color: ink, depthTest: false, transparent: true }));
@@ -220,7 +226,7 @@ export class FlowView {
   /** The Airflow tab came to the front, or went away. */
   show(on: boolean) {
     this.on = on;
-    this.u.flowSkin.value = on && this.tex && this.look.skin ? 1 : 0;
+    this.u.flowSkin.value = on && this.tex && this.look.skin ? (this.look.skinOf === "speed" ? 2 : 1) : 0;
     this.legend.hidden = !on || !this.grid;
   }
 
@@ -231,9 +237,13 @@ export class FlowView {
       .replace("#include <common>", "#include <common>\nvarying vec3 vFlowAt; varying vec3 vFlowOut;")
       .replace("#include <begin_vertex>", "#include <begin_vertex>\nvFlowAt = position; vFlowOut = normal;");
     s.fragmentShader = s.fragmentShader
-      .replace("#include <common>", `#include <common>\nprecision highp sampler3D; varying vec3 vFlowAt; varying vec3 vFlowOut; uniform float flowSkin; ${FIELD} ${COLOURS}`)
+      .replace("#include <common>", `#include <common>\nprecision highp sampler3D; varying vec3 vFlowAt; varying vec3 vFlowOut; uniform float flowSkin; uniform float top; ${FIELD} ${COLOURS}`)
       .replace("#include <color_fragment>", `#include <color_fragment>
-        if (flowSkin > 0.5) { vec3 q = vFlowAt + normalize(vFlowOut) * flowCell * 1.5; if (within(q)) diffuseColor.rgb = pow(pressRamp(pressAt(at(q).w)), vec3(2.2)); }`);
+        if (flowSkin > 0.5) {
+          // Read a cell and a half off the surface, where the grid has air rather than body.
+          vec3 q = vFlowAt + normalize(vFlowOut) * flowCell * 1.5;
+          if (within(q)) { vec4 d = at(q); diffuseColor.rgb = pow(flowSkin > 1.5 ? speedRamp(length(d.xyz) / top) : pressRamp(pressAt(d.w)), vec3(2.2)); }
+        }`);
   }
 
   /** The measured flow, as the core packs it, or none. */
@@ -495,12 +505,14 @@ export class FlowView {
     const scale = (name: string, unit: string, stops: Parameters<typeof F.cssRamp>[0], marks: [number, string][], note = "") =>
       `<div class="flow-key"><p><b>${name}</b><span>${unit}</span></p><i style="background:${F.cssRamp(stops)}"></i><ol>${marks.map(([at, text]) => `<li style="left:${at * 100}%">${text}</li>`).join("")}</ol>${note && `<small>${note}</small>`}</div>`;
     const even = (top: number, n = 4): [number, string][] => Array.from({ length: n + 1 }, (_, i) => [i / n, F.short((top * i) / n, top)]);
-    if (l.lines !== "off" || l.slice === "speed" || l.cores) {
-      rows.push(w ? scale("Air speed", "m/s", F.SPEED, even(TOP * w.speed), `Wind ${F.short(w.speed)} m/s, in ${w.fluid}`) : scale("Air speed", "× wind", F.SPEED, even(TOP)));
+    const speedSkin = l.skin && l.skinOf === "speed", pressSkin = l.skin && l.skinOf !== "speed";
+    if (l.lines !== "off" || l.slice === "speed" || l.cores || speedSkin) {
+      const name = speedSkin && l.lines === "off" && l.slice !== "speed" ? "Air speed by the surface" : "Air speed";
+      rows.push(w ? scale(name, "m/s", F.SPEED, even(TOP * w.speed), `Wind ${F.short(w.speed)} m/s, in ${w.fluid}${speedSkin ? ". The surface shows the air just off it." : ""}`) : scale(name, "× wind", F.SPEED, even(TOP)));
     }
-    if (l.skin || l.slice === "pressure") {
+    if (pressSkin || l.slice === "pressure") {
       const pa = (cp: number) => (w ? ` <span>${F.short(cp * w.q, w.q)} Pa</span>` : "");
-      rows.push(scale(l.skin ? "Pressure on the surface" : "Pressure", "Cp", F.PRESSURE, [[0, `−${P_LO}${pa(-P_LO)}`], [0.5, "0"], [1, `+${P_HI}${pa(P_HI)}`]], "Blue pulls, red pushes. Cp is pressure over the wind's own."));
+      rows.push(scale(pressSkin ? "Pressure on the surface" : "Pressure", "Cp", F.PRESSURE, [[0, `−${P_LO}${pa(-P_LO)}`], [0.5, "0"], [1, `+${P_HI}${pa(P_HI)}`]], "Blue pulls, red pushes. Cp is pressure over the wind's own."));
     }
     if (l.slice === "spin") {
       const top = this.u.spinTop.value * (w ? w.speed * 1000 : 1);
