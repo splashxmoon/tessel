@@ -327,7 +327,12 @@ fn whereabouts(p: V3, size: [f64; 3]) -> String {
         (s, "") => format!("at the {s}"),
         (a, b) => format!("at the {a} {b}"),
     };
-    format!("{:.0} mm up, {at}", p[2].max(0.0))
+    if p[2] < 1.0 {
+        // "0 mm up" says nothing.
+        format!("at the very bottom, {at}")
+    } else {
+        format!("{:.0} mm up, {at}", p[2])
+    }
 }
 
 /// How many separate pieces a solid is. The skin of a closed pocket comes
@@ -524,7 +529,7 @@ pub fn check_plate(plate: &Plate, mat: &Material, s: &Settings) -> Check {
             None,
             None,
             if on > 0 {
-                vec![fix("Print what fits now", "copies", 0.0)]
+                vec![fix("Keep what fits", "copies", 0.0)]
             } else {
                 vec![]
             },
@@ -583,7 +588,8 @@ pub fn check_plate(plate: &Plate, mat: &Material, s: &Settings) -> Check {
         }
         contact += foot;
         overhang += hang;
-        let props = hang >= 250.0 && {
+        // Under small ones too, once supports are on: then the slicer decides.
+        let props = (hang >= 250.0 || s.supports && hang >= 30.0) && {
             let faces: Vec<_> = hanging
                 .iter()
                 .map(|c| {
@@ -596,7 +602,7 @@ pub fn check_plate(plate: &Plate, mat: &Material, s: &Settings) -> Check {
         };
         let shaky = foot < 25.0 || tall > 6.0 * foot.sqrt();
         // Only worth looking for a better side when something is wrong.
-        let lay = (props || shaky)
+        let lay = (props && hang >= 250.0 || shaky)
             .then(|| arrange::best(b, &p.choice.turn))
             .filter(|(_, new, now)| *new < now * 0.7)
             .map(|_| fix("Lay on its best side", "lay", p.body as f64));
@@ -704,13 +710,17 @@ pub fn check_plate(plate: &Plate, mat: &Material, s: &Settings) -> Check {
                     Some("overhang"),
                     vec![],
                 );
-            } else if s.supports {
+            } else if s.supports && props {
                 say(
                     "info",
                     "Supports hold the overhangs",
                     is(&format!(
-                        "{:.1} cm² gets props under it. Break them off after printing.",
-                        hang / 100.0
+                        "{} gets props under it. Break them off after printing.",
+                        if hang < 100.0 {
+                            format!("{hang:.0} mm²")
+                        } else {
+                            format!("{:.1} cm²", hang / 100.0)
+                        }
                     )),
                     me,
                     Some("overhang"),
@@ -721,7 +731,8 @@ pub fn check_plate(plate: &Plate, mat: &Material, s: &Settings) -> Check {
                     "info",
                     "Small overhangs",
                     is(&format!(
-                        "{hang:.0} mm² hangs over. Short bridges like slots and holes usually print without supports.{place}"
+                        "{hang:.0} mm² hangs over, the largest {}. Small ones usually print without supports.",
+                        whereabouts(worst.1, p.size)
                     )),
                     me,
                     Some("overhang"),

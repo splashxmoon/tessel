@@ -42,8 +42,8 @@ type Props = {
 const RECIPES: { name: string; about: string; set: Partial<Prefs["slice"]> }[] = [
   { name: "Draft", about: "Quick and rough, to try the fit.", set: { layer: 0.28, walls: 2, infill: 10, shells: 3 } },
   { name: "Normal", about: "Good for most things.", set: { layer: 0.2, walls: 3, infill: 15, shells: 4 } },
-  { name: "Fine", about: "Smooth slopes and curves. Takes nearly twice as long.", set: { layer: 0.12, walls: 3, infill: 15, shells: 6 } },
-  { name: "Strong", about: "Thick walls and more infill, for parts that carry a load.", set: { layer: 0.2, walls: 6, infill: 40, shells: 6 } },
+  { name: "Fine", about: "Smooth curves. Takes nearly twice as long.", set: { layer: 0.12, walls: 3, infill: 15, shells: 6 } },
+  { name: "Strong", about: "Thick walls, more infill. For parts under load.", set: { layer: 0.2, walls: 6, infill: 40, shells: 6 } },
 ];
 const time = (m: number) => (m >= 59.5 ? `${Math.floor(Math.round(m) / 60)} h ${Math.round(m) % 60} min` : `${Math.max(1, Math.round(m))} min`);
 const rgb = (c: Vec3) => `rgb(${c.join(" ")})`;
@@ -65,31 +65,50 @@ export function PrintPanel(p: Props) {
   const done = layers > 0 && !!poll?.slice.summary;
   const result = useRef<HTMLDivElement>(null);
   useEffect(() => { if (layers) result.current?.scrollIntoView({ block: "nearest", behavior: "smooth" }); }, [layers]);
-  // An issue lights up while it is pointed at, or for good once it is pressed.
-  const [held, setHeld] = useState<string | null>(null);
   const issues = plate?.check.issues ?? [];
-  const litBy = (i?: Issue): Lit => (i?.mark && i.piece !== null ? { kind: i.mark, body: i.piece } : null);
-  const id = (i: Issue) => `${i.title}:${i.piece}`;
-  const back = () => p.light(litBy(issues.find((i) => id(i) === held)));
-  useEffect(back, [held, plate]); // eslint-disable-line
+  const groups = grouped(issues), todo = groups.filter((g) => g.level === "stop" || g.level === "warn"), notes = groups.filter((g) => g.level === "info");
+  const well = issues.find((i) => i.level === "ok");
+  // A problem lights up while it is pointed at, or for good once it is pressed.
+  const [held, setHeld] = useState<string | null>(null);
+  const [noted, setNoted] = useState(false);
+  const heldNow = groups.find((g) => g.title === held);
+  const back = () => p.light(litBy(heldNow));
+  useEffect(back, [held, plate, noted]); // eslint-disable-line
   useEffect(() => () => p.light(null), []); // eslint-disable-line
 
-  const fix = (f: Fix, i: Issue) => {
-    if (f.act === "lay") void bed.lay(f.value, "best");
-    else if (f.act === "spin" && i.piece !== null) void bed.lay(i.piece, { turn: [2, f.value] });
-    else if (f.act === "supports") set({ supports: true });
-    else if (f.act === "brim") set({ brim: true });
-    else if (f.act === "scale") bed.setScale(f.value);
-    else if (f.act === "copies") bed.onlyWhatFits();
-    else if (f.act === "apart") bed.setApart(true);
-    else if (f.act === "petg") setPrefs({ material: "PETG" });
-    else p.onAsk(`Fix this for printing on the ${prefs.machine} in ${prefs.material}: ${i.title.toLowerCase()}. ${i.detail}`);
+  const fix = (g: Group, act: Fix["act"]) => {
+    const each = g.items.flatMap((i) => i.fixes.filter((f) => f.act === act).map((f) => ({ f, i }))), f = each[0].f;
+    if (act === "lay") each.forEach((x) => void bed.lay(x.f.value, "best"));
+    else if (act === "spin") each.forEach((x) => x.i.piece !== null && void bed.lay(x.i.piece, { turn: [2, x.f.value] }));
+    else if (act === "supports") set({ supports: true });
+    else if (act === "brim") set({ brim: true });
+    else if (act === "scale") bed.setScale(f.value);
+    else if (act === "copies") bed.onlyWhatFits();
+    else if (act === "apart") bed.setApart(true);
+    else if (act === "petg") setPrefs({ material: "PETG" });
+    else p.onAsk(`Fix this for printing on the ${prefs.machine} in ${prefs.material}: ${g.title.toLowerCase()}. ${g.items.map((i) => i.detail).join(" ")}`);
+  };
+  const problem = (g: Group) => {
+    const lit = litBy(g), on = held === g.title;
+    return (
+      <li key={g.title} data-level={g.level} onMouseEnter={() => lit && p.light(lit)} onMouseLeave={() => lit && back()}>
+        {g.level !== "info" && <span className="issue-icon">{Icons.warn}</span>}
+        <div>
+          {!(g.level === "info" && notes.length === 1) && <strong>{g.title}</strong>}
+          {told(g).map((t) => <p key={t}>{t}</p>)}
+          {(g.items.some((i) => i.fixes.length) || lit) && <div className="row">
+            {fixesOf(g).map((f) => <Button key={f.act} size="sm" variant="secondary" disabled={p.locked && f.act === "ask"} onClick={() => fix(g, f.act)}>{f.label}</Button>)}
+            {lit && <button className="link quiet show" aria-pressed={on} onClick={() => { setHeld(on ? null : g.title); if (!on) bed.setSolid(true); }}>{on ? "Hide" : "Show where"}</button>}
+          </div>}
+        </div>
+      </li>
+    );
   };
 
   return (
     <section className="panel side print" aria-label="Print">
       <div className="panel-body">
-        <Section id="setup" title="Printer and material">
+        <Section id="setup" title="Printer and material" summary={`${prefs.machine}, ${prefs.material}`}>
           <div className="print-setup">
             <Select aria-label="Printer" value={prefs.machine} onChange={(v) => setPrefs({ machine: v })}
               options={machines.map((m) => ({ value: m.name, label: m.name, description: m.bed.join(" × ") + " mm" }))} />
@@ -99,15 +118,25 @@ export function PrintPanel(p: Props) {
           {machine.bambu && <Bambu {...p} />}
         </Section>
 
+        {plate && (
+          <Section id="check" title="Will it print?" summary={todo.length ? `${todo.length} to look at` : "Ready to print"}>
+            {todo.length ? <ul className="issues">{todo.map(problem)}</ul> : well && <p className="well"><span className="issue-icon">{Icons.check}</span><span><strong>{well.title}.</strong> {well.detail}</span></p>}
+            {notes.length > 0 && <div className="notes">
+              <button className="link quiet" aria-expanded={noted} onClick={() => { setNoted(!noted); if (noted && heldNow?.level === "info") setHeld(null); }}><i>{Icons.down}</i>{notes.length === 1 ? notes[0].title : `${notes.length} notes`}</button>
+              {noted && <ul className="issues">{notes.map(problem)}</ul>}
+            </div>}
+          </Section>
+        )}
+
         <Section id="bed" title="On the bed">
           {bed.error ? <p className="note bad" role="alert">{bed.error}</p> : plate ? <OnBed bed={bed} /> : <p className="note">Laying the parts out…</p>}
         </Section>
 
-        <Section id="quality" title="Quality">
+        <Section id="quality" title="Quality" summary={[recipe?.name ?? "Your own settings", s.supports && "supports", s.brim && "brim"].filter(Boolean).join(", ")}>
           <div className="recipes" role="group" aria-label="Quality">{RECIPES.map((r) => <button key={r.name} aria-pressed={r === recipe} onClick={() => set(r.set)}>{r.name}</button>)}</div>
           <p className="note">{recipe?.about ?? "Your own settings. Pick one above to go back to a known mix."}</p>
-          <Switch label="Supports" description="Props under steep overhangs, only where they are needed. They snap off afterwards." placement="end" size="sm" checked={s.supports} onChange={(e) => set({ supports: e.target.checked })} />
-          <Switch label="Brim" description="A thin rim around the first layer. It holds small or tall parts down, and peels off." placement="end" size="sm" checked={s.brim} onChange={(e) => set({ brim: e.target.checked })} />
+          <Switch label="Supports" description="Snap-off props under steep overhangs." placement="end" size="sm" checked={s.supports} onChange={(e) => set({ supports: e.target.checked })} />
+          <Switch label="Brim" description="A peel-off rim that holds it down." placement="end" size="sm" checked={s.brim} onChange={(e) => set({ brim: e.target.checked })} />
           <Section id="settings" title="All settings" closed>
             <div className="group settings">
               <Setting about="Thin layers look smoother, thick ones print faster."><Slider label="Layer height" unit="mm" value={s.layer} min={0.08} max={0.28} step={0.02} onCommit={(v) => set({ layer: v })} /></Setting>
@@ -119,28 +148,6 @@ export function PrintPanel(p: Props) {
           </Section>
         </Section>
 
-        {plate && (
-          <Section id="check" title="Will it print?">
-            <ul className="issues">
-              {issues.map((i) => {
-                const lit = litBy(i);
-                return (
-                  <li key={id(i)} data-level={i.level} onMouseEnter={() => lit && p.light(lit)} onMouseLeave={() => lit && back()}>
-                    <span className="issue-icon">{i.level === "ok" ? Icons.check : i.level === "info" ? INFO : Icons.warn}</span>
-                    <div>
-                      <strong>{i.title}</strong><p>{i.detail}</p>
-                      {(i.fixes.length > 0 || lit) && <div className="row">
-                        {i.fixes.map((f) => <Button key={f.label} size="sm" variant="secondary" disabled={p.locked && f.act === "ask"} onClick={() => fix(f, i)}>{f.label}</Button>)}
-                        {lit && <button className="link quiet show" aria-pressed={held === id(i)} onClick={() => setHeld(held === id(i) ? null : id(i))}>{held === id(i) ? "Hide" : "Show where"}</button>}
-                      </div>}
-                    </div>
-                  </li>
-                );
-              })}
-            </ul>
-          </Section>
-        )}
-
         {done && <div className="outcome" ref={result}><Result {...p} bambu={machine.bambu} /></div>}
       </div>
       <Next {...p} machine={machine} done={done} fix={fix} />
@@ -148,7 +155,27 @@ export function PrintPanel(p: Props) {
   );
 }
 
-const INFO = <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true"><path d="M12 11v6M12 7v.1" /></svg>;
+type Group = { level: Issue["level"]; title: string; items: Issue[] };
+/** The same finding on several pieces is said once. */
+const grouped = (all: Issue[]) => all.reduce<Group[]>((o, i) => {
+  const g = o.find((x) => x.title === i.title && x.level === i.level);
+  if (g) g.items.push(i); else o.push({ level: i.level, title: i.title, items: [i] });
+  return o;
+}, []);
+/** One line a piece; a closing sentence they all share comes once, at the end. */
+const told = (g: Group) => {
+  const cut = g.items.map((i) => /^(.*?\.) ([^.]+\.)$/s.exec(i.detail)), end = cut[0]?.[2];
+  return g.items.length > 1 && end && cut.every((c) => c?.[2] === end) ? [...cut.map((c) => c![1]), end] : g.items.map((i) => i.detail);
+};
+const fixesOf = (g: Group) => {
+  const all = g.items.flatMap((i) => i.fixes), n = all.filter((f) => f.act === "lay").length;
+  return all.filter((f, k) => all.findIndex((x) => x.act === f.act) === k).map((f) => (f.act === "lay" && n > 1 ? { ...f, label: "Lay them on their best sides" } : f));
+};
+const litBy = (g?: Group): Lit => {
+  const on = g?.items.filter((i) => i.mark && i.piece !== null) ?? [];
+  return on.length ? { kind: on[0].mark!, bodies: on.map((i) => i.piece!) } : null;
+};
+
 const ABOUT: Record<string, string> = {
   PLA: "The easy one. Softens in a hot car.",
   PETG: "Tougher, fine outdoors.",
@@ -159,10 +186,34 @@ const Setting = ({ about, children }: { about: string; children: React.ReactNode
 
 // ---- What lies on the bed ----
 
+const MINUS = <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true"><path d="M5 12h14" /></svg>;
+/** How many copies: press, type, or use the arrow keys. */
+function Count({ name, value, set }: { name: string; value: number; set: (n: number) => void }) {
+  const [text, setText] = useState<string | null>(null);
+  const to = (n: number) => { setText(null); if (n !== value) set(Math.min(200, Math.max(1, n))); };
+  const typed = () => { const n = parseInt(text ?? ""); to(Number.isFinite(n) ? n : value); };
+  return (
+    <div className="count" role="group" aria-label={`Copies of ${name}`}>
+      <button aria-label="One less" disabled={value <= 1} onClick={() => to(value - 1)}>{MINUS}</button>
+      <input aria-label={`Copies of ${name}`} inputMode="numeric" value={text ?? value} onFocus={(e) => e.target.select()} onChange={(e) => setText(e.target.value.replace(/\D/g, "").slice(0, 3))} onBlur={() => text !== null && typed()}
+        onKeyDown={(e) => {
+          const by = { ArrowUp: 1, ArrowDown: -1 }[e.key];
+          if (by) { e.preventDefault(); to((parseInt(text ?? "") || value) + by); }
+          else if (e.key === "Enter") { typed(); e.currentTarget.select(); }
+          else if (e.key === "Escape") setText(null);
+        }} />
+      <button aria-label="One more" disabled={value >= 200} onClick={() => to(value + 1)}>{Icons.plus}</button>
+    </div>
+  );
+}
+
 function OnBed({ bed }: { bed: Bed }) {
-  const { plate, plan, chosen, setChosen } = bed;
+  const { plate, plan, chosen, setChosen } = bed, several = (plate?.bodies.length ?? 0) > 1;
+  // A piece chosen on the bed brings its turning buttons into view.
+  const turns = useRef<HTMLDivElement>(null);
+  useEffect(() => { if (several && chosen >= 0) turns.current?.scrollIntoView({ block: "nearest", behavior: "smooth" }); }, [several, chosen]);
   if (!plate) return null;
-  const several = plate.bodies.length > 1, scale = Math.round(plan.scale * 100), largest = Math.floor(plate.fits_at * 100);
+  const scale = Math.round(plan.scale * 100), largest = Math.floor(plate.fits_at * 100);
   const joined = plan.apart || plate.check.issues.some((i) => i.fixes.some((f) => f.act === "apart"));
   const b = plate.bodies[chosen];
   return (
@@ -172,36 +223,35 @@ function OnBed({ bed }: { bed: Bed }) {
           const n = bed.choice(x.key).copies;
           return (
             <li key={x.key} data-on={(several && i === chosen) || undefined} data-off={!n || undefined}>
-              {several && <input type="checkbox" aria-label={`Print ${x.name}`} checked={n > 0} onChange={() => bed.put(x.key, { copies: n ? 0 : 1 })} />}
+              {several && <label title={n ? "Leave it out" : "Print it"}><input type="checkbox" aria-label={`Print ${x.name}`} checked={n > 0} onChange={() => bed.put(x.key, { copies: n ? 0 : 1 })} /></label>}
               <button className="piece" disabled={!several} aria-pressed={several ? i === chosen : undefined} onClick={() => setChosen(i === chosen ? -1 : i)}>
                 <span>{x.colors.slice(0, 3).map((c, k) => <i key={k} className="swatch" style={{ background: rgb(c) }} />)}<b>{x.name}</b></span>
                 <small>{x.size ? x.size.map((v) => v.toFixed(v < 10 ? 1 : 0)).join(" × ") + " mm" : "Left out"}</small>
               </button>
-              {n > 0 && <div className="count" role="group" aria-label={`Copies of ${x.name}`}>
-                <button aria-label="One less" disabled={n <= 1} onClick={() => bed.put(x.key, { copies: n - 1 })}>−</button>
-                <input aria-label="Copies" inputMode="numeric" value={n} onFocus={(e) => e.target.select()} onChange={(e) => { const v = parseInt(e.target.value); if (v > 0) bed.put(x.key, { copies: Math.min(200, v) }); }} />
-                <button aria-label="One more" disabled={n >= 200} onClick={() => bed.put(x.key, { copies: n + 1 })}>+</button>
-              </div>}
+              {n > 0 && <Count name={x.name} value={n} set={(v) => bed.put(x.key, { copies: v })} />}
             </li>
           );
         })}
       </ul>
       {b?.size ? (
-        <div className="lay">
+        <div className="lay" ref={turns}>
           <Button size="sm" variant="secondary" onClick={() => void bed.lay(chosen, "best")}>Best side down</Button>
-          <Button size="sm" variant={bed.picking ? "primary" : "secondary"} aria-pressed={bed.picking} onClick={() => bed.setPicking(!bed.picking)}>{bed.picking ? "Click a face…" : "Pick a face"}</Button>
-          <span className="turns" role="group" aria-label="Turn by 90 degrees">
-            {(["x", "y", "z"] as const).map((a, k) => <Tooltip key={a} content={`Turn 90° ${["forwards", "sideways", "on the spot"][k]}`}><button data-axis={a} aria-label={`Turn 90 degrees about ${a.toUpperCase()}`} onClick={() => void bed.lay(chosen, { turn: [k, 90] })}>{Icons.turn}{a.toUpperCase()}</button></Tooltip>)}
-          </span>
+          <Button size="sm" variant={bed.picking ? "primary" : "secondary"} aria-pressed={bed.picking} onClick={() => bed.setPicking(!bed.picking)}>{bed.picking ? "Click the face" : "Pick a face"}</Button>
+          <div className="turn-row">
+            <span>Turn 90°</span>
+            <span className="turns" role="group" aria-label="Turn by 90 degrees">
+              {(["x", "y", "z"] as const).map((a, k) => <Tooltip key={a} content={["Tip it over, forwards", "Tip it over, sideways", "Turn it on the spot"][k]}><button data-axis={a} aria-label={`${["Tip it over, forwards", "Tip it over, sideways", "Turn it on the spot"][k]}, 90 degrees`} onClick={() => void bed.lay(chosen, { turn: [k, 90] })}>{Icons.turn}{a.toUpperCase()}</button></Tooltip>)}
+            </span>
+          </div>
           {!upright(bed.choice(b.key).turn) && <button className="link quiet" onClick={() => bed.put(b.key, { turn: UPRIGHT })}>As it was drawn</button>}
         </div>
-      ) : several && <p className="note">Choose a piece, here or on the bed, to turn it.</p>}
+      ) : several && <p className="note small">Click a piece here or on the bed to turn it.</p>}
       <div>
         <Slider label="Size" unit="%" value={scale} min={10} max={Math.max(300, scale)} step={1} origin={100} onCommit={(v) => bed.setScale(v / 100)} />
-        {largest !== scale && largest >= 10 && <p className="note small">The largest that fits is {largest}%. <button className="link" onClick={() => bed.setScale(largest / 100)}>Use it</button></p>}
+        {scale > largest && largest >= 10 && <p className="note small">Too big for the bed. <button className="link" onClick={() => bed.setScale(largest / 100)}>Shrink to {largest}%</button></p>}
+        {scale !== 100 && scale <= largest && <p className="note small">Only the print. Your design keeps its size.</p>}
       </div>
       {joined && <Switch label="Print touching parts separately" description="Off, parts that touch come out as one piece." placement="end" size="sm" checked={plan.apart} onChange={(e) => bed.setApart(e.target.checked)} />}
-      <p className="note small">This only changes how it prints. Your design stays as it is.</p>
     </>
   );
 }
@@ -241,12 +291,12 @@ function Result({ bed, poll, prefs, setPrefs, bambu }: Props & { bambu: boolean 
 
 // ---- The one thing to do next ----
 
-function Next({ bed, poll, printer: st, slicer, layers, done, machine, prefs, locked, fix, say, onSlice, onStop, onExport, onOpenInSlicer }: Props & { machine: Machine; done: boolean; fix: (f: Fix, i: Issue) => void }) {
+function Next({ bed, poll, printer: st, slicer, layers, done, machine, prefs, locked, fix, say, onSlice, onStop, onExport, onOpenInSlicer }: Props & { machine: Machine; done: boolean; fix: (g: Group, act: Fix["act"]) => void }) {
   const [asking, setAsking] = useState(false);
   const [slot, setSlot] = useState<string | null>(null);
-  const worries = bed.plate?.check.issues.filter((i) => i.level === "warn" || i.level === "stop").length ?? 0;
+  const groups = grouped(bed.plate?.check.issues ?? []), worries = groups.filter((g) => g.level === "warn" || g.level === "stop").length;
   const c = bed.plate?.check, sum = poll?.slice.summary, s = st?.status, own = st?.printer;
-  const stop = c?.blocked ? c.issues.find((i) => i.level === "stop") : undefined;
+  const stop = c?.blocked ? groups.find((g) => g.level === "stop") : undefined;
   const live = !!s?.online, printing = ["preparing", "printing", "paused"].includes(s?.state ?? "");
   const colours = [...new Map((bed.plate?.bodies ?? []).filter((b) => b.size).flatMap((b) => b.colors).map((k) => [k.join(), k])).values()];
   const best = match(s, prefs.material, colours[0]), pick = slot ?? best;
@@ -255,13 +305,15 @@ function Next({ bed, poll, printer: st, slicer, layers, done, machine, prefs, lo
   const send = (start: boolean) => call("printer_send", { ...bed.ask, start, slot: pick === "none" ? null : +pick, name: "tessel" }).catch((e) => say(e.message, true));
 
   let main = <Button size="lg" disabled={!bed.plate || locked} onClick={onSlice}>{layers ? "Slice again" : "Slice"}</Button>;
-  let line: React.ReactNode = locked ? "The agent is changing the model." : layers ? "Something changed since the last slice." : "Works out every layer, the time and the plastic. Nothing prints yet.";
-  if (!locked && worries) line = <>{worries === 1 ? "One thing" : `${worries} things`} may go wrong with this print. <button className="link" onClick={() => document.querySelector(".issues")?.scrollIntoView({ block: "center", behavior: "smooth" })}>Look</button></>;
+  let line: React.ReactNode = locked ? "The agent is changing the model." : layers ? "Something changed since the last slice." : "Layers, time and plastic. Nothing prints yet.";
+  if (!locked && worries) line = <>{worries === 1 ? "One thing" : `${worries} things`} may go wrong. <button className="link" onClick={() => document.querySelector(".issues")?.scrollIntoView({ block: "center", behavior: "smooth" })}>Look</button></>;
   let other: React.ReactNode = null;
+  /** What the big button does, so the menu does not say it again. */
+  let first: "" | "gcode" | "3mf" | "studio" = "";
   if (stop) {
-    const f = stop.fixes.find((x) => x.act !== "ask") ?? stop.fixes[0];
+    const all = fixesOf(stop), f = all.find((x) => x.act !== "ask") ?? all[0];
     line = stop.title + ".";
-    main = f ? <Button size="lg" onClick={() => fix(f, stop)}>{f.label}</Button> : <Button size="lg" disabled>Slice</Button>;
+    main = f ? <Button size="lg" onClick={() => fix(stop, f.act)}>{f.label}</Button> : <Button size="lg" disabled>Slice</Button>;
   } else if (poll?.slice.running) {
     line = "Working out the layers.";
     main = <Button size="lg" loading>Slicing</Button>;
@@ -269,12 +321,15 @@ function Next({ bed, poll, printer: st, slicer, layers, done, machine, prefs, lo
   } else if (done && !bed.stale && sum) {
     const facts = `About ${time(sum.minutes)} and ${sum.grams.toFixed(0)} g.`;
     if (!machine.bambu) {
+      first = "gcode";
       line = `${facts} Copy the file to your printer's card, or open it in your printer's app.`;
       main = <Button size="lg" icon={Icons.save} onClick={() => onExport("gcode")}>Save G-code</Button>;
     } else if (!slicer) {
+      first = "3mf";
       line = <>{facts} Open the file in Bambu Studio to print it. <button className="link" onClick={() => openUrl("https://bambulab.com/en/download/studio")}>Get Bambu Studio</button></>;
       main = <Button size="lg" icon={Icons.save} onClick={() => onExport("3mf")}>Save for Bambu Studio</Button>;
     } else if (!live) {
+      first = "studio";
       line = `${facts} Finish it in Bambu Studio, or connect your printer above to print from here.`;
       main = <Button size="lg" onClick={onOpenInSlicer}>Open in Bambu Studio</Button>;
     } else if (st?.busy) {
@@ -290,11 +345,11 @@ function Next({ bed, poll, printer: st, slicer, layers, done, machine, prefs, lo
     if (st?.error && slicer && live && !st.busy && machine.bambu) line = <span className="bad">It was not sent. {st.error}</span>;
   }
   const more: DropdownMenuItem[] = [
-    ...(slicer ? [{ label: "Open in Bambu Studio", icon: Icons.open, disabled: c?.blocked, onSelect: onOpenInSlicer }] : []),
+    ...(slicer && first !== "studio" ? [{ label: "Open in Bambu Studio", icon: Icons.open, disabled: c?.blocked, onSelect: onOpenInSlicer }] : []),
     ...(slicer && live && machine.bambu ? [{ label: "Send without printing", description: "Start it later on the printer's screen", icon: Icons.printer, disabled: c?.blocked || !!st?.busy, onSelect: () => void send(false) }] : []),
-    { label: "Save 3MF", description: "Keeps pieces, colours and layout", icon: Icons.save, divider: !!slicer, disabled: c?.blocked, onSelect: () => onExport("3mf") },
+    ...(first !== "3mf" ? [{ label: "Save 3MF", description: "Keeps pieces, colours and layout", icon: Icons.save, disabled: c?.blocked, onSelect: () => onExport("3mf") }] : []),
     { label: "Save STL", description: "Just the shape", icon: Icons.save, disabled: c?.blocked, onSelect: () => onExport("stl") },
-    ...(!machine.bambu ? [{ label: "Save G-code", description: done ? undefined : "Slice it first", icon: Icons.save, disabled: !done || bed.stale, onSelect: () => onExport("gcode") }] : []),
+    ...(!machine.bambu && first !== "gcode" ? [{ label: "Save G-code", description: "Slice it first", icon: Icons.save, disabled: true, onSelect: () => onExport("gcode") }] : []),
   ];
   return (
     <footer className="next">
@@ -403,7 +458,7 @@ function Bambu({ printer: st, prefs, setPrefs, machines, slicer, say }: Props) {
             {st?.made && <p className="note">Bambu's own estimate for what was sent: {time(st.made[0])}, {st.made[1].toFixed(0)} g.</p>}
           </>}
           {mine && mine.name !== prefs.machine && <p className="note">This is set up for another printer. <button className="link" onClick={() => setPrefs({ machine: mine.name })}>Use {mine.name}</button></p>}
-          {!slicer && <p className="note">To print from here, Tessel also needs Bambu Studio on this Mac: it knows how to drive each Bambu printer. <button className="link" onClick={() => openUrl("https://bambulab.com/en/download/studio")}>Get Bambu Studio</button></p>}
+          {live && !slicer && <p className="note">To print from here, Tessel also needs Bambu Studio on this Mac: it knows how to drive each Bambu printer. <button className="link" onClick={() => openUrl("https://bambulab.com/en/download/studio")}>Get Bambu Studio</button></p>}
         </div>
       )}
 

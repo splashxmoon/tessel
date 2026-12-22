@@ -814,13 +814,16 @@ export class Viewport {
     if (this.mode === "print" && this.plate.shown && (!had || Math.abs(now - was) > was * 0.25)) this.view("iso");
   }
 
+  /** The pieces rather than their layers, to turn them or see a problem. */
+  showPieces(on: boolean) { if (on !== this.plate.front) { this.plate.front = on; this.place(); } }
+
   private place() {
     const print = this.mode === "print", flow = this.mode === "flow";
     // On the print bed the model stands where it will be printed.
     this.model.position.set(print ? -(this.lo.x + this.hi.x) / 2 : 0, print ? -(this.lo.y + this.hi.y) / 2 : 0, print ? -this.lo.z : 0);
     this.model.visible = !(print && (this.paths || this.plate.shown));
-    this.plate.group.visible = print && !this.paths;
-    if (this.paths) this.paths.visible = print;
+    this.plate.group.visible = print && (!this.paths || this.plate.front);
+    if (this.paths) this.paths.visible = print && !this.plate.front;
     this.air.visible = flow;
     this.bed.visible = !flow || !this.tex;
     this.bed.position.z = print ? 0 : Math.min(0, this.lo.z);

@@ -3,7 +3,7 @@
 .side.print { padding: 0; }
 .print-setup { display: grid; grid-template-columns: minmax(0, 1fr) 104px; gap: var(--s-4, 8px); }
 .my-printer .card { gap: var(--s-4, 8px); }
-.connect-link { display: inline-flex; align-items: center; gap: var(--s-3, 6px); min-height: 24px; }
+.connect-link { display: inline-flex; align-items: center; gap: var(--s-3, 6px); min-height: 28px; margin-left: calc(-1 * var(--s-3, 6px)); }
 .connect-link svg { width: 16px; height: 16px; }
 .temps i { font-style: normal; font-weight: 400; color: var(--aui-muted); }
 .ams { display: flex; flex-wrap: wrap; gap: var(--s-2, 4px) var(--s-5, 12px); }
@@ -15,6 +15,7 @@
 .pieces li:has(.piece:not(:disabled)):hover { background: var(--hover, color-mix(in srgb, var(--aui-ink) 5%, transparent)); }
 .pieces li[data-on] { background: var(--soft); }
 .pieces li[data-off] .piece { opacity: 0.55; }
+.pieces label { display: grid; place-items: center; width: 28px; height: 32px; margin: 0 -6px; flex: none; cursor: pointer; }
 .pieces input[type="checkbox"] { width: 16px; height: 16px; margin: 0; accent-color: var(--aui-ink); flex: none; }
 .piece { flex: 1; min-width: 0; border: 0; background: none; padding: var(--s-2, 4px) 0; text-align: left; display: flex; flex-direction: column; }
 .piece > span { display: flex; align-items: center; gap: var(--s-3, 6px); min-width: 0; }
@@ -22,12 +23,12 @@
 .piece small { font-size: var(--t-2, 12px); color: var(--aui-muted); font-variant-numeric: tabular-nums; white-space: nowrap; }
 .count { display: flex; align-items: center; flex: none; background: var(--soft); border-radius: var(--r-1, 6px); }
 .pieces [data-on] .count { background: var(--aui-surface); }
-.count button { border: 0; background: none; width: 26px; height: 26px; padding: 0; border-radius: var(--r-1, 6px); font-size: var(--t-4, 15px); }
+.count button { border: 0; background: none; width: 28px; height: 28px; padding: 0; border-radius: var(--r-1, 6px); display: grid; place-items: center; }
+.count svg { width: 14px; height: 14px; }
 .count button:hover:not(:disabled) { background: var(--hover, color-mix(in srgb, var(--aui-ink) 8%, transparent)); }
 .count button:disabled { opacity: 0.35; }
 .count input { width: 26px; border: 0; background: none; padding: 0; text-align: center; font-variant-numeric: tabular-nums; user-select: text; }
 
-.lay { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s-3, 6px); }
 .turns { display: flex; background: var(--soft); border-radius: var(--r-2, 10px); }
 .turns button { border: 0; background: none; height: 30px; padding: 0 9px; border-radius: var(--r-2, 10px); display: flex; align-items: center; gap: 3px; font-size: var(--t-2, 12px); font-weight: 600; }
 .turns button:hover { background: var(--hover, color-mix(in srgb, var(--aui-ink) 8%, transparent)); }
@@ -39,7 +40,7 @@
 
 .print .issues .row { margin-top: var(--s-3, 6px); align-items: center; }
 .print .issues li > div { min-width: 0; }
-.issues [data-level="info"] .issue-icon { background: var(--soft); color: var(--aui-muted); }
+.notes .issues { padding-left: 14px; }
 .show { min-height: 24px; }
 .show[aria-pressed="true"] { color: var(--aui-ink); }
 
@@ -63,3 +64,34 @@
 .next > div > .ui-button:first-child { flex: 1; }
 .howto { margin: 0; padding-left: 18px; display: flex; flex-direction: column; gap: var(--s-2, 4px); }
 .outcome { border-top: 1px solid var(--aui-border); padding-top: 10px; }
+
+.lay { display: grid; grid-template-columns: 1fr 1fr; gap: var(--s-3, 6px); }
+.turn-row { grid-column: 1 / -1; display: flex; align-items: center; justify-content: space-between; }
+.lay > .link { justify-self: start; margin-left: calc(-1 * var(--s-3, 6px)); }
+
+/* The verdict in a line; what is only good to know folds away. */
+.well { display: flex; align-items: center; gap: var(--s-4, 8px); color: var(--aui-muted); }
+.well strong { color: var(--aui-ink); font-weight: 600; }
+.well .issue-icon { background: var(--good-soft); color: var(--good); }
+.print .issue-icon { width: 24px; height: 24px; }
+.notes { display: flex; flex-direction: column; gap: var(--s-4, 8px); align-items: flex-start; }
+.notes > .link { display: inline-flex; align-items: center; gap: var(--s-2, 4px); margin-left: calc(-1 * var(--s-3, 6px)); }
+.notes > .link i { display: grid; rotate: -90deg; transition: rotate 180ms; }
+.notes > .link[aria-expanded="true"] i { rotate: 0deg; }
+.notes > .link svg { width: 15px; height: 15px; }
+.print .issues .show { margin-left: calc(-1 * var(--s-3, 6px)); }
+.print .issues .ui-button + .show { margin-left: 0; }
+
+/* Leaves the pieces in view above its buttons. */
+.print .lay { scroll-margin-block: 170px 16px; }
+.layer-show { display: flex; flex: none; padding: 2px; background: var(--soft); border-radius: var(--r-2, 10px); }
+.layer-show button { border: 0; background: none; height: 26px; padding: 0 9px; border-radius: var(--r-1, 6px); font-size: var(--t-2, 12px); color: var(--aui-muted); }
+.layer-show button:hover { color: var(--aui-ink); }
+.layer-show [aria-pressed="true"] { background: var(--aui-surface); color: var(--aui-ink); font-weight: 600; }
+/* The slider has a row of its own: beside the readout it had 70 px for hundreds of layers. */
+.layer-bar { flex-wrap: wrap; row-gap: 0; padding-right: var(--s-3, 6px); }
+.layer-bar > .range { order: 1; flex: 1 0 100%; box-sizing: border-box; height: 28px; margin: 0; }
+.layer-bar > span { margin-left: auto; padding-right: var(--s-3, 6px); }
+.layer-bar[data-pieces] { width: auto; padding-right: var(--s-3, 6px); }
+:is(.pieces, .turns, .count, .notes, .layer-show, .my-printer) :is(button, input):focus-visible, .print .show:focus-visible { outline: 2px solid var(--aui-focus); outline-offset: -1px; }
+@media (prefers-reduced-motion: reduce) { .notes > .link i { transition: none; } }
