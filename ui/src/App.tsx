@@ -9,11 +9,14 @@ import { Chat } from "@/components/Chat";
 import { cap, DesignPanel, type Tab, type Version } from "@/components/DesignPanel";
 import { FlowPanel, type Flags, type Run } from "@/components/FlowPanel";
 import { Icons } from "@/components/icons";
+import { MenuAt, PartBar, PartDialogs, SHAPES, useParts } from "@/components/Parts";
 import { PrintPanel } from "@/components/PrintPanel";
 import { Edge, Palette, Shortcuts, type Action } from "@/components/Shell";
 import { LayerBar, LiveBar, LOOKS, ViewBar, type Eyes } from "@/components/ViewBar";
+import { pivot } from "@/lib/edits";
 import { bin, call, DEFAULTS, inApp, keep, openUrl, recall, pickOpen, pickSave, reveal, type Account, type ChatItem, type Check, type ModelInfo, type Param, type Poll, type Prefs, type Start } from "@/lib/api";
-import { Viewport, type Mode } from "@/lib/viewport";
+import { Viewport, type Camera, type Handle, type Mode, type Unit } from "@/lib/viewport";
+import type { DropdownMenuItem } from "@/components/ui/dropdown-menu";
 import { blank, COMMANDS, Engine, type Doc } from "@/draft/commands.ts";
 import { DraftView } from "@/draft/DraftView";
 import { readDxf, toSolid, views, writeDxf } from "@/draft/files.ts";
@@ -72,7 +75,18 @@ export function App() {
   const [vw, setVw] = useState(innerWidth);
   useEffect(() => { const f = () => setVw(innerWidth); addEventListener("resize", f); return () => removeEventListener("resize", f); }, []);
   const [sizing, setSizing] = useState(false);
-  const [part, setPart] = useState(-1);
+  const [sel, setSelState] = useState<number[]>([]);
+  const part = sel.at(-1) ?? -1;
+  const setSel = (l: number[]) => setSelState(l);
+  const setPart = (i: number) => setSelState(i < 0 ? [] : [i]);
+  /** Parts to choose by name once the next build is in. */
+  const want = useRef<string[] | null>(null);
+  const [handle, setHandle] = useState<Handle>("move");
+  const [snap, setSnapState] = useState(() => recall("snap", true));
+  const [unit, setUnitState] = useState<Unit>(() => recall("unit", "mm"));
+  const [cams, setCams] = useState<{ name: string; cam: Camera }[]>(() => recall("views", []));
+  const [menu, setMenu] = useState<{ x: number; y: number; items: DropdownMenuItem[]; label: string } | null>(null);
+  const [grab, setGrab] = useState<[number, number, number] | null>(null);
   const [hidden, setHiddenState] = useState<number[]>([]);
   const [base, setBase] = useState<Record<string, number>>({});
   const [saved, setSaved] = useState<string | null>(null);
@@ -95,10 +109,11 @@ export function App() {
   const [plan, setPlan] = useState<string | null>(null);
   const host = useRef<HTMLDivElement>(null);
   const view = useRef<Viewport | null>(null);
-  const live = useRef({ script: "", prefs: DEFAULTS, rev: 0, items: 0, chatRev: 0, field: 0, flowing: false, slicing: false, polling: false, drawn: 0, frame: 0, shown: false, phase: "", name: "Claude", asked: "", line: "" });
+  const live = useRef({ mode: "design" as Mode, menu: (_i: number, _x: number, _y: number) => {}, handle: (_k: Handle, _v: [number, number, number], _d: boolean) => {}, script: "", prefs: DEFAULTS, rev: 0, items: 0, chatRev: 0, field: 0, flowing: false, slicing: false, polling: false, drawn: 0, frame: 0, shown: false, phase: "", name: "Claude", asked: "", line: "" });
   /** The agent's drawing as it grows, one command at a time. */
   const sketch = useRef<{ engine: Engine; text: string; at: number; whole: boolean } | null>(null);
   live.current.script = script;
+  live.current.mode = mode;
   live.current.prefs = prefs;
 
   const say = useCallback((t: string, bad = false, at?: string) => setToast({ text: t, bad, path: at, id: Date.now() }), []);
@@ -121,9 +136,14 @@ export function App() {
         view.current?.setModel(data, r.model.parts.map((p) => p.color), r.model.min, r.model.max, !!opts.fit);
         live.current.rev = r.rev;
         live.current.shown = false;
-        if (opts.fresh) { setBase(Object.fromEntries(r.model.params.map((p) => [p.name, p.value]))); setHiddenState([]); setPart(-1); }
+        if (opts.fresh) { setBase(Object.fromEntries(r.model.params.map((p) => [p.name, p.value]))); setHiddenState([]); setSelState([]); }
         // Parts are known by their place, so a different set starts visible.
         else setHiddenState((h) => { const l = h.filter((i) => i < r.model.parts.length); view.current?.setHidden(l); return l; });
+        // After an edit, the parts it made or changed stay chosen.
+        const names = r.model.parts.map((p) => p.name.toLowerCase());
+        if (want.current) { const w = want.current.map((n) => n.toLowerCase()); setSelState(names.flatMap((n, i) => (w.includes(n) ? [i] : []))); want.current = null; }
+        else if (!opts.fresh) setSelState((l) => l.filter((i) => i < names.length));
+        setGrab(null);
         // A drag in progress must not reset the slider under the pointer.
         if (!opts.set) setModel(r.model);
         setRev(r.rev);
@@ -136,7 +156,7 @@ export function App() {
             const now = p.list[p.at];
             if (now?.src === src) return p;
             // A minute of typing is one version, not forty.
-            const same = now && now.label === v.label && v.label === "Edited the script" && v.at - now.at < 60_000;
+            const same = now && now.label === v.label && (v.label === "Edited the script" || v.label.startsWith("Nudged ")) && v.at - now.at < 60_000;
             const list = [...p.list.slice(0, p.at + (same ? 0 : 1)), v].slice(-100);
             return { list, at: list.length - 1 };
           });
@@ -178,6 +198,13 @@ export function App() {
     setScript(src);
     build(src, { keep: "Sizes reset" });
   };
+  /** A control's change: into the script, built, and kept as a version. */
+  const change = (src: string, label: string, pick?: string[]) => {
+    if (src === script) return;
+    want.current = pick ?? null;
+    setScript(src);
+    build(src, { keep: label });
+  };
   const goTo = (at: number) => {
     const v = past.list[at];
     if (!v || at === past.at) return;
@@ -207,7 +234,14 @@ export function App() {
   }, [setPrefs]);
   useEffect(() => {
     const v = (view.current = new Viewport(host.current!));
-    v.onPick = setPart;
+    // Development only: checks drive the view the way a pointer would.
+    if (import.meta.env.DEV) Object.assign(window, { tessel: { view: v, script: () => live.current.script, load: (src: string) => load(src, "Opened for a check") } });
+    v.onPick = (i, add) => {
+      if (live.current.mode !== "design") return;
+      setSelState((l) => (i < 0 ? (add ? l : []) : !add ? [i] : l.includes(i) ? l.filter((j) => j !== i) : [...l, i]));
+    };
+    v.onMenu = (i, x, y) => live.current.menu(i, x, y);
+    v.onHandle = (kind, value, done) => live.current.handle(kind, value, done);
     void call<Start>("start").then((s) => {
       setBoot(s);
       const kept = s.drawing as Doc | null;
@@ -244,7 +278,9 @@ export function App() {
   useEffect(() => { view.current?.setMeasure(eyes.measure); }, [eyes.measure]);
   useEffect(() => { view.current?.setSection(eyes.cut, eyes.axis); }, [eyes.cut, eyes.axis]);
   useEffect(() => { view.current?.setGrid(grid); keep("grid", grid); }, [grid]);
-  useEffect(() => { view.current?.light(mode === "design" ? part : -1); }, [part, mode, rev]);
+  useEffect(() => { view.current?.choose(mode === "design" ? sel : []); }, [sel, mode, rev]);
+  useEffect(() => { view.current?.setUnit(unit); keep("unit", unit); }, [unit]);
+  useEffect(() => { keep("snap", snap); }, [snap]);
   const setHidden = (l: number[]) => { setHiddenState(l); view.current?.setHidden(l); };
   const remember = useCallback((p: string) => setRecent((o) => { const n = [p, ...o.filter((x) => x !== p)].slice(0, 8); keep("recent", n); return n; }), []);
 
@@ -312,7 +348,7 @@ export function App() {
         if (c.live) setWork(c.live);
         if (c.live && c.live.rev && c.live.rev !== l.frame) {
           const v = view.current, data = await bin("live").catch(() => null);
-          if (v && data) { l.frame = v.setLive(data); l.shown = true; l.line = c.live.line; v.setHand(l.name, c.live.line); setLayers(0); setError(null); setPart(-1); }
+          if (v && data) { l.frame = v.setLive(data); l.shown = true; l.line = c.live.line; v.setHand(l.name, c.live.line); setLayers(0); setError(null); setSelState([]); }
         } else if (c.live && l.shown && c.live.line !== l.line) { l.line = c.live.line; view.current?.setHand(l.name, c.live.line); }
         else if (!c.live && l.shown) view.current?.setHand(null);
         if (c.kind === "draft" && c.sketching) scribble(c.sketching, false);
@@ -442,6 +478,67 @@ export function App() {
   const stop = () => { if (queued) { setDraft(queued); setQueued(null); } void call("ask_stop"); };
   const fix = () => { if (error) void ask(`The script does not build. It says: ${error}\nFix it and keep the design as it is.`); };
   const flat = mode === "draft";
+
+  // ---- Changing parts by hand ----
+
+  const edited = useRef(false);
+  const [tick, setTick] = useState(0);
+  const parts = useParts({ script, model, sel, hidden, locked, view: view.current, unit, say, setSel, setHidden: (l) => setHidden(l), setHandle,
+    change: (src, label, pick) => { edited.current = true; change(src, label, pick); } });
+  const setSnap = (on: boolean) => setSnapState(on);
+  // The handles stand on the chosen parts; a part turns and scales about where it was last moved to.
+  useEffect(() => {
+    const v = view.current;
+    if (!v) return;
+    const ok = mode === "design" && !locked && sel.length > 0 && sel.every((i) => !hidden.includes(i) && parts.target(i));
+    if (!ok) return v.setHandles(null, null, snap);
+    const kind: Handle = sel.length === 1 ? handle : "move", boxes = sel.map((i) => v.boxOf(i)!).filter(Boolean);
+    const mid = [0, 1, 2].map((k) => (Math.min(...boxes.map((b) => b.lo[k])) + Math.max(...boxes.map((b) => b.hi[k]))) / 2) as [number, number, number];
+    v.setHandles(kind, kind === "move" ? mid : pivot(parts.target(sel[0])!, mid), snap);
+  }, [sel, handle, snap, mode, locked, rev, script, hidden, tick]); // eslint-disable-line
+  live.current.handle = (kind, v, done) => {
+    if (!done) return setGrab(v);
+    setGrab(null);
+    const still = kind === "scale" ? v.every((n) => Math.abs(n - 1) < 1e-4) : v.every((n) => Math.abs(n) < 1e-4);
+    edited.current = false;
+    if (!still) {
+      if (kind === "move") parts.move(sel, v);
+      else if (kind === "turn") parts.turn(sel[0], v);
+      else parts.scale(sel[0], v);
+    }
+    // Nothing was written: the part goes back where it was.
+    if (!edited.current) setTick((t) => t + 1);
+  };
+  const saveView = () => {
+    const cam = view.current?.getCamera();
+    if (!cam) return;
+    const name = `View ${(cams.length ? Math.max(...cams.map((c) => +c.name.replace(/\D/g, "") || 0)) : 0) + 1}`, n = [...cams, { name, cam }].slice(-9);
+    setCams(n);
+    keep("views", n);
+    say(`Saved ${name}. It is under Views, and ⌥${n.length} goes back to it.`);
+  };
+  const viewItems = (): DropdownMenuItem[] => [
+    { label: "Save this view", icon: Icons.camera, onSelect: saveView },
+    ...cams.map((c, i) => ({ label: c.name, shortcut: `⌥${i + 1}`, divider: i === 0, onSelect: () => view.current?.goTo(c.cam) })),
+    ...(cams.length ? [{ label: "Forget saved views", divider: true, onSelect: () => { setCams([]); keep("views", []); } }] : []),
+  ];
+  const spaceItems = (): DropdownMenuItem[] => [
+    ...(mode === "design" ? [{ label: "Add a shape", icon: Icons.plus, disabled: locked || !model, submenu: parts.adds() }] : []),
+    ...(mode === "design" && (model?.parts.length ?? 0) > 1 ? [{ label: "Choose all parts", shortcut: "⌘A", onSelect: () => setSel(model!.parts.map((_, i) => i).filter((i) => !hidden.includes(i))) }] : []),
+    ...(hidden.length ? [{ label: "Show all parts", icon: Icons.eye, shortcut: "⇧H", onSelect: () => setHidden([]) }] : []),
+    { label: "Fit in view", icon: Icons.home, shortcut: "F", divider: mode === "design", onSelect: () => view.current?.view("iso") },
+    { label: "Views", icon: Icons.camera, submenu: viewItems() },
+    { label: "Measure", icon: Icons.ruler, shortcut: "M", divider: true, onSelect: () => setEyes({ measure: true }) },
+    { label: eyes.sizes ? "Hide overall sizes" : "Show overall sizes", icon: Icons.sizes, shortcut: "D", onSelect: () => setEyes({ sizes: !eyes.sizes }) },
+    { label: eyes.cutting ? "Stop looking inside" : "Look inside", icon: Icons.cut, shortcut: "X", onSelect: () => setEyes({ cutting: !eyes.cutting }) },
+  ];
+  live.current.menu = (i, x, y) => {
+    if (i >= 0 && mode === "design") {
+      const list = sel.includes(i) ? sel : [i];
+      if (!sel.includes(i)) setSel([i]);
+      setMenu({ x, y, items: parts.menu(list), label: list.length > 1 ? "Parts" : "Part" });
+    } else setMenu({ x, y, items: spaceItems(), label: "View" });
+  };
   const ideas = flat ? ["Add the missing dimensions", "Make it a solid"] : [
     ...(check?.issues.filter((i) => i.level !== "ok").slice(0, 1).map((i) => `Fix this for printing: ${i.title.toLowerCase()}`) ?? []),
     "Make it lighter but as strong", "Round the sharp edges", "Add a size I can adjust",
@@ -470,6 +567,8 @@ export function App() {
     if (!import.meta.env.DEV || !rev || jumped.current) return;
     jumped.current = true;
     const h = location.hash;
+    if (h.includes("light")) setTheme("light");
+    if (h.includes("dark")) setTheme("dark");
     if (h.includes("draft")) setMode("draft");
     if (h.includes("print")) setMode("print");
     if (h.includes("flow")) setMode("flow");
@@ -482,7 +581,7 @@ export function App() {
   useEffect(() => {
     const key = (e: KeyboardEvent) => {
       const el = e.target as HTMLElement, typing = /TEXTAREA|INPUT|SELECT/.test(el.tagName) && (el as HTMLInputElement).type !== "range";
-      const k = e.key.toLowerCase(), box = document.querySelector("dialog[open]");
+      const k = e.key.toLowerCase(), box = document.querySelector("dialog[open], .ui-dm__panel");
       const go = (f: () => void) => { e.preventDefault(); f(); };
       if (e.metaKey || e.ctrlKey) {
         const spaces = ["draft", "design", "print", "flow"] as const;
@@ -493,18 +592,38 @@ export function App() {
         if (k === ".") return go(focus);
         if (k === "j") return go(write);
         if (mode === "draft") return; // the drawing has its own keys
+        if (mode === "design" && !typing && model) {
+          if (k === "d" && sel.length) return go(() => parts.copies(sel, "copy"));
+          if (k === "a") return go(() => setSel(model.parts.map((_, i) => i).filter((i) => !hidden.includes(i))));
+        }
         if (k === "s") go(() => void save("script", e.shiftKey));
         else if (k === "o") go(() => void open());
         else if (k === "z" && !typing && !locked) go(() => travel(e.shiftKey ? 1 : -1));
         return;
       }
-      if (box || typing || e.altKey || mode === "draft") return;
+      // ⌥1 to ⌥9: back to a saved view.
+      const n = e.altKey && !box && !typing && mode !== "draft" ? +(e.code.match(/^Digit([1-9])$/)?.[1] ?? 0) : 0;
+      if (n && cams[n - 1]) return go(() => view.current?.goTo(cams[n - 1].cam));
+      if (box || typing || mode === "draft") return;
+      if (mode === "design" && sel.length && !e.altKey) {
+        const d: Record<string, [number, number, number]> = { arrowleft: [-1, 0, 0], arrowright: [1, 0, 0], arrowup: [0, 1, 0], arrowdown: [0, -1, 0], pageup: [0, 0, 1], pagedown: [0, 0, -1] };
+        const step = (snap ? 1 : 0.1) * (e.shiftKey ? 10 : 1);
+        if (d[k]) return go(() => parts.nudge(sel, d[k].map((x) => x * step) as [number, number, number]));
+        if (k === "backspace" || k === "delete") return go(() => parts.remove(sel));
+        if ((k === "contextmenu" || (k === "f10" && e.shiftKey))) {
+          const r = host.current!.getBoundingClientRect();
+          return go(() => live.current.menu(part, r.left + space.left + (r.width - space.left - space.right) / 2, r.top + r.height / 2));
+        }
+        const h = ({ g: "move", r: "turn", s: "scale" } as const)[k];
+        if (h && !e.metaKey) return go(() => { if (locked) say("The agent is working on the model. Change it when it is done, or stop it first.", true); else setHandle(h); });
+      }
+      if (e.altKey) return;
       if (k === "?") return go(() => setKeys(true));
       if (k === "escape") { if (eyes.measure) setEyes({ measure: false }); else setPart(-1); return; }
       const v = view.current, solo: Record<string, () => void> = {
         f: () => v?.view("iso", false, part), 1: () => v?.view("front"), 2: () => v?.view("right"), 3: () => v?.view("top"),
         m: () => setEyes({ measure: !eyes.measure }), d: () => setEyes({ sizes: !eyes.sizes }), x: () => setEyes({ cutting: !eyes.cutting }), o: () => setEyes({ flat: !eyes.flat }),
-        h: () => { if (e.shiftKey) setHidden([]); else if (part >= 0) { setHidden([...hidden, part]); setPart(-1); } },
+        h: () => { if (e.shiftKey) setHidden([]); else if (sel.length) { setHidden([...new Set([...hidden, ...sel])]); setPart(-1); } },
       };
       if (solo[k]) go(solo[k]);
     };
@@ -518,6 +637,19 @@ export function App() {
     { group: "Do", label: "Run the wind tunnel", icon: Icons.wind, words: "airflow cfd drag", off: !model || locked, run: () => { setMode("flow"); void flow(); } },
     { group: "Do", label: "Measure", icon: Icons.ruler, keys: "M", words: "distance", off: mode === "draft", run: () => setEyes({ measure: true }) },
     { group: "Do", label: "Look inside", icon: Icons.cut, keys: "X", words: "section cut", off: mode === "draft", run: () => setEyes({ cutting: !eyes.cutting }) },
+    ...SHAPES.map(([k, label]) => ({ group: "Do", label: `Add a ${label.toLowerCase()}`, icon: Icons[k], words: "shape new part primitive", off: !model || locked, run: () => { setMode("design"); parts.add(k); } })),
+    ...(sel.length && mode === "design" ? [
+      { group: "Chosen part", label: "Duplicate", icon: Icons.copy, keys: "⌘D", off: locked, run: () => parts.copies(sel, "copy") },
+      { group: "Chosen part", label: "Rename", icon: Icons.pen, off: locked || sel.length > 1, run: () => parts.setAsk({ kind: "rename", list: sel }) },
+      { group: "Chosen part", label: "Pattern", icon: Icons.pattern, off: locked || sel.length > 1, run: () => parts.setAsk({ kind: "pattern", list: sel }) },
+      { group: "Chosen part", label: "Join the chosen parts", icon: Icons.join, words: "union combine", off: locked || sel.length < 2, run: () => parts.combine(sel, "join") },
+      { group: "Chosen part", label: "Cut the others from the first", icon: Icons.subtract, words: "subtract difference combine", off: locked || sel.length < 2, run: () => parts.combine(sel, "cut") },
+      { group: "Chosen part", label: "Keep only the overlap", icon: Icons.overlap, words: "intersect combine", off: locked || sel.length < 2, run: () => parts.combine(sel, "overlap") },
+      { group: "Chosen part", label: "Delete", icon: Icons.trash, keys: "⌫", off: locked, run: () => parts.remove(sel) },
+    ] : []),
+    { group: "View", label: "Save this view", icon: Icons.camera, words: "camera bookmark", off: mode === "draft", run: saveView },
+    ...cams.map((c, i) => ({ group: "View", label: `Go to ${c.name}`, icon: Icons.camera, keys: `⌥${i + 1}`, run: () => view.current?.goTo(c.cam) })),
+    { group: "View", label: unit === "mm" ? "Show sizes in inches" : "Show sizes in millimetres", icon: Icons.sizes, words: "units imperial metric", run: () => setUnitState(unit === "mm" ? "in" : "mm") },
     { group: "Go to", label: "Draft", icon: Icons.pen, keys: "⌘1", words: "drawing 2d", run: () => setMode("draft") },
     { group: "Go to", label: "Design", icon: Icons.cube, keys: "⌘2", words: "model 3d", run: () => setMode("design") },
     { group: "Go to", label: "Print", icon: Icons.layers, keys: "⌘3", words: "bambu slicer", run: () => setMode("print") },
@@ -592,7 +724,7 @@ export function App() {
           ]} />
         </div>
         <SegmentedControl aria-label="Workspace" value={mode} onChange={setMode}
-          options={[{ value: "draft", label: "Draft", icon: Icons.pen }, { value: "design", label: "Design", icon: Icons.cube }, { value: "print", label: "Print", icon: Icons.layers }, { value: "flow", label: "Airflow", icon: Icons.wind }]} />
+          options={[{ value: "draft", label: "Draft", ariaLabel: "Draft", icon: Icons.pen }, { value: "design", label: "Design", ariaLabel: "Design", icon: Icons.cube }, { value: "print", label: "Print", ariaLabel: "Print", icon: Icons.layers }, { value: "flow", label: "Airflow", ariaLabel: "Airflow", icon: Icons.wind }]} />
         <div className="top-end">
           <Tooltip content="Undo" shortcut="⌘Z"><IconButton icon={Icons.undo} label="Undo" size="sm" disabled={locked || (flat ? !engine.canUndo : past.at < 1)} onClick={() => (flat ? engine.undo() : travel(-1))} /></Tooltip>
           <Tooltip content="Redo" shortcut="⇧⌘Z"><IconButton icon={Icons.redo} label="Redo" size="sm" disabled={locked || (flat ? !engine.canRedo : past.at >= past.list.length - 1)} onClick={() => (flat ? engine.redo() : travel(1))} /></Tooltip>
@@ -601,6 +733,7 @@ export function App() {
             items={[
               ...([["system", "Match the Mac"], ["light", "Light"], ["dark", "Dark"]] as const).map(([v, label]) => ({ label, type: "radio" as const, checked: theme === v, onSelect: () => setTheme(v) })),
               { label: "Grid on the bed", type: "checkbox", checked: grid, divider: true, onSelect: () => setGrid(!grid) },
+              { label: "Sizes in", submenu: ([["mm", "Millimetres"], ["in", "Inches"]] as const).map(([v, label]) => ({ label, type: "radio" as const, checked: unit === v, onSelect: () => setUnitState(v) })) },
               { label: "Usual panel widths", onSelect: () => setPanels(PANELS) },
               { label: "Keyboard shortcuts", icon: Icons.keys, shortcut: "?", divider: true, onSelect: () => setKeys(true) },
               { label: "Accounts and sign-in", icon: Icons.person, onSelect: () => setShowAccounts(true) },
@@ -617,7 +750,8 @@ export function App() {
 
       {panels.showRight && mode === "design" && (
         <DesignPanel tab={tab} setTab={setTab} model={model} check={check} material={prefs.material} script={script} error={error} locked={locked} language={boot?.language ?? ""} base={base}
-          part={part} hidden={hidden} onPart={setPart} onHidden={setHidden} onHover={(i) => view.current?.light(i < 0 ? part : i)}
+          sel={sel} hidden={hidden} onPick={(i, add) => setSelState((l) => (!add ? (l.length === 1 && l[0] === i ? [] : [i]) : l.includes(i) ? l.filter((j) => j !== i) : [...l, i]))} onHidden={setHidden} onHover={(i) => view.current?.light(i)}
+          partMenu={(list) => parts.menu(list)} adds={parts.adds()} onRowMenu={(i, x, y) => live.current.menu(i, x, y)} unit={unit}
           versions={past.list} at={past.at} onVersion={goTo} live={locked ? poll?.chat.live ?? null : null} work={work} agent={live.current.name}
           onReset={() => void attempt(reset)} onFix={fix} onCopy={copy} onScript={edit} onCommit={commit}
           onLive={(p, v) => { cancelAnimationFrame(drag.current); drag.current = requestAnimationFrame(() => build(script, { set: { [p.name]: v } })); }} />
@@ -640,7 +774,8 @@ export function App() {
       <div className="tools" data-flat={flat || undefined}>
         {locked && poll && <LiveBar poll={poll} name={live.current.name} items={items} onStop={stop} />}
         {mode === "print" && layers > 0 && !locked && <LayerBar layers={layers} layer={layer} height={prefs.slice.layer} setLayer={(n) => { setLayerState(n); view.current?.setLayer(n); }} />}
-        {!flat && <ViewBar eyes={eyes} set={setEyes} onView={(v) => view.current?.view(v)} />}
+        {mode === "design" && sel.length > 0 && !locked && model && <PartBar parts={parts} sel={sel} handle={handle} setHandle={setHandle} snap={snap} setSnap={setSnap} unit={unit} drag={grab} view={view.current} locked={locked} color={sel.length === 1 ? model.parts[sel[0]]?.color ?? null : null} />}
+        {!flat && <ViewBar eyes={eyes} set={setEyes} onView={(v) => view.current?.view(v, false, v === "iso" && mode === "design" && sel.length === 1 ? sel[0] : -1)} views={viewItems()} adds={mode === "design" ? parts.adds() : null} />}
       </div>
       {mode === "flow" && !!poll?.flow.field && (
         <div className="scale">
@@ -659,6 +794,8 @@ export function App() {
 
       {dropping && <div className="dropping"><p>Drop a .rhai model or a .dxf drawing to open it</p></div>}
       <Palette open={asking} onClose={() => setAsking(false)} actions={actions} />
+      <MenuAt at={menu} items={menu?.items ?? []} label={menu?.label ?? ""} onClose={() => setMenu(null)} />
+      <PartDialogs parts={parts} />
       <Shortcuts open={keys} onOpenChange={setKeys} />
 
       <Dialog open={showAccounts} onOpenChange={setShowAccounts} title="Work with your own agent" size="md"

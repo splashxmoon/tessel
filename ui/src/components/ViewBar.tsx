@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { DropdownMenu } from "@/components/ui/dropdown-menu";
+import { DropdownMenu, type DropdownMenuItem } from "@/components/ui/dropdown-menu";
 import { IconButton } from "@/components/ui/icon-button";
 import { SegmentedControl } from "@/components/ui/segmented-control";
 import { Tooltip } from "@/components/ui/tooltip";
@@ -12,7 +12,7 @@ export type Eyes = { look: Look; flat: boolean; sizes: boolean; measure: boolean
 export const LOOKS: [Look, string][] = [["edges", "Shaded with edges"], ["plain", "Shaded"], ["xray", "See-through"], ["wire", "Edges only"]];
 
 /** How the model is looked at. */
-export function ViewBar({ eyes, set, onView }: { eyes: Eyes; set: (e: Partial<Eyes>) => void; onView: (v: "iso" | "front" | "right" | "top") => void }) {
+export function ViewBar({ eyes, set, onView, views, adds }: { eyes: Eyes; set: (e: Partial<Eyes>) => void; onView: (v: "iso" | "front" | "right" | "top") => void; views: DropdownMenuItem[]; adds: DropdownMenuItem[] | null }) {
   return (
     <>
       {eyes.cutting && (
@@ -23,9 +23,16 @@ export function ViewBar({ eyes, set, onView }: { eyes: Eyes; set: (e: Partial<Ey
       )}
       {eyes.measure && <div className="float hint">Click two points. Corners catch the pointer. <button className="link" onClick={() => set({ measure: false })}>Done</button></div>}
       <div className="float tools-row" role="toolbar" aria-label="View">
+        {adds && <>
+          <DropdownMenu aria-label="Add a shape" side="top" width={190} items={adds}
+            trigger={({ toggle, triggerProps }) => <Tooltip content="Add a shape"><IconButton icon={Icons.plus} label="Add a shape" size="sm" {...triggerProps} onClick={toggle} /></Tooltip>} />
+          <s />
+        </>}
         {([["iso", "Fit in view", Icons.home, "F"], ["front", "Front", Icons.front, "1"], ["right", "Right", Icons.right, "2"], ["top", "Top", Icons.top, "3"]] as const).map(([v, l, i, k]) => (
           <Tooltip key={v} content={l} shortcut={k}><IconButton icon={i} label={l} size="sm" onClick={() => onView(v)} /></Tooltip>
         ))}
+        <DropdownMenu aria-label="Views" side="top" width={210} items={views}
+          trigger={({ toggle, triggerProps }) => <Tooltip content="Saved views"><IconButton icon={Icons.camera} label="Saved views" size="sm" {...triggerProps} onClick={toggle} /></Tooltip>} />
         <s />
         <Tooltip content="Measure" shortcut="M"><IconButton icon={Icons.ruler} label="Measure" size="sm" pressed={eyes.measure} onClick={() => set({ measure: !eyes.measure })} /></Tooltip>
         <Tooltip content="Overall sizes" shortcut="D"><IconButton icon={Icons.sizes} label="Overall sizes" size="sm" pressed={eyes.sizes} onClick={() => set({ sizes: !eyes.sizes })} /></Tooltip>

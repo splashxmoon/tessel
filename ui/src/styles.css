@@ -403,3 +403,33 @@ li:hover > .on-hover, .on-hover:focus-visible { opacity: 1; }
 .suggest span { flex: 1; color: var(--aui-muted); }
 .suggest kbd { font: 12px ui-monospace, "SF Mono", Menlo, monospace; color: var(--aui-muted); }
 @media (max-width: 1420px) { .ribbon .ui-icon-button, .ribbon button { width: 26px; height: 28px; } .ribbon > div { padding: 0 4px; } }
+
+/* The chosen part: its handles and its numbers, above the view bar. */
+.part-bar { display: flex; flex-direction: column; gap: 6px; padding: 6px; width: min(420px, 100%); }
+.part-bar-top { display: flex; align-items: center; gap: 6px; }
+.part-name { flex: 1; min-width: 0; display: flex; align-items: center; gap: 7px; border: 0; background: none; padding: 5px 8px; border-radius: 9px; font-weight: 600; text-align: left; }
+.part-name:hover, .part-name[aria-expanded="true"] { background: color-mix(in srgb, var(--aui-ink) 7%, transparent); }
+.part-name span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.part-name svg { width: 14px; height: 14px; color: var(--aui-muted); flex: none; }
+.part-bar-fields { display: flex; align-items: center; gap: 4px; padding: 0 2px 0 8px; }
+.part-bar-mode { color: var(--aui-muted); font-size: 12px; width: 54px; flex: none; }
+.part-bar-note { color: var(--aui-muted); padding: 0 8px 4px; font-size: 12px; }
+.axis-field { flex: 1; min-width: 0; display: flex; align-items: center; gap: 5px; background: var(--soft); border-radius: 8px; padding: 0 8px; height: 28px; cursor: text; }
+.axis-field:focus-within { box-shadow: inset 0 0 0 1.5px var(--aui-focus, rgba(0, 96, 226, 0.7)); }
+.axis-field b { font-size: 11px; font-weight: 700; }
+.axis-field[data-axis="x"] b { color: #d9534a; }
+.axis-field[data-axis="y"] b { color: #3f9b62; }
+.axis-field[data-axis="z"] b { color: #3f7fe0; }
+.axis-field input { flex: 1; min-width: 0; width: 100%; border: 0; background: none; outline: none; padding: 0; text-align: right; font-variant-numeric: tabular-nums; user-select: text; }
+.axis-field i { font-style: normal; color: var(--aui-muted); font-size: 12px; }
+.menu-at { position: fixed; width: 0; height: 0; z-index: 30; }
+.menu-at-anchor { display: block; width: 0; height: 0; outline: none; }
+.colour-pick { display: flex; align-items: center; gap: 12px; }
+.colour-pick input { width: 52px; height: 36px; border: 0; padding: 0; background: none; border-radius: 9px; cursor: pointer; }
+.colour-pick span { font-variant-numeric: tabular-nums; color: var(--aui-muted); }
+.note.small { font-size: 12px; }
+.head-end { align-items: center; gap: 4px; }
+.ui-dm .swatch { width: 12px; height: 12px; }
+.ribbon[data-right="true"] { mask-image: linear-gradient(90deg, #000 calc(100% - 40px), transparent); }
+.ribbon[data-left="true"] { mask-image: linear-gradient(90deg, transparent, #000 40px); }
+.ribbon[data-left="true"][data-right="true"] { mask-image: linear-gradient(90deg, transparent, #000 40px, #000 calc(100% - 40px), transparent); }

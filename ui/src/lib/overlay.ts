@@ -2,7 +2,8 @@ import type { Vec3 } from "./api";
 
 export type Project = (p: Vec3) => [number, number];
 const NS = "http://www.w3.org/2000/svg";
-const mm = (n: number) => `${n.toFixed(Math.abs(n) >= 100 ? 1 : 2)}`;
+/** A length for the screen, in millimetres or inches. */
+export const length = (n: number, unit: "mm" | "in" = "mm") => unit === "in" ? `${(n / 25.4).toFixed(Math.abs(n) >= 254 ? 2 : 3)} in` : `${n.toFixed(Math.abs(n) >= 100 ? 1 : 2)} mm`;
 
 /** Flat things on top of the 3D view: sizes, measurements, the axes and an agent's pointer. */
 export class Overlay {
@@ -14,6 +15,7 @@ export class Overlay {
   /** Points being measured, and where the pointer would land. */
   points: Vec3[] = [];
   aim: { p: Vec3; snapped: boolean } | null = null;
+  unit: "mm" | "in" = "mm";
 
   constructor(host: HTMLElement, private pick: (axis: "x" | "y" | "z") => void) {
     this.svg.setAttribute("class", "overlay");
@@ -34,8 +36,8 @@ export class Overlay {
     this.hand.querySelector("span")!.textContent = p.text;
   }
 
-  draw(to: Project, right: number, bottom: number, turn: (v: Vec3) => Vec3) {
-    const out: string[] = [];
+  draw(to: Project, right: number, bottom: number, turn: (v: Vec3) => Vec3, left = 0) {
+    const out: string[] = [], mm = (n: number) => length(n, this.unit).replace(/ (mm|in)$/, "");
     const label = (x: number, y: number, t: string, c = "") => {
       const w = t.length * 6.7 + 14;
       out.push(`<g class="tag ${c}" transform="translate(${x.toFixed(1)} ${y.toFixed(1)})"><rect x="${-w / 2}" y="-11" width="${w}" height="22" rx="7"/><text y="4">${t}</text></g>`);
@@ -57,7 +59,7 @@ export class Overlay {
         line(to(b), to(off(b, 1.25)), "dim faint");
         line(p, q, "dim");
         for (const e of [p, q]) out.push(`<circle class="dim-end" cx="${e[0].toFixed(1)}" cy="${e[1].toFixed(1)}" r="2.5"/>`);
-        label((p[0] + q[0]) / 2, (p[1] + q[1]) / 2, `${mm(n)} mm`);
+        label((p[0] + q[0]) / 2, (p[1] + q[1]) / 2, length(n, this.unit));
       }
     }
     const pts = this.points.map(to);
@@ -69,11 +71,12 @@ export class Overlay {
       const p = to(a), q = to(b), d = [0, 1, 2].map((i) => Math.abs(b[i] - a[i]));
       line(p, q, "measure");
       const x = (p[0] + q[0]) / 2, y = (p[1] + q[1]) / 2;
-      label(x, y, `${mm(Math.hypot(d[0], d[1], d[2]))} mm`, "tag-strong");
+      label(x, y, length(Math.hypot(d[0], d[1], d[2]), this.unit), "tag-strong");
       if (this.points.length === 2 && d.filter((n) => n > 0.005).length > 1) label(x, y + 26, `X ${mm(d[0])}  Y ${mm(d[1])}  Z ${mm(d[2])}`);
     }
     // The axes: a click looks along one.
-    const o: [number, number] = [right - 46, bottom - 46];
+    // In a narrow gap the bars at the bottom need the room, so the axes go up to the top corner.
+    const o: [number, number] = [right - 46, right - left < 700 ? 112 : bottom - 46];
     const arms = (["x", "y", "z"] as const).map((n, i) => ({ n, v: turn([+(i === 0), +(i === 1), +(i === 2)]) })).sort((p, q) => p.v[2] - q.v[2]);
     out.push(`<g class="axes">`);
     for (const { n, v } of arms) {

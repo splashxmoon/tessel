@@ -1,9 +1,12 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
+import { DropdownMenu, type DropdownMenuItem } from "@/components/ui/dropdown-menu";
 import { IconButton } from "@/components/ui/icon-button";
 import { SegmentedControl } from "@/components/ui/segmented-control";
 import { Tooltip } from "@/components/ui/tooltip";
 import type { Check, ModelInfo, Param, Poll } from "@/lib/api";
+import { length } from "@/lib/overlay";
+import type { Unit } from "@/lib/viewport";
 import { Editor } from "./Editor";
 import { Icons } from "./icons";
 import { Section } from "./Section";
@@ -17,7 +20,9 @@ type Props = {
   script: string; error: string | null; locked: boolean; language: string;
   /** The sizes as they were when the model was opened. */
   base: Record<string, number>;
-  part: number; hidden: number[]; onPart: (i: number) => void; onHidden: (l: number[]) => void; onHover: (i: number) => void;
+  /** The chosen parts; `add` keeps the others chosen. */
+  sel: number[]; hidden: number[]; onPick: (i: number, add: boolean) => void; onHidden: (l: number[]) => void; onHover: (i: number) => void;
+  partMenu: (list: number[]) => DropdownMenuItem[]; adds: DropdownMenuItem[]; onRowMenu: (i: number, x: number, y: number) => void; unit: Unit;
   versions: Version[]; at: number; onVersion: (i: number) => void;
   /** The script an agent is writing. */
   live: Poll["chat"]["live"];
@@ -58,26 +63,34 @@ export function DesignPanel(p: Props) {
             ) : <p className="note">This model has no adjustable sizes. Ask the agent to add some, or write <code>param("width", 40.0, 10.0, 90.0)</code> in the script.</p>}
           </Section>
           {model && (
-            <Section id="parts" title={model.parts.length > 1 ? `Parts (${model.parts.length})` : "Part"} extra={p.hidden.length > 0 && <button className="link quiet" onClick={() => p.onHidden([])}>Show all</button>}>
+            <Section id="parts" title={model.parts.length > 1 ? `Parts (${model.parts.length})` : "Part"}
+              extra={<span className="head-end">
+                {p.hidden.length > 0 && <button className="link quiet" onClick={() => p.onHidden([])}>Show all</button>}
+                <DropdownMenu aria-label="Add a shape" align="end" width={190} items={p.adds}
+                  trigger={({ toggle, triggerProps }) => <Tooltip content="Add a shape"><IconButton icon={Icons.plus} label="Add a shape" size="sm" disabled={locked} {...triggerProps} onClick={toggle} /></Tooltip>} />
+              </span>}>
               <ul className="parts" onPointerLeave={() => p.onHover(-1)}>
                 {model.parts.map((x, i) => {
-                  const off = p.hidden.includes(i);
+                  const off = p.hidden.includes(i), on = p.sel.includes(i);
                   return (
-                    <li key={i} data-on={p.part === i || undefined} data-off={off || undefined} onPointerEnter={() => p.onHover(i)}>
-                      <button className="layer-name" aria-pressed={p.part === i} onClick={() => p.onPart(p.part === i ? -1 : i)}><i className="swatch" style={{ background: `rgb(${x.color.join(" ")})` }} />{cap(x.name)}</button>
-                      {model.parts.length > 1 && <Tooltip content="Only this one"><IconButton className="on-hover" icon={Icons.look} label={`Show only ${x.name}`} size="sm" onClick={() => p.onHidden(model.parts.map((_, j) => j).filter((j) => j !== i))} /></Tooltip>}
+                    <li key={i} data-on={on || undefined} data-off={off || undefined} onPointerEnter={() => p.onHover(i)}
+                      onContextMenu={(e) => { e.preventDefault(); p.onRowMenu(i, e.clientX, e.clientY); }}>
+                      <button className="layer-name" aria-pressed={on} title="Click to choose, ⇧-click to choose more" onClick={(e) => p.onPick(i, e.shiftKey || e.metaKey)}><i className="swatch" style={{ background: `rgb(${x.color.join(" ")})` }} />{cap(x.name)}</button>
+                      <DropdownMenu aria-label={`${cap(x.name)} actions`} align="end" width={236} items={p.partMenu(on ? p.sel : [i])}
+                        trigger={({ toggle, triggerProps }) => <IconButton className="on-hover" icon={Icons.more} label={`More for ${x.name}`} size="sm" {...triggerProps} onClick={toggle} />} />
                       <IconButton icon={off ? Icons.eyeOff : Icons.eye} label={`${off ? "Show" : "Hide"} ${x.name}`} size="sm" onClick={() => p.onHidden(off ? p.hidden.filter((j) => j !== i) : [...p.hidden, i])} />
                     </li>
                   );
                 })}
               </ul>
+              {!p.sel.length && !locked && <p className="note small">Click a part here or in the view to move it. ⇧‑click to choose more than one, right‑click for the rest.</p>}
             </Section>
           )}
           {model && size && (
             <Section id="facts" title="Measures">
               <dl className="facts">
-                {(["Width (X)", "Depth (Y)", "Height (Z)"] as const).map((l, i) => <div key={l}><dt>{l}</dt><dd>{size[i].toFixed(2)} mm</dd></div>)}
-                <div><dt>Volume</dt><dd>{(model.volume / 1000).toFixed(2)} cm³</dd></div>
+                {(["Width (X)", "Depth (Y)", "Height (Z)"] as const).map((l, i) => <div key={l}><dt>{l}</dt><dd>{length(size[i], p.unit)}</dd></div>)}
+                <div><dt>Volume</dt><dd>{p.unit === "in" ? `${(model.volume / 16387.064).toFixed(3)} in³` : `${(model.volume / 1000).toFixed(2)} cm³`}</dd></div>
                 {check && <div><dt>Weight, solid {p.material}</dt><dd>{check.solid_grams.toFixed(1)} g</dd></div>}
                 <div><dt>Triangles</dt><dd>{model.parts.reduce((n, x) => n + x.triangles, 0).toLocaleString()}</dd></div>
               </dl>

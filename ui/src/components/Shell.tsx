@@ -69,7 +69,8 @@ export function Palette({ open, onClose, actions }: { open: boolean; onClose: ()
 
 const KEYS: [string, [string, string][]][] = [
   ["Anywhere", [["⌘K", "Search everything"], ["⌘1 to ⌘4", "Draft, Design, Print, Airflow"], ["⌘B", "Show or hide the agent"], ["⌥⌘B", "Show or hide the side panel"], ["⌘.", "Only the model"], ["⌘J", "Write to the agent"], ["⌘S", "Save"], ["⌘O", "Open"], ["⌘Z", "Undo"], ["⇧⌘Z", "Redo"]]],
-  ["The model", [["F", "Fit in view"], ["1, 2, 3", "Front, right, top"], ["M", "Measure"], ["D", "Show overall sizes"], ["X", "Look inside"], ["O", "Perspective on or off"], ["H", "Hide the chosen part"], ["⇧H", "Show all parts"], ["Double-click", "Go to a part"]]],
+  ["The model", [["F", "Fit in view"], ["1, 2, 3", "Front, right, top"], ["M", "Measure"], ["D", "Show overall sizes"], ["X", "Look inside"], ["O", "Perspective on or off"], ["H", "Hide the chosen part"], ["⇧H", "Show all parts"], ["Double-click", "Go to a part"], ["⌥1 to ⌥9", "Saved views"]]],
+  ["Parts", [["⇧-click", "Choose more than one"], ["⌘A", "Choose all"], ["G, R, S", "Move, turn, scale handles"], ["Arrows", "Nudge 1 mm, ⇧ for 10"], ["Page up, down", "Nudge up and down"], ["⌘D", "Duplicate"], ["⌫", "Delete"], ["⇧F10", "Menu for the chosen part"], ["Esc", "Choose nothing"]]],
   ["The script", [["⌘/", "Comment lines out"], ["Tab", "Indent"], ["Esc", "Leave the editor"]]],
   ["Drawing", [["Space, Return", "Enter, or repeat the last command"], ["F3", "Catch corners and centres"], ["F8", "Right angles only"], ["⌘0", "Zoom to everything"], ["⌥ and drag", "Move the sheet"]]],
 ];

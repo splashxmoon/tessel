@@ -1,5 +1,6 @@
 import * as THREE from "three";
 import { OrbitControls } from "three/examples/jsm/controls/OrbitControls.js";
+import { TransformControls } from "three/examples/jsm/controls/TransformControls.js";
 import type { Vec3 } from "./api";
 import { Overlay } from "./overlay";
 
@@ -7,6 +8,11 @@ import { Overlay } from "./overlay";
 export type Mode = "draft" | "design" | "print" | "flow";
 export type Look = "edges" | "plain" | "xray" | "wire";
 export type Axis = "x" | "y" | "z";
+/** The handles on a chosen part: move, turn or scale it. */
+export type Handle = "move" | "turn" | "scale";
+/** Where the camera stands and what it looks at, to come back to later. */
+export type Camera = { at: Vec3; to: Vec3; flat: boolean };
+export type Unit = "mm" | "in";
 type Piece = { mesh: THREE.Mesh<THREE.BufferGeometry, THREE.MeshStandardMaterial>; line: THREE.LineSegments<THREE.BufferGeometry, THREE.LineBasicMaterial>; name: number; print: string; ink: THREE.Color; grow: { from: { value: number }; to: { value: number } } };
 const ACCENT = new THREE.Color("#ff7a50");
 export const PATH_COLORS = ["#ff8a5c", "#ffc48a", "#6d8dff", "#8fd6c4", "#c9b8f5", "#b9bcc4"];
@@ -88,8 +94,18 @@ export class Viewport {
   /** During live work the camera keeps up, until the person takes it. */
   private follow = false;
   private framed = 0;
-  /** A part was clicked; -1 for the empty space around it. */
-  onPick: (i: number) => void = () => {};
+  /** A part was clicked; -1 for the empty space around it. `add` keeps the others chosen. */
+  onPick: (i: number, add: boolean) => void = () => {};
+  /** A right-click, on a part or on the space around it (-1), at a place in the window. */
+  onMenu: (i: number, x: number, y: number) => void = () => {};
+  /** The handles while they are dragged (`done` false) and when they are let go. */
+  onHandle: (kind: Handle, v: Vec3, done: boolean) => void = () => {};
+  private chosen = new Set<number>();
+  private hovered = -1;
+  private gizmo: TransformControls;
+  private grip = new THREE.Object3D();
+  private handle: Handle | null = null;
+  private gripFrom = new THREE.Matrix4();
 
   constructor(private host: HTMLElement) {
     const r = (this.renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true, powerPreference: "high-performance" }));
@@ -132,6 +148,19 @@ export class Viewport {
     this.plane.visible = false;
     this.air.add(this.plane);
     this.overlay = new Overlay(host, (a) => this.view(a === "x" ? "right" : a === "y" ? "front" : "top"));
+    this.gizmo = new TransformControls(this.camera, r.domElement);
+    this.gizmo.setSpace("world");
+    this.gizmo.size = 0.85;
+    this.gizmo.addEventListener("change", () => (this.dirty = true));
+    this.gizmo.addEventListener("dragging-changed", (e) => {
+      const on = !!(e as unknown as { value: boolean }).value;
+      this.controls.enabled = !on;
+      if (on) { this.grip.updateMatrixWorld(); this.gripFrom.copy(this.grip.matrixWorld); }
+      else if (this.handle) this.onHandle(this.handle, this.gripValue(), true);
+    });
+    this.gizmo.addEventListener("objectChange", () => { if (this.handle) { this.preview(); this.onHandle(this.handle, this.gripValue(), false); } });
+    this.scene.add(this.grip, this.gizmo.getHelper());
+    this.gizmo.getHelper().visible = false;
     this.watchPointer(r.domElement);
     this.setBed(this.bedSize);
     this.seen = new ResizeObserver(() => this.resize());
@@ -167,6 +196,7 @@ export class Viewport {
     cancelAnimationFrame(this.raf);
     this.seen.disconnect();
     this.controls.dispose();
+    this.gizmo.dispose();
     this.overlay.remove();
     this.renderer.dispose();
     this.renderer.domElement.remove();
@@ -306,6 +336,7 @@ export class Viewport {
     free(this.model);
     this.pieces = [];
     this.lit = -1;
+    this.hovered = -1;
     const count = u32[at++];
     for (let p = 0; p < count; p++) {
       const [corners, edges] = [u32[at], u32[at + 1]];
@@ -354,20 +385,88 @@ export class Viewport {
     this.pieces.forEach((p, i) => {
       const m = p.mesh.material, on = !this.hidden.has(i), thin = this.look === "xray" || this.look === "wire";
       p.mesh.visible = on;
-      p.line.visible = on && this.look !== "plain";
+      // A chosen part is outlined in the accent colour, whatever the style.
+      const picked = this.chosen.has(i);
+      p.line.visible = on && (this.look !== "plain" || picked);
       p.mesh.castShadow = !thin;
       if (m.transparent !== thin) { m.transparent = thin; m.needsUpdate = true; }
       m.opacity = this.look === "wire" ? 0.04 : thin ? 0.28 : 1;
       m.depthWrite = !thin;
       p.line.material.opacity = thin ? 0.9 : 0.75;
-      if (this.look === "wire") p.line.material.color.set(dark ? 0xdfe3ee : 0x30343f); else p.line.material.color.copy(p.ink);
-      if (this.glow?.i !== i) { m.emissive.copy(ACCENT); m.emissiveIntensity = i === this.lit ? 0.3 : 0; }
+      if (picked) p.line.material.color.copy(ACCENT);
+      else if (this.look === "wire") p.line.material.color.set(dark ? 0xdfe3ee : 0x30343f); else p.line.material.color.copy(p.ink);
+      if (picked) p.line.material.opacity = 1;
+      if (this.glow?.i !== i) { m.emissive.copy(ACCENT); m.emissiveIntensity = i === this.lit ? 0.3 : this.chosen.has(i) ? 0.24 : i === this.hovered ? 0.12 : 0; }
     });
     this.dirty = true;
   }
   setLook(l: Look) { this.look = l; this.dress(); }
   setHidden(list: number[]) { this.hidden = new Set(list); this.dress(); }
   light(i: number) { if (i !== this.lit) { this.lit = i; this.dress(); } }
+  /** The parts chosen in the view and the list, lit together. */
+  choose(list: number[]) { this.chosen = new Set(list); this.dress(); }
+
+  // ---- Handles ----
+
+  /** Shows the handles at `pivot` (model space), or hides them with null. */
+  setHandles(kind: Handle | null, pivot: Vec3 | null, snap: boolean) {
+    const on = !!kind && !!pivot && this.mode === "design" && !this.overlay.svg.dataset.live;
+    this.handle = on ? kind : null;
+    this.unpreview();
+    if (!on) { this.gizmo.detach(); this.gizmo.getHelper().visible = false; this.dirty = true; return; }
+    this.grip.position.set(...pivot!).add(this.model.position);
+    this.grip.rotation.set(0, 0, 0);
+    this.grip.scale.set(1, 1, 1);
+    this.grip.updateMatrixWorld();
+    this.gizmo.attach(this.grip);
+    this.gizmo.setMode(kind === "move" ? "translate" : kind === "turn" ? "rotate" : "scale");
+    this.gizmo.setTranslationSnap(snap ? 1 : null);
+    this.gizmo.setRotationSnap(snap ? THREE.MathUtils.degToRad(15) : null);
+    this.gizmo.setScaleSnap(snap ? 0.05 : null);
+    this.gizmo.getHelper().visible = true;
+    this.dirty = true;
+  }
+  /** How far the handles have been dragged: mm, degrees, or a scale on each axis. */
+  private gripValue(): Vec3 {
+    const g = this.grip, from = new THREE.Vector3().setFromMatrixPosition(this.gripFrom);
+    if (this.handle === "move") return g.position.clone().sub(from).toArray().map((n) => Math.round(n * 1000) / 1000) as Vec3;
+    if (this.handle === "scale") return g.scale.toArray().map((n) => Math.max(0.01, Math.round(n * 1000) / 1000)) as Vec3;
+    // The script turns about X, then Y, then Z, which is three.js's "ZYX".
+    const e = new THREE.Euler().setFromQuaternion(g.quaternion, "ZYX");
+    return [e.x, e.y, e.z].map((n) => Math.round(THREE.MathUtils.radToDeg(n) * 100) / 100) as Vec3;
+  }
+  /** The chosen pieces follow the handles until the new model is built. */
+  private preview() {
+    this.grip.updateMatrixWorld();
+    const m = this.grip.matrixWorld.clone().multiply(this.gripFrom.clone().invert());
+    for (const i of this.chosen) for (const o of [this.pieces[i]?.mesh, this.pieces[i]?.line]) if (o) { o.matrixAutoUpdate = false; o.matrix.copy(m); o.matrixWorldNeedsUpdate = true; }
+    this.dirty = true;
+  }
+  private unpreview() {
+    for (const p of this.pieces) for (const o of [p.mesh, p.line]) if (!o.matrixAutoUpdate) { o.matrixAutoUpdate = true; o.matrix.identity(); o.updateMatrix(); }
+    this.dirty = true;
+  }
+  /** The middle of a piece's box and its size, in model space. */
+  boxOf(i: number): { mid: Vec3; lo: Vec3; hi: Vec3 } | null {
+    const g = this.pieces[i]?.mesh.geometry;
+    if (!g) return null;
+    g.computeBoundingBox();
+    const b = g.boundingBox!;
+    return { mid: b.getCenter(new THREE.Vector3()).toArray(), lo: b.min.toArray(), hi: b.max.toArray() };
+  }
+
+  // ---- Saved views ----
+
+  getCamera(): Camera { return { at: this.camera.position.toArray(), to: this.controls.target.toArray(), flat: this.flat }; }
+  goTo(c: Camera) {
+    if (c.flat !== this.flat) this.setFlat(c.flat);
+    const to = new THREE.Vector3(...c.at), tt = new THREE.Vector3(...c.to);
+    this.depth(to.distanceTo(tt));
+    if (this.still) { this.camera.position.copy(to); this.controls.target.copy(tt); }
+    else this.fly = { from: this.camera.position.clone(), to, tf: this.controls.target.clone(), tt, at: performance.now() };
+    this.dirty = true;
+  }
+  setUnit(u: Unit) { this.overlay.unit = u; this.dirty = true; }
   /** No perspective: a very long lens from far away. */
   setFlat(on: boolean) {
     const k = Math.tan((this.camera.fov * Math.PI) / 360);
@@ -425,21 +524,36 @@ export class Viewport {
     return { p, snapped };
   }
   private watchPointer(el: HTMLElement) {
-    let down: [number, number] | null = null, wait = 0;
-    el.addEventListener("pointerdown", (e) => { down = [e.clientX, e.clientY]; });
+    let down: [number, number] | null = null, wait = 0, onGrip = false;
+    // The handles take the press before the camera does.
+    el.addEventListener("pointerdown", (e) => { down = [e.clientX, e.clientY]; onGrip = !!this.handle && this.gizmo.axis !== null; }, true);
     el.addEventListener("pointermove", (e) => {
-      if (!this.measuring || e.buttons) return;
+      if (e.buttons) return;
       cancelAnimationFrame(wait);
       wait = requestAnimationFrame(() => {
         const h = this.hit(e);
-        this.overlay.aim = h && this.overlay.points.length < 2 ? this.corner(h) : null;
+        if (this.measuring) {
+          this.overlay.aim = h && this.overlay.points.length < 2 ? this.corner(h) : null;
+        } else if (this.mode === "design") {
+          const i = h && !(this.handle && this.gizmo.axis !== null) ? h.i : -1;
+          el.style.cursor = this.handle && this.gizmo.axis !== null ? "pointer" : i >= 0 ? "pointer" : "";
+          if (i !== this.hovered) { this.hovered = i; this.dress(); }
+        }
         this.dirty = true;
       });
     });
+    el.addEventListener("pointerleave", () => { if (this.hovered >= 0) { this.hovered = -1; this.dress(); } });
+    el.addEventListener("contextmenu", (e) => {
+      e.preventDefault();
+      // A right-drag moves the camera; only a still right-click opens the menu.
+      if (down && Math.hypot(e.clientX - down[0], e.clientY - down[1]) > 4) return;
+      const h = this.measuring ? null : this.hit(e);
+      this.onMenu(h ? h.i : -1, e.clientX, e.clientY);
+    });
     el.addEventListener("pointerup", (e) => {
-      if (!down || e.button !== 0 || Math.hypot(e.clientX - down[0], e.clientY - down[1]) > 4) return;
+      if (!down || e.button !== 0 || onGrip || Math.hypot(e.clientX - down[0], e.clientY - down[1]) > 4) return;
       const h = this.hit(e), o = this.overlay;
-      if (!this.measuring) return this.onPick(h ? h.i : -1);
+      if (!this.measuring) return this.onPick(h ? h.i : -1, e.shiftKey || e.metaKey || e.ctrlKey);
       if (!h) return;
       const p = this.corner(h).p;
       o.points = o.points.length >= 2 ? [p] : [...o.points, p];
@@ -457,11 +571,12 @@ export class Viewport {
     const o = this.model.position, m = this.camera.matrixWorldInverse, v = new THREE.Vector3();
     const real = this.sizes && this.mode !== "flow" && this.model.visible && this.pieces.length;
     this.overlay.box = real ? [this.lo.clone().add(o).toArray(), this.hi.clone().add(o).toArray()] : null;
-    this.overlay.draw(this.project(), this.host.clientWidth - this.inset.right, this.host.clientHeight, (d) => v.set(...d).transformDirection(m).toArray());
+    this.overlay.draw(this.project(), this.host.clientWidth - this.inset.right, this.host.clientHeight, (d) => v.set(...d).transformDirection(m).toArray(), this.inset.left);
   }
 
   setMode(mode: Mode) {
     this.mode = mode;
+    if (mode !== "design") this.setHandles(null, null, false);
     this.overlay.points = [];
     this.place();
     this.view("iso");

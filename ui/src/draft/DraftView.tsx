@@ -226,6 +226,9 @@ export function DraftView({ engine, ghost, dark, inset, onSave, onOpen, onNew, o
   const layer = (name: string, p: Partial<Layer>) => engine.change(() => engine.setLayer(name, p));
   const shared = <T,>(f: (e: Ent) => T): T | undefined => (chosen.length && chosen.every((e) => f(e) === f(chosen[0])) ? f(chosen[0]) : undefined);
   const one = chosen.length === 1 ? chosen[0] : null;
+  const ribbon = useRef<HTMLDivElement>(null);
+  const edges = () => { const r = ribbon.current; if (!r) return; r.dataset.left = String(r.scrollLeft > 2); r.dataset.right = String(r.scrollLeft + r.clientWidth < r.scrollWidth - 2); };
+  useEffect(() => { edges(); const o = new ResizeObserver(edges); if (ribbon.current) o.observe(ribbon.current); return () => o.disconnect(); }, []);
   const swatch = (value: string | null | undefined, on: (v: string | null) => void, own: boolean, label: string) => (
     <DropdownMenu aria-label={label} width={170} trigger={({ toggle, triggerProps }) => <button className="chip" aria-label={label} {...triggerProps} onClick={toggle}><i style={{ background: value ?? "conic-gradient(#e8635a,#f2c94c,#7bc96f,#5b9cf5,#a48af0,#e8635a)" }} /></button>}
       items={[...(own ? [{ label: "Same as layer", type: "radio" as const, checked: value === null, onSelect: () => on(null) }] : []), ...COLORS.map((h) => ({ label: ({ "#ffffff": "White or black", "#e8635a": "Red", "#f0a26b": "Orange", "#f2c94c": "Yellow", "#7bc96f": "Green", "#59c3b0": "Teal", "#5b9cf5": "Blue", "#a48af0": "Violet", "#e67fc1": "Pink", "#8b93a7": "Grey" } as Record<string, string>)[h], icon: <i className="swatch" style={{ background: h }} />, onSelect: () => on(h) }))]} />
@@ -236,7 +239,9 @@ export function DraftView({ engine, ghost, dark, inset, onSave, onOpen, onNew, o
       <canvas ref={canvas} className="draft-canvas" aria-label="Drawing" />
       <div className="draft-tip" ref={tip} hidden />
       {ghost && <div className="agent-hand" ref={hand} hidden><svg width="18" height="20" viewBox="0 0 18 20"><path d="M2 2l5.2 14.5 2.5-5.7 5.8-2.3z" fill="currentColor" stroke="#fff" strokeWidth="1.5" strokeLinejoin="round" /></svg><p><b>{ghost.name}</b><span>{ghost.line}</span></p></div>}
-      <div className="ribbon" role="toolbar" aria-label="Drawing commands">
+      <div className="ribbon" role="toolbar" aria-label="Drawing commands" ref={ribbon} onScroll={edges}
+        // In a narrow window the ribbon scrolls; the wheel scrolls it sideways, and its cut edge fades.
+        onWheel={(e) => { const r = e.currentTarget; if (r.scrollWidth > r.clientWidth && Math.abs(e.deltaY) > Math.abs(e.deltaX)) r.scrollLeft += e.deltaY; }}>
         {RIBBON.map(([title, list]) => <div key={title} role="group" aria-label={title}><div>{list.map((n) => <Tooltip key={n} content={COMMANDS[n][0]} shortcut={COMMANDS[n][2] ?? n}><IconButton icon={ART[n]} label={COMMANDS[n][0]} size="sm" pressed={engine.name === n} onClick={() => run(n)} /></Tooltip>)}</div><span>{title}</span></div>)}
       </div>
 
