@@ -1,4 +1,4 @@
-import { memo, useEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { Button } from "@/components/ui/button";
 import { DropdownMenu } from "@/components/ui/dropdown-menu";
 import { IconButton } from "@/components/ui/icon-button";
@@ -12,36 +12,24 @@ import { ChatBar, ChatStrips } from "./Chats";
 import { Files, FileView } from "./Files";
 import { cap } from "./DesignPanel";
 import { Icons } from "./icons";
+import { Mine, Words } from "./Words";
 
+/** Starts that fit any time. What is open adds its own. */
 const IDEAS = [
   "A desk hook that clamps to a 25 mm table edge and holds a headset",
   "A drip-free funnel with a 12 mm spout and air channels",
-  "Make this 20% lighter without losing strength where it matters",
-  "Lower the drag of this shape and prove it in the wind tunnel",
 ];
 const DRAWINGS = [
   "Draw a flange: 100 mm across, a 40 mm bore and six 9 mm bolt holes, with dimensions",
   "Draw a floor plan of a 4 by 3 m room with a door and a window",
-  "Check this drawing for missing dimensions and add them",
 ];
 const EFFORTS = [["", "Model default", "What the model does by itself."], ["low", "Low", "Quick, for small changes."], ["medium", "Medium", "Everyday parts."], ["high", "High", "Parts that fit together."], ["xhigh", "Extra high", "Mechanisms and assemblies."], ["max", "Max", "Slowest, and uses the most."]];
 
-/** Just enough formatting for what agents write. */
-const Words = memo(function Words({ text }: { text: string }) {
-  const inline = (s: string): ReactNode[] =>
-    s.split(/(\*\*[^*]+\*\*|`[^`]+`)/).map((p, i) =>
-      p.startsWith("**") && p.length > 4 ? <strong key={i}>{p.slice(2, -2)}</strong> : p.startsWith("`") && p.length > 2 ? <code key={i}>{p.slice(1, -1)}</code> : p);
-  const blocks: ReactNode[] = [];
-  let list: string[] = [];
-  const flush = () => { if (list.length) blocks.push(<ul key={blocks.length}>{list.map((l, i) => <li key={i}>{inline(l)}</li>)}</ul>); list = []; };
-  for (const l of text.split("\n")) {
-    const m = l.match(/^\s*(?:[-*]|\d+\.)\s+(.*)/);
-    if (m) list.push(m[1]);
-    else { flush(); if (l.trim()) blocks.push(<p key={blocks.length}>{inline(l.replace(/^#+\s*/, ""))}</p>); }
-  }
-  flush();
-  return <>{blocks}</>;
-});
+/** A picture for each thing the agent does. */
+const STEPS: Record<string, ReactNode> = { Build: Icons.cube, Draw: Icons.pen, Airflow: Icons.wind, Inspect: Icons.eye, Download: Icons.save, "Search the web": Icons.search, "Read a page": Icons.globe, "Use a skill": Icons.book };
+
+/** Something worth asking for next: a few words, and the whole request. */
+export type Idea = { label: string; ask: string };
 
 /** Waiting for the agent to be free, and the chat it was written in. */
 export type Queued = { chat: string; text: string; files: Attached[] };
@@ -78,14 +66,23 @@ type Props = {
   onTurn: () => Promise<void>;
   say: (t: string, bad?: boolean) => void;
   /** Next things worth asking for. */
-  ideas: string[];
+  ideas: Idea[];
   onCopy: (t: string) => void;
   onHide: () => void;
 };
 
 export function Chat({ items, chat, accounts, prefs, setPrefs, flat, draft, setDraft, onAsk, files, setFiles, adding, about, onForget, onAttach, onShot, skills, onStop, onAccounts, queued: waiting, setQueued, script, onModel, onTurn, say, ideas, onCopy, onHide }: Props) {
-  const box = useRef<HTMLDivElement>(null);
-  const [stick, setStick] = useState(true);
+  const box = useRef<HTMLDivElement>(null), inner = useRef<HTMLDivElement>(null), top = useRef(0);
+  // Follow what is written, until the person scrolls up to read.
+  const [stick, setStickState] = useState(true), held = useRef(true);
+  const setStick = (on: boolean) => { held.current = on; setStickState(on); };
+  const below = () => { const b = box.current!; return b.scrollHeight - b.scrollTop - b.clientHeight; };
+  useLayoutEffect(() => {
+    const b = box.current!, follow = () => { if (held.current) b.scrollTop = b.scrollHeight; };
+    const ro = new ResizeObserver(follow);
+    ro.observe(b); ro.observe(inner.current!);
+    return () => ro.disconnect();
+  }, []);
   const id = chat?.id ?? "";
   // The agent is at work here, or in a chat that is not on show.
   const busy = !!chat?.running && chat.work?.id === id, elsewhere = !!chat?.running && !busy;
@@ -94,7 +91,7 @@ export function Chat({ items, chat, accounts, prefs, setPrefs, flat, draft, setD
   const account = accounts?.find((a) => a.id === prefs.account);
   const ready = !!account?.ready;
   useEffect(() => setStick(true), [id]);
-  useEffect(() => { if (stick && box.current) box.current.scrollTop = box.current.scrollHeight; }, [items, chat?.status, chat?.typing, chat?.live?.row, chat?.sketching, stick]);
+  useLayoutEffect(() => { if (stick) box.current!.scrollTop = box.current!.scrollHeight; }, [stick, id]);
   const pick = useRef<HTMLInputElement>(null);
   const [open, setOpen] = useState<Attached | null>(null);
   const some = !!draft.trim() || files.length > 0;
@@ -104,10 +101,16 @@ export function Chat({ items, chat, accounts, prefs, setPrefs, flat, draft, setD
     if (busy || elsewhere) setQueued([...others, { chat: id, text: queued ? `${queued.text}\n${text}` : text, files: [...(queued?.files ?? []), ...files] }]); else onAsk(text, files);
     setDraft(""); setFiles([]); setStick(true);
   };
-  const again = (text: string, l: Attached[]) => { setDraft(text); setFiles(l); document.getElementById("ask")?.focus(); };
+  /** Into the box, before anything already written there. */
+  const put = (text: string, l: Attached[] = []) => {
+    setDraft([text, draft.trim()].filter(Boolean).join("\n"));
+    if (l.length) setFiles([...l, ...files.filter((f) => !l.some((n) => n.id === f.id))].slice(0, MOST));
+    requestAnimationFrame(() => { const a = document.getElementById("ask") as HTMLTextAreaElement | null; a?.focus(); a?.setSelectionRange(text.length, text.length); });
+  };
   const mine = items.filter((i) => i.who === "You").map((i) => i.text!), back = useRef(-1);
   const code = chat?.live?.script ?? chat?.sketching ?? "", tail = busy && chat?.kind ? code.trimEnd().split("\n").slice(-6) : [];
-  const last = items.at(-1);
+  const lines = code.trimEnd().split("\n").length;
+  const last = items.at(-1), asked = items.findLast((i) => i.who === "You");
   const claude = account?.tool !== "codex";
   const models = account?.models ?? [], picked = models.find((m) => m.id === prefs.model);
   return (
@@ -157,44 +160,59 @@ export function Chat({ items, chat, accounts, prefs, setPrefs, flat, draft, setD
       </header>
       {chat && <ChatBar chat={chat} empty={!items.length} locked={chat.running} onTurn={onTurn} onModel={onModel} say={say} onGone={(gone) => setQueued(waiting.filter((q) => q.chat !== gone))} />}
       {chat && <ChatStrips chat={chat} count={items.length} script={script} onTurn={onTurn} onModel={onModel} say={say} />}
-      <div className="chat-log" ref={box} role="log" aria-live="polite"
-        onScroll={(e) => { const b = e.currentTarget; setStick(b.scrollHeight - b.scrollTop - b.clientHeight < 40); }}>
+      <div className="chat-log" ref={box} role="log" aria-live="polite" aria-label="Messages" tabIndex={0}
+        onWheel={(e) => { if (e.deltaY < 0 && box.current!.scrollTop > 0) setStick(false); }}
+        onScroll={() => {
+          const now = box.current!.scrollTop, up = now < top.current;
+          top.current = now;
+          if (below() < 4) { if (!up) setStick(true); } else if (up) setStick(false);
+        }}
+        onClick={(e) => {
+          // What the person opens stays where it is.
+          if (!(e.target as HTMLElement).closest(".ui-tcl button, .say-more")) return;
+          held.current = false;
+          setTimeout(() => { if (box.current) setStick(below() < 4); }, 400);
+        }}>
+        <div className="chat-in" ref={inner}>
         {!items.length && (
           <div className="chat-empty">
             <h2>{flat ? "What should we draw?" : "What should we make?"}</h2>
             <p>{flat ? "Describe a drawing. The agent draws it with the same commands you use, on its own layers, and one undo takes it back." : "Describe a part. The agent models it, looks at the result, checks that it prints and tests airflow when it matters."} It starts from what you have open.</p>
-            {(flat ? DRAWINGS : IDEAS).map((t) => <button key={t} onClick={() => setDraft(t)}>{t}</button>)}
+            {(flat ? DRAWINGS : IDEAS).map((t) => <button key={t} onClick={() => put(t)}>{t}</button>)}
+            {ideas.map((t) => <button key={t.label} title={t.ask} onClick={() => put(t.ask)}>{t.label}</button>)}
           </div>
         )}
         {items.map((m, i) =>
           m.kind === "step" ? (
-            <ToolCallCard key={i} name={m.name!} summary={m.summary} status={m.state!} args={m.input} result={m.output} error={m.error} startedAt={m.at} duration={m.took} openOnError={false} maxCodeHeight={260} />
+            <ToolCallCard key={i} name={m.name!} icon={STEPS[m.name!] ?? Icons.spark} summary={m.summary} status={m.state!} args={m.input} result={m.output} error={m.error} startedAt={m.at} duration={m.took} openOnError={false} maxCodeHeight={260} />
           ) : m.kind === "error" ? (
-            <div key={i} className="say say-error" role="alert">{m.text}</div>
+            /^Stopped\.?$/.test(m.text!) ? <p key={i} className="say-stopped">You stopped the agent.</p>
+              : <div key={i} className="say say-error" role="alert"><p>{m.text}</p>{m === last && !chat?.running && asked && ready && <Button size="sm" variant="secondary" icon={Icons.refresh} onClick={() => onAsk(asked.text!, asked.files ?? [])}>Try again</Button>}</div>
           ) : (
             <div key={i} className={`say say-${m.who}`}>
               {m.who === "Reviewer" && <span className="say-who">Reviewer</span>}
               {!!m.files?.length && <Files files={m.files} onOpen={setOpen} />}
-              <Words text={m.text!} />
+              {m.who === "You" ? <Mine text={m.text!} /> : <Words text={m.text!} />}
               <span className="say-tools">
                 <button aria-label="Copy message" title="Copy" onClick={() => onCopy(m.text!)}>{Icons.copy}</button>
-                {m.who === "You" && <button aria-label="Write this again" title="Edit and send again" onClick={() => again(m.text!, m.files ?? [])}>{Icons.pen}</button>}
+                {m.who === "You" && <button aria-label="Write this again" title="Edit and send again" onClick={() => put(m.text!, m.files ?? [])}>{Icons.pen}</button>}
               </span>
             </div>
           ))}
-        {busy && chat!.typing && <div className="say say-live"><Words text={chat!.typing} /></div>}
+        {busy && chat!.typing && <div className="say say-live" aria-live="off"><Words text={chat!.typing} /></div>}
         {tail.length > 0 && (
           <div className="writing" aria-hidden="true">
-            <header><b>{chat!.kind === "draft" ? "Drawing" : "Writing the model"}</b><span>{code.split("\n").length} lines</span></header>
+            <header><b>{chat!.kind === "draft" ? "Drawing" : "Writing the model"}</b><span>{lines} {lines === 1 ? "line" : "lines"}</span></header>
             <pre>{tail.map((l, i) => <span key={i}>{l || " "}{"\n"}</span>)}</pre>
           </div>
         )}
         {busy && !tail.length && <ThinkingLoader phases={[chat!.status || "Working"]} phase={0} variant="plain" size="sm" />}
+        </div>
       </div>
       <footer className="chat-foot">
-        {!stick && items.length > 0 && <button className="to-end" onClick={() => { setStick(true); }}>{Icons.down}Latest</button>}
-        {queued && <div className="queued"><span><b>Next:</b> {queued.text}{queued.files.length > 0 && ` (${queued.files.length} attached)`}</span><button className="link" onClick={() => { again(queued.text, queued.files); setQueued(others); }}>Edit</button></div>}
-        {!busy && !elsewhere && !some && last?.who === "Designer" && ideas.length > 0 && <div className="ideas">{ideas.map((t) => <button key={t} onClick={() => onAsk(t)}>{t}</button>)}</div>}
+        {!stick && items.length > 0 && <button className="to-end" onClick={() => { setStick(true); box.current?.focus({ preventScroll: true }); }}>{Icons.down}Latest</button>}
+        {queued && <div className="queued"><span><b>Next:</b> {queued.text}{queued.files.length > 0 && ` (${queued.files.length} attached)`}</span><button className="link" onClick={() => { put(queued.text, queued.files); setQueued(others); }}>Edit</button><IconButton icon={Icons.close} label="Do not send it" size="sm" onClick={() => setQueued(others)} /></div>}
+        {!busy && !elsewhere && !some && last?.who === "Designer" && ideas.length > 0 && <div className="ideas" role="group" aria-label="Ideas for next">{ideas.map((t) => <button key={t.label} title={t.ask} onClick={() => put(t.ask)}>{t.label}</button>)}</div>}
         {accounts && !ready ? (
           <div className="connect">
             <p>Use the Claude or ChatGPT plan you already have. No API key needed.</p>
@@ -211,7 +229,7 @@ export function Chat({ items, chat, accounts, prefs, setPrefs, flat, draft, setD
                 // Up brings back what was asked before.
                 if ((e.key === "ArrowUp" || e.key === "ArrowDown") && (!draft || back.current >= 0) && mine.length) {
                   e.preventDefault();
-                  back.current = Math.min(mine.length - 1, back.current + (e.key === "ArrowUp" ? 1 : -1));
+                  back.current = Math.max(-1, Math.min(mine.length - 1, back.current + (e.key === "ArrowUp" ? 1 : -1)));
                   setDraft(back.current < 0 ? "" : mine[mine.length - 1 - back.current]);
                 } if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); send(); } }} />
             <input ref={pick} type="file" multiple hidden aria-label="Files for the agent" onChange={(e) => { onAttach([...e.target.files!]); e.target.value = ""; }} />
@@ -219,9 +237,8 @@ export function Chat({ items, chat, accounts, prefs, setPrefs, flat, draft, setD
               <Tooltip content="Attach photos, sketches, PDFs, STL or text"><IconButton icon={Icons.clip} label="Attach files" size="sm" disabled={files.length + adding >= MOST} onClick={() => pick.current?.click()} /></Tooltip>
               <Tooltip content="Attach what you see now"><IconButton icon={Icons.camera} label="Attach a picture of this view" size="sm" disabled={files.length + adding >= MOST} onClick={onShot} /></Tooltip>
               <span />
-              {busy && !some
-                ? <IconButton icon={Icons.stop} label="Stop the agent" variant="primary" onClick={onStop} />
-                : <IconButton icon={Icons.send} label={busy || elsewhere ? "Send when it is done" : "Send"} variant="primary" disabled={!some || !ready || adding > 0} onClick={send} />}
+              {busy && <Tooltip content="Stop the agent"><IconButton icon={Icons.stop} label="Stop the agent" variant={some ? "secondary" : "primary"} onClick={onStop} /></Tooltip>}
+              {(!busy || some) && <IconButton icon={Icons.send} label={busy || elsewhere ? "Send when it is done" : "Send"} variant="primary" disabled={!some || !ready || adding > 0} onClick={send} />}
             </div>
           </div>
         )}
