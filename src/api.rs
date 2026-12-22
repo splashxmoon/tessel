@@ -1236,10 +1236,10 @@ impl Workshop for Shop<'_> {
     }
 
     fn flow(&self, settings: &str) -> Result<String, String> {
-        let s = air_test(settings)?;
         let m = lock(&self.built)
             .clone()
             .map_or_else(|| self.app.model(), Ok)?;
+        let s = air_test(settings, &m.mesh)?;
         // Stopping the agent stops its wind tunnel: they share the switch. It
         // may still be in place from this agent's last test, so press only
         // someone else's.
@@ -1386,16 +1386,16 @@ impl Workshop for Bench {
         looked(g.as_ref().ok_or("Build a model first.")?, ask, picture)
     }
     fn flow(&self, settings: &str) -> Result<String, String> {
-        let ask = air_test(settings)?;
         let g = lock(&self.0);
         let m = g.as_ref().ok_or("Build a model first.")?;
+        let ask = air_test(settings, &m.mesh)?;
         cfd::run(&m.mesh, &ask, &AtomicBool::new(false), &|_, _, _| {})
             .map(|(r, _)| describe_flow(&r))
     }
 }
 
-/// An agent's wind-tunnel request.
-fn air_test(settings: &str) -> Result<cfd::Settings, String> {
+/// An agent's wind-tunnel request, with as many cells as this shape needs.
+fn air_test(settings: &str, mesh: &Mesh) -> Result<cfd::Settings, String> {
     #[derive(Deserialize)]
     struct Ask {
         direction: String,
@@ -1408,6 +1408,11 @@ fn air_test(settings: &str) -> Result<cfd::Settings, String> {
     let a: Ask =
         serde_json::from_str(settings).map_err(|e| format!("those settings are not right: {e}"))?;
     Ok(cfd::Settings {
+        cells: if cfg!(test) {
+            12
+        } else {
+            cfd::suggested_cells(mesh, &a.direction)
+        },
         direction: a.direction,
         speed: a.speed,
         fluid: if a.fluid == "water" {
@@ -1415,7 +1420,6 @@ fn air_test(settings: &str) -> Result<cfd::Settings, String> {
         } else {
             "air".into()
         },
-        cells: if cfg!(test) { 12 } else { 32 },
         ground: a.ground,
         passes: 2.0,
     })
