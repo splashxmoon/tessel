@@ -877,7 +877,7 @@ export function App() {
       {mode === "design" && <Ribbon t={tools} locked={locked || !model} />}
       <div className="tools" data-flat={flat || undefined}>
         {locked && poll && <LiveBar poll={poll} name={live.current.name} items={poll.chat.work?.id === poll.chat.id ? items : []} onStop={stop} />}
-        {mode === "print" && layers > 0 && !locked && <LayerBar layers={layers} layer={layer} height={poll?.slice.summary?.height ?? prefs.slice.layer} each={each[layer - 1]} setLayer={(n) => { setLayerState(n); view.current?.setLayer(n); }} />}
+        {mode === "print" && layers > 0 && !locked && <LayerBar pieces={bed.solid} setPieces={bed.setSolid} layers={layers} layer={layer} height={poll?.slice.summary?.height ?? prefs.slice.layer} each={each[layer - 1]} setLayer={(n) => { setLayerState(n); view.current?.setLayer(n); }} />}
         {mode === "design" && !locked && model && (tools.tool ? <ToolBar key={tools.tool.id} t={tools} unit={unit} /> : (tools.chosen || tools.spots.length > 0) && <ChosenBar t={tools} unit={unit} handle={handle} setHandle={setHandle} drag={grab} onAsk={write} />)}
         {mode === "design" && sel.length > 0 && !tools.owns && !locked && model && <PartBar parts={parts} sel={sel} handle={handle} setHandle={setHandle} snap={snap} setSnap={setSnap} unit={unit} drag={grab} view={view.current} locked={locked} color={sel.length === 1 ? model.parts[sel[0]]?.color ?? null : null} />}
         {!flat && <ViewBar eyes={eyes} set={setEyes} onView={(v) => view.current?.view(v, false, v === "iso" && mode === "design" && sel.length === 1 ? sel[0] : -1)} views={viewItems()} adds={null} frame={mode === "design" ? (bar) => <CommandLine t={tools} locked={locked || !model}>{bar}</CommandLine> : undefined} />}

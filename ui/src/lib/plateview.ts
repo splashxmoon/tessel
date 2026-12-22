@@ -7,7 +7,7 @@ type Lying = { body: number; shape: number; quarter: boolean; mesh: THREE.Mesh<T
 export type PlateHit = { p: THREE.Vector3; i: number; x: number; y: number; line: THREE.LineSegments; normal: Vec3; at: Lying; face: number };
 const ACCENT = new THREE.Color("#ff7a50");
 /** What an issue is about, lit up on the pieces. */
-export type Lit = { kind: "overhang" | "thin"; body: number } | null;
+export type Lit = { kind: "overhang" | "thin"; bodies: number[] } | null;
 
 /** The pieces as they will lie on the printer's bed, copies and all. */
 export class PlateView {
@@ -24,6 +24,8 @@ export class PlateView {
   /** Waiting for a click on the face that goes down. */
   private picking = false;
   private over = "";
+  /** Shown instead of the layers, once there are any. */
+  front = false;
   onPick: (body: number) => void = () => {};
   onFace: (body: number, normal: Vec3) => void = () => {};
 
@@ -101,6 +103,16 @@ export class PlateView {
       }
     }
   }
+  /** A frame on the bed around a chosen piece, whatever its own colour. */
+  private outline(m: THREE.Mesh) {
+    const b = m.geometry.boundingBox!.clone().applyMatrix4(m.matrixWorld), box = (by: number) => [[b.min.x - by, b.min.y - by], [b.max.x + by, b.min.y - by], [b.max.x + by, b.max.y + by], [b.min.x - by, b.max.y + by]].map(([x, y]) => new THREE.Vector2(x, y));
+    const shape = new THREE.Shape(box(3));
+    shape.holes.push(new THREE.Path(box(2)));
+    const o = new THREE.Mesh(new THREE.ShapeGeometry(shape), new THREE.MeshBasicMaterial({ color: ACCENT, side: THREE.DoubleSide, depthWrite: false }));
+    o.position.z = 0.15;
+    o.userData.own = true;
+    this.glow.add(o);
+  }
   private dress() {
     for (const l of this.lying) {
       const on = l.body === this.chosen;
@@ -109,7 +121,8 @@ export class PlateView {
       l.line.material.color.copy(on ? ACCENT : this.shapes[l.shape].color).multiplyScalar(on ? 1 : 0.28);
     }
     this.unglow();
-    if (this.lit) for (const m of this.marks) if (m.kind === this.lit.kind && m.body === this.lit.body) this.shine(m.geo, m.body, m.kind === "thin" ? "#e0359a" : "#ff5a2e");
+    if (!this.lit) for (const l of this.lying) if (l.body === this.chosen) this.outline(l.mesh);
+    if (this.lit) for (const m of this.marks) if (m.kind === this.lit.kind && this.lit.bodies.includes(m.body)) this.shine(m.geo, m.body, m.kind === "thin" ? "#e0359a" : "#ff5a2e");
     this.changed();
   }
   choose(body: number) { if (body !== this.chosen) { this.chosen = body; this.dress(); } }

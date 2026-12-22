@@ -26,6 +26,8 @@ export function usePlate({ rev, on, prefs, machine, view, say }: Around) {
   const [chosen, setChosen] = useState(-1);
   const [picking, setPicking] = useState(false);
   const [sliced, setSliced] = useState("");
+  /** The pieces are on show, not the layers they were sliced into. */
+  const [solid, setSolid] = useState(false);
   const turn = useRef(0);
   const ask = { plan, machine: prefs.machine, material: prefs.material, settings: prefs.slice };
   // What moves plastic about, and what only changes how it is laid down.
@@ -58,6 +60,14 @@ export function usePlate({ rev, on, prefs, machine, view, say }: Around) {
   useEffect(() => { view.current?.plate.choose(several ? chosen : -1); }, [chosen, several, plate]); // eslint-disable-line
   useEffect(() => { view.current?.plate.pick(picking && on); }, [picking, on]); // eslint-disable-line
   useEffect(() => { if (!on) setPicking(false); }, [on]);
+  useEffect(() => { view.current?.showPieces(solid); }, [solid]); // eslint-disable-line
+  // Escape gives up on picking a face.
+  useEffect(() => {
+    if (!picking) return;
+    const key = (e: KeyboardEvent) => { if (e.key === "Escape") { e.preventDefault(); setPicking(false); } };
+    addEventListener("keydown", key);
+    return () => removeEventListener("keydown", key);
+  }, [picking]);
 
   const choice = (key: string): Choice => plan.pieces[key] ?? { copies: 1, turn: UPRIGHT };
   const put = (key: string, c: Partial<Choice>) => setPlan((p) => ({ ...p, pieces: { ...p.pieces, [key]: { ...(p.pieces[key] ?? { copies: 1, turn: UPRIGHT }), ...c } } }));
@@ -78,7 +88,10 @@ export function usePlate({ rev, on, prefs, machine, view, say }: Around) {
     v.onFace = (body, down) => { setChosen(body); void lay(body, { down }); };
   });
   return {
-    plan, plate, error, chosen, setChosen, picking, setPicking, choice, put, lay, ask,
+    plan, plate, error, chosen, picking, solid, setSolid, choice, put, lay, ask,
+    // Choosing and picking happen on the pieces, so those have to be on show.
+    setChosen: (i: number) => { setChosen(i); if (i >= 0) setSolid(true); },
+    setPicking: (now: boolean) => { setPicking(now); if (now) setSolid(true); },
     setScale: (scale: number) => setPlan((p) => ({ ...p, scale })),
     setApart: (apart: boolean) => { setChosen(-1); setPlan((p) => ({ ...p, apart })); },
     /** Leave out the copies that found no room. */
@@ -86,7 +99,7 @@ export function usePlate({ rev, on, prefs, machine, view, say }: Around) {
     /** A new model starts with nothing chosen. */
     reset: () => { setPlan(FRESH); setChosen(-1); setPicking(false); },
     /** Call as a slice starts; `moved` and `stale` then say whether it still counts. */
-    began: () => setSliced(`${where}\n${all}`),
+    began: () => { setSliced(`${where}\n${all}`); setSolid(false); setPicking(false); },
     moved: !sliced.startsWith(where + "\n"),
     stale: sliced !== `${where}\n${all}`,
   };
