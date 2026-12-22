@@ -29,6 +29,23 @@ pub const EXAMPLES: &[(&str, &str)] = &[
         "Gyroid heat exchanger",
         include_str!("../examples/heat_exchanger.rhai"),
     ),
+    (
+        "Motor bracket",
+        include_str!("../examples/motor_bracket.rhai"),
+    ),
+    (
+        "Bearing block",
+        include_str!("../examples/bearing_block.rhai"),
+    ),
+    (
+        "Flanged pipe bend",
+        include_str!("../examples/flanged_elbow.rhai"),
+    ),
+    ("Propeller", include_str!("../examples/propeller.rhai")),
+    (
+        "Aircraft wing",
+        include_str!("../examples/aircraft_wing.rhai"),
+    ),
     ("Wing section", include_str!("../examples/wing.rhai")),
     ("Car body", include_str!("../examples/car.rhai")),
 ];
@@ -1201,6 +1218,7 @@ impl Workshop for Shop<'_> {
             material(&self.material),
         ));
         s.push_str(&measured(&m, material(&self.material).density));
+        s.push_str(&swept(src, &m, self.cancel));
         *lock(&self.built) = Some(m);
         Ok(s)
     }
@@ -1286,6 +1304,55 @@ fn measured(m: &Model, density: f64) -> String {
     s
 }
 
+/// Build at both ends of every slider, so a design that only works as it
+/// stands is caught. Stops after a while: slow models are not worth the wait.
+fn swept(src: &str, m: &Model, cancel: &Arc<AtomicBool>) -> String {
+    let start = std::time::Instant::now();
+    let loose = |m: &Model| -> usize {
+        let f = inspect::facts(m);
+        f.parts.iter().map(|p| p.loose.len()).sum::<usize>() + 100 * f.clashes.len()
+    };
+    let usual = loose(m);
+    let (mut tried, mut bad) = (0, Vec::new());
+    let ends = m.params.iter().flat_map(|p| [(p, p.min), (p, p.max)]);
+    let ends: Vec<_> = ends.filter(|(p, v)| *v != p.value).collect();
+    for (p, v) in &ends {
+        if start.elapsed().as_secs() >= 8 || cancel.load(Ordering::Relaxed) {
+            break;
+        }
+        tried += 1;
+        let at = format!("{} = {}", p.name, script::short(*v));
+        let set = HashMap::from([(p.name.clone(), *v)]);
+        match script::build(src, &set, cancel.clone()) {
+            Err(e) => bad.push(format!("{at}: does not build: {e}")),
+            Ok(n) => {
+                let now = loose(&n);
+                if now / 100 > usual / 100 {
+                    bad.push(format!("{at}: parts run into each other"));
+                } else if now % 100 > usual % 100 {
+                    bad.push(format!("{at}: falls apart into loose pieces"));
+                } else if let Some(l) = n
+                    .log
+                    .iter()
+                    .find(|l| l.starts_with("Careful") && !m.log.contains(l))
+                {
+                    bad.push(format!("{at}: {l}"));
+                }
+            }
+        }
+    }
+    if ends.is_empty() {
+        return String::new();
+    }
+    if bad.is_empty() {
+        return format!(
+            "\nSLIDERS: fine at both ends ({tried} of {} tried)",
+            ends.len()
+        );
+    }
+    format!("\nSLIDERS: trouble at\n  {}", bad.join("\n  "))
+}
+
 fn looked(m: &Model, ask: &str, picture: &Path) -> Result<(bool, String), String> {
     let (sheet, said) = inspect::look(m, ask)?;
     if let Some(s) = &sheet {
@@ -1305,6 +1372,7 @@ impl Workshop for Bench {
             .map_err(|e| e.to_string())?;
         let mut s = describe_check(&print::check(&m, &MACHINES[0], &MATERIALS[0]));
         s.push_str(&measured(&m, MATERIALS[0].density));
+        s.push_str(&swept(src, &m, &Arc::default()));
         *lock(&self.0) = Some(m);
         Ok(s)
     }

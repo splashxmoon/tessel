@@ -25,7 +25,7 @@ const DRAWINGS = [
   "Check this drawing for missing dimensions and add them",
 ];
 const MODELS = [["", "Account default"], ["fable", "Fable"], ["opus", "Opus"], ["sonnet", "Sonnet"], ["haiku", "Haiku"]];
-const EFFORTS = [["", "Model default", "What the model does by itself."], ["low", "Low", "Quick, for small changes."], ["medium", "Medium", "Everyday parts."], ["high", "High", "Parts that fit together."], ["xhigh", "Extra high", "Mechanisms and assemblies."], ["max", "Max", "The longest thinking. Slow, uses the most of your plan."]];
+const EFFORTS = [["", "Model default", "What the model does by itself."], ["low", "Low", "Quick, for small changes."], ["medium", "Medium", "Everyday parts."], ["high", "High", "Parts that fit together."], ["xhigh", "Extra high", "Mechanisms and assemblies."], ["max", "Max", "Slowest, and uses the most."]];
 
 /** Just enough formatting for what agents write. */
 const Words = memo(function Words({ text }: { text: string }) {

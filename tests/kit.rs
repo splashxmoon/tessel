@@ -381,3 +381,34 @@ fn gears_mesh() {
         .fold(f64::MAX, f64::min);
     near(best, 0.0, 0.05);
 }
+
+#[test]
+fn the_guide_only_shows_what_works() {
+    let guide = tessel::script::LANGUAGE;
+    let example = &guide[guide.find("\nEXAMPLE").unwrap() + 1..];
+    let src: String = example.lines().skip(1).collect::<Vec<_>>().join("\n");
+    let m = build(&src);
+    assert_eq!(m.log, Vec::<String>::new());
+    assert_eq!(m.parts.len(), 2);
+}
+
+#[test]
+fn examples_hold_at_both_ends_of_every_slider() {
+    use std::{collections::HashMap, sync::Arc};
+    for f in std::fs::read_dir("examples").unwrap() {
+        let path = f.unwrap().path();
+        // Finer cells take many seconds each.
+        if path.ends_with("heat_exchanger.rhai") {
+            continue;
+        }
+        let src = std::fs::read_to_string(&path).unwrap();
+        let m = build(&src);
+        for p in &m.params {
+            for v in [p.min, p.max] {
+                let set = HashMap::from([(p.name.clone(), v)]);
+                let r = tessel::script::build(&src, &set, Arc::default());
+                assert!(r.is_ok(), "{path:?} {} = {v}: {:?}", p.name, r.err());
+            }
+        }
+    }
+}

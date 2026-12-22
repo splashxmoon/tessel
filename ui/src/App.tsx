@@ -852,7 +852,7 @@ export function App() {
       {panels.showRight && <Edge side="right" width={right} min={wide ? 340 : 298} max={Math.min(760, vw - space.left - 460)} usual={wide ? PANELS.wide : PANELS.right} onWidth={(w, done) => { setSizing(!done); setPanels(wide ? { wide: w } : { right: w }, done); }} />}
 
       {panels.showRight && mode === "design" && (model || error) && (
-        <DesignPanel tab={tab} setTab={setTab} model={model} check={check} material={prefs.material} script={script} error={error} locked={locked} language={boot?.language ?? ""} base={base}
+        <DesignPanel tab={tab} setTab={setTab} model={model} check={check} material={prefs.material} density={boot?.materials.find((m) => m.name === prefs.material)?.density ?? 1.24} script={script} error={error} locked={locked} language={boot?.language ?? ""} base={base}
           sel={sel} hidden={hidden} onPick={(i, add) => setSelState((l) => (!add ? (l.length === 1 && l[0] === i ? [] : [i]) : l.includes(i) ? l.filter((j) => j !== i) : [...l, i]))} onHidden={setHidden} onHover={(i) => view.current?.light(i)}
           partMenu={(list) => parts.menu(list)} onRename={(i) => parts.setAsk({ kind: "rename", list: [i] })} adds={parts.adds()} onRowMenu={(i, x, y) => live.current.menu(i, x, y)} unit={unit}
           versions={past.list} at={past.at} onVersion={goTo} live={locked ? poll?.chat.live ?? null : null} work={work} agent={live.current.name} tools={tools} row={row} onRow={(n) => { setRow(n); setTab("script"); }}

@@ -10,6 +10,7 @@ import type { Unit } from "@/lib/viewport";
 import { Editor } from "./Editor";
 import { Icons } from "./icons";
 import { Making } from "./Making";
+import { Measured } from "./Measured";
 import { Section } from "./Section";
 import { Slider } from "./Slider";
 import type { Tools } from "./Tools";
@@ -18,7 +19,7 @@ export type Tab = "sizes" | "script" | "versions" | "help";
 export type Version = { src: string; label: string; at: number; thumb?: string };
 type Props = {
   tab: Tab; setTab: (t: Tab) => void;
-  model: ModelInfo | null; check: Check | null; material: string;
+  model: ModelInfo | null; check: Check | null; material: string; density: number;
   script: string; error: string | null; locked: boolean; language: string;
   /** The sizes as they were when the model was opened. */
   base: Record<string, number>;
@@ -97,6 +98,7 @@ export function DesignPanel(p: Props) {
                 {check && <div><dt>Weight, solid {p.material}</dt><dd>{check.solid_grams.toFixed(1)} g</dd></div>}
                 <div><dt>Triangles</dt><dd>{model.parts.reduce((n, x) => n + x.triangles, 0).toLocaleString()}</dd></div>
               </dl>
+              {!locked && <Measured model={model} density={p.density} unit={p.unit} sel={p.sel} onPick={p.onPick} />}
               {model.log.length > 0 && <pre className="log">{model.log.join("\n")}</pre>}
             </Section>
           )}

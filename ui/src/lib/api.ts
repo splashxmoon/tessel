@@ -58,6 +58,13 @@ export type ModelInfo = {
   max: Vec3;
   volume: number;
 };
+/** What the core measures on the finished model. */
+export type Round = { hole: boolean; diameter: number; from: Vec3; to: Vec3 };
+export type Facts = {
+  parts: { name: string; volume_mm3: number; centre: Vec3; loose: unknown[]; rounds: Round[] }[];
+  clashes: { a: number; b: number; volume_mm3: number }[]; gaps: [number, number, number][];
+  volume_mm3: number; centre: Vec3;
+};
 export type Machine = { name: string; bed: Vec3; bambu: boolean; avoid: [number, number]; closed: boolean; bed_heat: number };
 export type Material = { name: string; density: number; nozzle: number; bed: number };
 export type Fix = { label: string; act: "lay" | "spin" | "supports" | "brim" | "scale" | "copies" | "apart" | "petg" | "ask"; value: number };

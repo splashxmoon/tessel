@@ -496,7 +496,33 @@ fn propeller(list: &Array, n: i64, hub: f64, tall: f64, code: &Dynamic) -> Res<S
     if rings[0].0[0].x >= hub {
         return err("the first station must lie inside the hub, or the blades float free of it");
     }
-    let blade = blades(rings)?;
+    // A blade is one smooth surface: every line along it curves through the
+    // stations (cubic, sloped by the stations on either side).
+    let far = |i: usize| rings[i].0[0].x;
+    let end = rings.len() - 1;
+    let slope = |i: usize, k: usize| {
+        let (a, b) = (i.saturating_sub(1), (i + 1).min(end));
+        (rings[b].0[k] - rings[a].0[k]) * (1.0 / (far(b) - far(a)))
+    };
+    let mut smooth = vec![rings[0].clone()];
+    for i in 0..end {
+        let h = far(i + 1) - far(i);
+        for j in 1..=8 {
+            let t = f64::from(j) / 8.0;
+            let (t2, t3) = (t * t, t * t * t);
+            let ring: Vec<Vec3> = (0..rings[i].0.len())
+                .map(|k| {
+                    rings[i].0[k] * (2.0 * t3 - 3.0 * t2 + 1.0)
+                        + slope(i, k) * (h * (t3 - 2.0 * t2 + t))
+                        + rings[i + 1].0[k] * (3.0 * t2 - 2.0 * t3)
+                        + slope(i + 1, k) * (h * (t3 - t2))
+                })
+                .collect();
+            let view = ring.iter().map(|p| Vec2::new(p.y, p.z)).collect();
+            smooth.push((ring, view));
+        }
+    }
+    let blade = blades(smooth)?;
     let all = copies(&blade, n, |i| {
         (turning(0.0, 0.0, 360.0 * i / n as f64), HERE)
     })?;
