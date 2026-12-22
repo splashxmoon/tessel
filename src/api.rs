@@ -1324,6 +1324,21 @@ impl Workshop for Shop<'_> {
         looked(&m, ask, picture)
     }
 
+    fn act(&self, script: &str, ask: &str) -> Result<String, String> {
+        let m = lock(&self.built)
+            .clone()
+            .map_or_else(|| self.app.model(), Ok)?;
+        act(
+            &m,
+            script,
+            ask,
+            machine(&self.machine),
+            material(&self.material),
+            self.cancel,
+            &made_dir()?,
+        )
+    }
+
     fn flow(&self, settings: &str) -> Result<String, String> {
         let m = lock(&self.built)
             .clone()
@@ -1459,6 +1474,144 @@ fn swept(src: &str, m: &Model, cancel: &Arc<AtomicBool>) -> String {
     format!("\nSLIDERS: trouble at\n  {}", bad.join("\n  "))
 }
 
+/// Where the agent puts what it makes: ~/Documents/Tessel.
+fn made_dir() -> Result<PathBuf, String> {
+    let home = std::env::var_os("HOME").ok_or("There is no home folder.")?;
+    Ok(PathBuf::from(home).join("Documents").join("Tessel"))
+}
+
+/// A file name of its own in `dir`: never one that is there already.
+fn free_name(dir: &Path, name: &str, ext: &str) -> PathBuf {
+    let clean: String = name
+        .chars()
+        .map(|c| {
+            if c.is_alphanumeric() || " -_".contains(c) {
+                c
+            } else {
+                '-'
+            }
+        })
+        .collect();
+    let clean = clean.trim();
+    let base = if clean.is_empty() {
+        "Tessel model"
+    } else {
+        clean
+    };
+    (1..)
+        .map(|n| {
+            let stem = if n == 1 {
+                base.to_string()
+            } else {
+                format!("{base} {n}")
+            };
+            dir.join(format!("{stem}.{ext}"))
+        })
+        .find(|p| !p.exists())
+        .unwrap_or_else(|| dir.join(format!("{base}.{ext}")))
+}
+
+/// What the agent asks the app to do with the last model: save and export
+/// files, estimate a print, list what it saved. Never prints or deletes.
+fn act(
+    m: &Model,
+    script: &str,
+    ask: &str,
+    mach: &'static print::Machine,
+    mat: &'static print::Material,
+    cancel: &AtomicBool,
+    dir: &Path,
+) -> Result<String, String> {
+    let v: Value =
+        serde_json::from_str(ask).map_err(|e| format!("That is not JSON Tessel can read: {e}"))?;
+    let mut out = Vec::new();
+    let name = v["name"].as_str().unwrap_or("Tessel model");
+    let kinds: Vec<String> = match &v["export"] {
+        Value::String(k) => vec![k.clone()],
+        Value::Array(l) => l
+            .iter()
+            .filter_map(|k| k.as_str().map(String::from))
+            .collect(),
+        _ => Vec::new(),
+    };
+    if !kinds.is_empty() {
+        std::fs::create_dir_all(dir)
+            .map_err(|e| format!("Could not make {}: {e}", dir.display()))?;
+        for k in kinds {
+            let k = k.to_lowercase();
+            let (ext, data) = match k.as_str() {
+                "step" | "stp" => ("step", crate::step::step(&m.parts, name)),
+                "stl" => ("stl", export::stl(&m.printed().mesh)),
+                "3mf" => ("3mf", export::threemf(&m.printed().parts)),
+                "png" | "picture" => ("png", raster::sheet(&m.parts, &m.mesh, 900).png()),
+                "script" | "rhai" => ("rhai", script.as_bytes().to_vec()),
+                other => {
+                    out.push(format!(
+                        "Not saved: \"{other}\" is not step, stl, 3mf, png or script."
+                    ));
+                    continue;
+                }
+            };
+            let to = free_name(dir, name, ext);
+            std::fs::write(&to, &data)
+                .map_err(|e| format!("Could not save {}: {e}", to.display()))?;
+            out.push(format!(
+                "Saved {} ({} KB)",
+                to.display(),
+                data.len().div_ceil(1024)
+            ));
+        }
+    }
+    if let Some(e) = v.get("estimate") {
+        let mut s = slicer::Settings::default();
+        if let Some(x) = e["layer"].as_f64() {
+            s.layer = x.clamp(0.05, 0.6);
+        }
+        if let Some(x) = e["infill"].as_f64() {
+            s.infill = x.clamp(0.0, 100.0);
+        }
+        if let Some(x) = e["walls"].as_u64() {
+            s.walls = (x as usize).clamp(1, 10);
+        }
+        s.supports = e["supports"].as_bool().unwrap_or(false);
+        s.brim = e["brim"].as_bool().unwrap_or(false);
+        let mach = e["printer"].as_str().map_or(mach, machine);
+        let mat = e["material"].as_str().map_or(mat, material);
+        let p = slicer::slice(&m.printed().solid, &s, mach, mat, cancel)?;
+        let su = &p.summary;
+        out.push(format!(
+            "Print estimate on a {} in {}: {} layers of {} mm, about {:.0} min and {:.1} g ({:.2} m of filament){}, {}% infill, {} walls.",
+            mach.name,
+            mat.name,
+            su.layers,
+            su.height,
+            su.minutes,
+            su.grams,
+            su.metres,
+            if s.supports { ", with supports" } else { "" },
+            s.infill,
+            s.walls
+        ));
+    }
+    if v["files"].as_bool() == Some(true) {
+        let mut names: Vec<String> = std::fs::read_dir(dir)
+            .into_iter()
+            .flatten()
+            .filter_map(|e| e.ok().map(|e| e.file_name().to_string_lossy().into_owned()))
+            .collect();
+        names.sort();
+        out.push(if names.is_empty() {
+            format!("{} is empty.", dir.display())
+        } else {
+            format!("In {}: {}", dir.display(), names.join(", "))
+        });
+    }
+    if out.is_empty() {
+        return Err("Nothing to do: give export, estimate or files.".into());
+    }
+    Ok(out.join("\n"))
+}
+
 fn looked(m: &Model, ask: &str, picture: &Path) -> Result<(bool, String), String> {
     let (sheet, said) = inspect::look(m, ask)?;
     if let Some(s) = &sheet {
@@ -1485,6 +1638,19 @@ impl Workshop for Bench {
     fn look(&self, ask: &str, picture: &Path) -> Result<(bool, String), String> {
         let g = lock(&self.0);
         looked(g.as_ref().ok_or("Build a model first.")?, ask, picture)
+    }
+    fn act(&self, script: &str, ask: &str) -> Result<String, String> {
+        let g = lock(&self.0);
+        let m = g.as_ref().ok_or("Build a model first.")?;
+        act(
+            m,
+            script,
+            ask,
+            &MACHINES[0],
+            &MATERIALS[0],
+            &AtomicBool::new(false),
+            &made_dir()?,
+        )
     }
     fn flow(&self, settings: &str) -> Result<String, String> {
         let g = lock(&self.0);
@@ -1547,6 +1713,48 @@ fn air_test(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_agent_saves_files_and_estimates_a_print() {
+        let dir = std::env::temp_dir().join(format!("tessel-act-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let m = script::build_simple("box(20, 20, 10)").unwrap();
+        let go = |ask: &str| {
+            act(
+                &m,
+                "box(20, 20, 10)",
+                ask,
+                &MACHINES[0],
+                &MATERIALS[0],
+                &AtomicBool::new(false),
+                &dir,
+            )
+        };
+        let said =
+            go(r#"{"export": ["step", "stl", "script", "obj"], "name": "a/b plate"}"#).unwrap();
+        assert!(
+            said.contains("a-b plate.step")
+                && said.contains("a-b plate.stl")
+                && said.contains("a-b plate.rhai"),
+            "{said}"
+        );
+        assert!(said.contains("\"obj\" is not"), "{said}");
+        // A second save never overwrites the first.
+        assert!(
+            go(r#"{"export": "step", "name": "a/b plate"}"#)
+                .unwrap()
+                .contains("a-b plate 2.step")
+        );
+        let est = go(r#"{"estimate": {"layer": 0.2, "infill": 20}}"#).unwrap();
+        assert!(est.contains("min") && est.contains(" g "), "{est}");
+        assert!(
+            go(r#"{"files": true}"#)
+                .unwrap()
+                .contains("a-b plate 2.step")
+        );
+        assert!(go("{}").is_err() && go("not json").is_err());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     fn app() -> Arc<App> {
         let dir = {
