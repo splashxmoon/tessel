@@ -98,14 +98,16 @@ export function useTools(h: Host) {
     const m = h.model, box = m && names.length ? { lo: m.min, hi: m.max, mid: m.min.map((v, k) => (v + m.max[k]) / 2) as V3 } : null;
     return { src: h.script, names, sel: h.sel, spots, at, piece: chosen, all: box, boxOf: (i) => h.view?.boxOf(i) ?? null };
   };
-  const missing = (t: T.Tool): string | null =>
-    t.need === "face" && t.id !== "SHELL" && !spots.length ? "Click a face" : t.need === "edge" && !spots.length ? "Click one or more edges"
+  const missing = (t: T.Tool, v: T.Values = values): string | null =>
+    // Joined to or cut from a part: which one, when there is more than one.
+    t.need === "place" && v.how && v.how !== "new" && !(at && at.part >= 0) && !h.sel.length && names.length > 1 ? (v.how === "cut" ? "Click the part to cut it from" : "Click the part to join it to")
+      : t.need === "face" && t.id !== "SHELL" && !spots.length ? "Click a face" : t.need === "edge" && !spots.length ? "Click one or more edges"
       : t.id === "SHELL" && !spots.length && !h.sel.length && names.length > 1 ? "Click a face to leave open" : t.need === "part" && !h.sel.length && !chosen && names.length > 1 ? "Choose a part"
         : t.need === "parts" && h.sel.length < 2 ? "Choose two or more parts" : null;
 
   // Every change of a value or a pick shows at once, and is only kept with Enter.
   useEffect(() => {
-    if (!tool || !tool.fields.length) return;
+    if (!tool) return;
     const t = setTimeout(() => {
       if (missing(tool)) { setState(null); if (tried.current) { tried.current = false; h.restore(); } return; }
       try {
@@ -120,7 +122,7 @@ export function useTools(h: Host) {
   const close = (kept = false) => { if (tried.current && !kept) h.restore(); tried.current = false; held.current = null; setId(null); setSpots([]); setAt(null); setState(null); };
   const commit = (t: T.Tool, v: T.Values) => {
     if (busy()) return;
-    const why = missing(t);
+    const why = missing(t, v);
     if (why) return h.say(`${why}.`, true);
     try {
       const r = t.run(ctx(), v);
@@ -137,14 +139,15 @@ export function useTools(h: Host) {
     if (busy() || !h.model) return;
     if (tried.current) { h.restore(); tried.current = false; }
     const v = { ...T.defaults(t), ...recallValues(t), ...given };
-    if (!t.fields.length) { setId(null); return commit(t, v); }
+    // With nothing to set, it is done at once, or waits until enough is chosen.
+    if (!t.fields.length && !missing(t, v)) { setId(null); return commit(t, v); }
     const kind = t.need === "face" || t.need === "edge" ? t.need : null, fits = kind ? spots.every((s) => s.kind === kind) : false;
     if (!fits) setSpots([]);
     if (t.need !== "place") setAt(null);
     if (t.group === "Shape" || t.need === "place") setBit(null);
     setState(null);
     // Typed with its values and nothing left to choose, it is done at once.
-    if (typed && Object.keys(given).length && !kind && !missing(t)) { setId(null); return commit(t, v); }
+    if (typed && Object.keys(given).length && !kind && !missing(t, v)) { setId(null); return commit(t, v); }
     setValues(v);
     setId(t.id);
   };
@@ -290,7 +293,11 @@ export function ToolBar({ t, unit }: { t: Tools; unit: Unit }) {
   const set = (k: string, v: number | string) => t.setValues((o) => ({ ...o, [k]: v }));
   const note = why ?? (t.state && !t.state.ok ? t.state.text : x.need === "place" ? (t.at ? "Click elsewhere to move it" : "Click where it goes, or press Enter") : x.need === "edge" ? `${t.spots.length} edge${t.spots.length === 1 ? "" : "s"}. Click more, or one again to let it go` : x.id === "PRESSPULL" ? "Drag the arrow, or type how far" : x.id === "HOLE" ? `${t.spots.length} hole${t.spots.length === 1 ? "" : "s"}. Click more places for more` : x.about);
   return (
-    <div className="float tool-bar" role="dialog" aria-label={x.label} onKeyDown={(e) => { if (e.key === "Escape") { e.stopPropagation(); t.close(); } }}>
+    <div className="float tool-bar" role="dialog" aria-label={x.label} onKeyDown={(e) => {
+      if (e.key === "Escape") { e.stopPropagation(); t.close(); }
+      // Enter on a choice keeps the result, as it does in a number.
+      if (e.key === "Enter" && (e.target as HTMLElement).closest(".ui-seg")) { e.preventDefault(); e.stopPropagation(); t.apply(); }
+    }}>
       <header><span className="tool-icon">{Icons[x.icon as "cube"]}</span><b>{x.label}</b><p data-bad={(!why && t.state && !t.state.ok) || undefined} role="status">{note}</p>
         <Button size="sm" variant="secondary" onClick={() => t.close()}>Cancel</Button><Button size="sm" disabled={!!why || (!!t.state && !t.state.ok)} onClick={t.apply}>Done</Button></header>
       <div className="tool-fields">
