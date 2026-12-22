@@ -85,6 +85,8 @@ pub struct App {
     dir: PathBuf,
     secrets: Secrets,
     model: Mutex<Option<Arc<Model>>>,
+    pieces: Mutex<Arc<Vec<Mesh>>>,
+    pieces_stop: Mutex<Arc<AtomicBool>>,
     rev: AtomicU64,
     build_stop: Mutex<Arc<AtomicBool>>,
     slice: Mutex<Slice>,
@@ -172,6 +174,8 @@ impl App {
             dir,
             secrets,
             model: Default::default(),
+            pieces: Default::default(),
+            pieces_stop: Default::default(),
             rev: Default::default(),
             build_stop: Default::default(),
             slice: Default::default(),
@@ -203,6 +207,7 @@ impl App {
     pub fn stop_all(&self) {
         for s in [
             &self.build_stop,
+            &self.pieces_stop,
             &self.slice_stop,
             &self.flow_stop,
             &self.chat_stop,
@@ -268,6 +273,28 @@ impl App {
                 let info = model_json(&m);
                 let rev = self.show(m);
                 Ok(json!({"rev": rev, "model": info}))
+            }
+            // Where each marked piece of a script ended up in the model.
+            "pieces" => {
+                let src: String = arg(a, "script")?;
+                let set: HashMap<String, f64> = arg(a, "set").unwrap_or_default();
+                let stop = renew(&self.pieces_stop);
+                let list = script::pieces(&src, &set, stop.clone())?;
+                if stop.load(Ordering::Relaxed) {
+                    return Err("superseded".into());
+                }
+                let meshes: Vec<Mesh> = list.iter().map(|p| Mesh::from_solid(&p.1.shape)).collect();
+                let info: Vec<Value> = list
+                    .iter()
+                    .zip(&meshes)
+                    .map(|((part, p), m)| {
+                        let (lo, hi) = m.bounds();
+                        json!({"id": p.id, "part": part, "within": p.within, "cut": p.cut,
+                            "min": lo, "max": hi, "volume": m.volume(), "lin": p.lin, "at": p.at})
+                    })
+                    .collect();
+                *lock(&self.pieces) = Arc::new(meshes);
+                Ok(json!(info))
             }
             "bake" => {
                 let src: String = arg(a, "script")?;
@@ -399,7 +426,7 @@ impl App {
         }
         let mut out = Vec::new();
         match name {
-            // parts, then per part: corner count, edge count, corners, edges
+            // parts, then each as put() writes it
             "mesh" | "live" => {
                 // The model an agent is in the middle of, or the finished one.
                 let live = if name == "live" {
@@ -437,13 +464,14 @@ impl App {
                 }
                 out.extend((parts.len() as u32).to_le_bytes());
                 for p in parts {
-                    let (corners, edges) = p.mesh.draw_data();
-                    out.extend((corners.len() as u32).to_le_bytes());
-                    out.extend((edges.len() as u32).to_le_bytes());
-                    floats(&mut out, corners.iter().flat_map(|c| c.pos));
-                    floats(&mut out, corners.iter().flat_map(|c| c.normal));
-                    floats(&mut out, edges.iter().flatten().flatten().copied());
+                    put(&mut out, &p.mesh);
                 }
+            }
+            // The marked pieces, in the order the "pieces" call listed them.
+            "pieces" => {
+                let list = lock(&self.pieces).clone();
+                out.extend((list.len() as u32).to_le_bytes());
+                list.iter().for_each(|m| put(&mut out, m));
             }
             // layers, segments, bead width, then layer ends, heights, segments
             "toolpaths" => {
@@ -948,6 +976,19 @@ impl App {
     }
 }
 
+/// One mesh for the view: corner count, edge count, corners, their normals,
+/// edges, then a face number per triangle and a run number per edge.
+fn put(out: &mut Vec<u8>, m: &Mesh) {
+    let d = m.draw_data();
+    out.extend((d.corners.len() as u32).to_le_bytes());
+    out.extend((d.edges.len() as u32).to_le_bytes());
+    floats(out, d.corners.iter().flat_map(|c| c.pos));
+    floats(out, d.corners.iter().flat_map(|c| c.normal));
+    floats(out, d.edges.iter().flatten().flatten().copied());
+    for n in d.faces.iter().chain(&d.chains) {
+        out.extend(n.to_le_bytes());
+    }
+}
 fn floats(out: &mut Vec<u8>, v: impl IntoIterator<Item = f32>) {
     v.into_iter().for_each(|x| out.extend(x.to_le_bytes()));
 }
