@@ -537,3 +537,42 @@ fn the_check_asks_for_supports_exactly_when_the_slicer_would_make_them() {
     }
     assert!(asked >= 2);
 }
+
+#[test]
+fn small_overhangs_say_where_and_promise_only_real_props() {
+    let on = Settings {
+        supports: true,
+        ..Default::default()
+    };
+    // Under each block: a shallow step at the bed, and a real shelf on a knob.
+    let step = "box(40, 20, 20) - box(20, 8, 0.4)";
+    let knob = "cylinder(10, 12) + cylinder(11.5, 5).move(0, 0, 7)";
+    for (src, props) in [(step, false), (knob, true)] {
+        let p = plate(src, &Plan::default(), "Bambu Lab A1");
+        let find = |s: &Settings, title: &str| {
+            let c = check_plate(&p, material("PLA"), s);
+            c.issues.into_iter().find(|i| i.title == title)
+        };
+        let small = find(&Settings::default(), "Small overhangs").unwrap();
+        assert_eq!(small.level, "info");
+        assert!(!small.detail.contains(" 0 mm up"), "{}", small.detail);
+        assert_eq!(
+            small.detail.contains("at the very bottom"),
+            !props,
+            "{}",
+            small.detail
+        );
+        let cut = slice_placed(
+            &p.solid(),
+            &on,
+            &p.machine,
+            material("PLA"),
+            &AtomicBool::new(false),
+        )
+        .unwrap();
+        let grams = cut.summary.kinds[tessel::slicer::Kind::Support as usize][1];
+        // Silence may leave a trace, a few hundredths of a gram at most.
+        assert_eq!(grams > 0.05, props, "{src}: {grams} g");
+        assert_eq!(find(&on, "Supports hold the overhangs").is_some(), props);
+    }
+}
