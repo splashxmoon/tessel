@@ -71,6 +71,14 @@ fn sphere_drag_matches_experiment_at_re_100() {
         r.cl
     );
     assert!((r.frontal_area_mm2 / 78.54 - 1.0).abs() < 0.02);
+    // And nothing tries to turn it: under a hundredth of drag times diameter.
+    assert!(
+        r.moment_nmm
+            .iter()
+            .all(|m| m.abs() < 0.01 * r.drag_n * 10.0),
+        "{:?}",
+        r.moment_nmm
+    );
     // Newtons follow from the coefficient.
     let q = 0.5 * 1.204 * RE100 * RE100 * r.frontal_area_mm2 * 1e-6;
     assert!((r.drag_n / (q * r.cd) - 1.0).abs() < 1e-6);
@@ -146,6 +154,33 @@ fn results_come_back_in_model_axes_for_every_direction() {
         let edge = f.data[0];
         assert!((edge[axis] * sign - 1.0).abs() < 0.1, "{d}: edge {edge:?}");
 
+        // The force as a vector says the same as drag, lift and side force.
+        assert!((r.force_n[axis] * sign as f64 / r.drag_n - 1.0).abs() < 1e-9);
+        // Where it acts: below the middle of the bounding box, because most
+        // of the body is, and off to the side the fin is on when the fin is
+        // in the wind (x 8, y 3; the middle is at 0, 0, 7).
+        let at = r.centre_of_pressure_mm;
+        assert_eq!(r.moment_about_mm.map(|v| v.abs()), [0.0, 0.0, 7.0]);
+        match d {
+            "+x" | "-x" => assert!(at[1] > 0.2 && at[2] > 4.0 && at[2] < 6.5, "{d}: {at:?}"),
+            "+y" | "-y" => assert!(at[0] > 0.3 && at[2] > 4.0 && at[2] < 6.5, "{d}: {at:?}"),
+            "-z" => assert!(at[0] > 0.3 && at[1] > 0.2, "{d}: {at:?}"),
+            _ => assert!(at[0].abs() < 1.5 && at[1].abs() < 1.5, "{d}: {at:?}"),
+        }
+        // The moment is that lever times the force, plus any twist about
+        // the force's own line.
+        let arm: [f64; 3] = std::array::from_fn(|k| at[k] - r.moment_about_mm[k]);
+        let pull = r.force_n.iter().map(|f| f * f).sum::<f64>();
+        let twist = (0..3).map(|k| r.moment_nmm[k] * r.force_n[k]).sum::<f64>() / pull;
+        for a in 0..3 {
+            let (b, c) = ((a + 1) % 3, (a + 2) % 3);
+            let lever = arm[b] * r.force_n[c] - arm[c] * r.force_n[b];
+            let rest = r.moment_nmm[a] - twist * r.force_n[a];
+            assert!(
+                (lever - rest).abs() < 1e-6 * pull.sqrt() * 20.0,
+                "{d}: {lever} against {rest}"
+            );
+        }
         let lines = streamlines(&f, d, 40);
         assert!(lines.len() > 30, "{d}: {} trails", lines.len());
         let far = lines

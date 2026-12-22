@@ -48,6 +48,9 @@
 //! and need three passes or more; `Report::settled` says when the average
 //! had not settled.
 //!
+//! - Besides drag, lift and side force the report gives the force as a
+//!   vector, its moment about the middle of the body and the point it acts
+//!   through, all in model axes: what a mount, hinge or servo has to hold.
 //! - The floor moves with the wind. Above Reynolds number 500 it is also free
 //!   of friction (see `Level::slippery`). The ground a body stands on counts
 //!   as undisturbed pressure underneath it, which adds to the lift.
@@ -98,6 +101,18 @@ pub struct Report {
     pub notes: Vec<String>,
     /// Time in body lengths travelled by the wind, and the drag coefficient.
     pub history: Vec<[f32; 2]>,
+    /// The force on the body along the model's x, y and z, in newtons.
+    pub force_n: [f64; 3],
+    /// How hard the wind tries to turn the body about `moment_about_mm`,
+    /// around the model's x, y and z, in newton millimetres. Right-handed:
+    /// positive around z turns +x towards +y.
+    pub moment_nmm: [f64; 3],
+    /// The middle of the body's bounding box, in model axes.
+    pub moment_about_mm: [f64; 3],
+    /// Where the force acts: the point on its line of action nearest to
+    /// `moment_about_mm`. A part held there feels no turning from the wind
+    /// about the two axes across the force.
+    pub centre_of_pressure_mm: [f64; 3],
 }
 
 #[derive(Clone)]
@@ -295,6 +310,8 @@ struct Level {
     slippery: bool,
     /// The outermost grid: wind comes in at one end and leaves at the other.
     outer: bool,
+    /// The point moments are taken about, in cells of this grid.
+    pivot: [f64; 3],
     speed: f32,
     /// Relaxation time per column: thicker towards the outlet to swallow wakes.
     tau: Vec<f32>,
@@ -552,21 +569,22 @@ impl Level {
             });
     }
 
-    /// One time step from `src` into `dst`. Returns the force on the body.
-    fn step(&self, src: &[f32], dst: &mut [f32]) -> [f64; 3] {
+    /// One time step from `src` into `dst`. Returns the force on the body and
+    /// its moment about `pivot`.
+    fn step(&self, src: &[f32], dst: &mut [f32]) -> [f64; 6] {
         let nz = self.n[2];
         dst.par_chunks_mut(self.slab())
             .enumerate()
             .filter(|(z, _)| *z > 0 && *z < nz - 1)
             .map(|(z, out)| self.step_slab(src, out, z))
-            .reduce(|| [0.0; 3], |a, b| [a[0] + b[0], a[1] + b[1], a[2] + b[2]])
+            .reduce(|| [0.0; 6], |a, b| std::array::from_fn(|k| a[k] + b[k]))
     }
 
-    fn step_slab(&self, src: &[f32], out: &mut [f32], z: usize) -> [f64; 3] {
+    fn step_slab(&self, src: &[f32], out: &mut [f32], z: usize) -> [f64; 6] {
         let [nx, ny, _] = self.n;
         let slab = self.slab();
         let plane = nx * ny;
-        let mut force = [0.0f64; 3];
+        let mut force = [0.0f64; 6];
         let mut f = [[0.0f32; B]; Q];
         for y in 1..ny - 1 {
             // Where each direction's populations come from in this row.
@@ -628,8 +646,18 @@ impl Level {
                     } else {
                         3
                     };
+                    let mut push = [0.0f64; 3];
                     for a in 0..axes {
-                        force[a] += C[o][a] as f64 * (sent as f64 + back as f64);
+                        push[a] = C[o][a] as f64 * (sent as f64 + back as f64);
+                    }
+                    // The lever is taken from the cell: the step to the wall
+                    // is along the push and adds no moment.
+                    let arm = [lx as f64, y as f64, z as f64];
+                    let arm: [f64; 3] = std::array::from_fn(|a| arm[a] - self.pivot[a]);
+                    for a in 0..3 {
+                        let (b, c) = ((a + 1) % 3, (a + 2) % 3);
+                        force[a] += push[a];
+                        force[3 + a] += arm[b] * push[c] - arm[c] * push[b];
                     }
                 }
                 let tau: &[f32; B] = self.tau[x..x + B].try_into().unwrap();
@@ -1021,7 +1049,7 @@ struct Nest {
     /// around it.
     noted: Vec<Vec<[f32; 10]>>,
     /// Force on the body summed over the finest grid's steps.
-    force: [f64; 3],
+    force: [f64; 6],
     /// A point all grids' cell faces pass through, in tunnel axes and mm.
     datum: [f64; 3],
     /// The part that must be shown and the part worth showing if cells
@@ -1036,7 +1064,7 @@ impl Nest {
         let force = self.levels[l].step(&self.now[l], &mut self.old[l]);
         std::mem::swap(&mut self.now[l], &mut self.old[l]);
         if l + 1 == self.levels.len() {
-            for k in 0..3 {
+            for k in 0..6 {
                 self.force[k] += force[k];
             }
             return;
@@ -1717,6 +1745,10 @@ pub fn run(
             ground,
             slippery,
             outer: l == 0,
+            pivot: [0, 1, 2].map(|k| {
+                ((lo[k] + hi[k]) / 2.0 - (datum[k] + (b[0][k] as f64 - 0.5) * h * scale))
+                    / (h * scale)
+            }),
             speed: speed as f32,
             tau,
             les,
@@ -1760,7 +1792,7 @@ pub fn run(
         now,
         levels,
         noted,
-        force: [0.0; 3],
+        force: [0.0; 6],
         datum,
         view,
     };
@@ -1790,7 +1822,7 @@ pub fn run(
     let half = rounds / 2;
     let to_cd = 1.0 / (0.5 * speed * speed * area);
     let mut history: Vec<[f32; 2]> = Vec::new();
-    let mut samples: Vec<[f64; 3]> = Vec::new();
+    let mut samples: Vec<[f64; 6]> = Vec::new();
     let mut average: Vec<Vec<[f32; 4]>> = nest
         .levels
         .iter()
@@ -1809,7 +1841,7 @@ pub fn run(
         let lost = !nest.force.iter().all(|v| v.is_finite());
         if round.is_multiple_of(stretch) {
             let c = nest.force.map(|v| v / (stretch * per_round) as f64 * to_cd);
-            nest.force = [0.0; 3];
+            nest.force = [0.0; 6];
             samples.push(c);
             // The far field follows the drag, slowly.
             cda += 0.05 * (c[0].clamp(0.0, 3.0) * area / (wide * wide) - cda);
@@ -1897,7 +1929,34 @@ pub fn run(
         );
     }
     progress(1.0, None, &history);
+    // Back to model axes. A moment turns like an arrow only until the axes
+    // are mirrored, which two of the six wind directions do: then it flips.
+    let moment_t = [3, 4, 5].map(|k| mean(&column(k)) * newtons * h);
+    let force_t = [cd * newtons, cy * newtons, cz * newtons];
+    let mirrored = (fr.axis == [1, 0, 2]) != fr.flip;
+    let (mut force_n, mut moment_nmm, mut moment_about_mm) = ([0.0; 3], [0.0; 3], [0.0; 3]);
+    for t in 0..3 {
+        let sign = if t == 0 { fr.sign() as f64 } else { 1.0 };
+        force_n[fr.axis[t]] = sign * force_t[t];
+        moment_nmm[fr.axis[t]] = sign * moment_t[t] * if mirrored { -1.0 } else { 1.0 };
+        moment_about_mm[fr.axis[t]] = sign * (lo[t] + hi[t]) / 2.0;
+    }
+    let pull = force_n.iter().map(|f| f * f).sum::<f64>().max(1e-300);
+    let centre_of_pressure_mm = std::array::from_fn(|a| {
+        let (b, c) = ((a + 1) % 3, (a + 2) % 3);
+        moment_about_mm[a] + (force_n[b] * moment_nmm[c] - force_n[c] * moment_nmm[b]) / pull
+    });
+    notes.push(format!(
+        "Moments about the middle of the body ({:.1}, {:.1}, {:.1} mm): {:.3}, {:.3}, {:.3} N mm around x, y, z. The force acts through ({:.1}, {:.1}, {:.1} mm).",
+        moment_about_mm[0], moment_about_mm[1], moment_about_mm[2],
+        moment_nmm[0], moment_nmm[1], moment_nmm[2],
+        centre_of_pressure_mm[0], centre_of_pressure_mm[1], centre_of_pressure_mm[2],
+    ));
     let report = Report {
+        force_n,
+        moment_nmm,
+        moment_about_mm,
+        centre_of_pressure_mm,
         drag_n: cd * newtons,
         lift_n: cz * newtons,
         side_n: cy * newtons,
