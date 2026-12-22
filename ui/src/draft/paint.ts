@@ -16,7 +16,7 @@ const traced = new WeakMap<Ent, { k: number; from: readonly unknown[]; parts: Pa
 function trace(list: P[][], close: boolean) { if (!list.length) return null; const p = new Path2D(); for (const l of list) { for (let i = 0; i < l.length; i++) if (i) p.lineTo(l[i][0], l[i][1]); else p.moveTo(l[i][0], l[i][1]); if (close) p.closePath(); } return p; }
 function parts(E: Engine, e: Ent, zoom: number): Part[] {
   const d = E.doc, k = 2 ** Math.round(Math.log2(zoom)), old = traced.get(e), from = [d.blocks, d.dims, d.ptype, d.psize]; if (old && old.k === k && old.from.every((x, i) => x === from[i])) return old.parts;
-  const made = G.draw(e, d.blocks, 0.2 / k, d).map((x) => ({ e: x.ent, line: trace(x.lines, false), fill: trace(x.fills, true), text: x.text }));
+  const made = G.draw(e, d.blocks, 0.06 / k, d).map((x) => ({ e: x.ent, line: trace(x.lines, false), fill: trace(x.fills, true), text: x.text }));
   traced.set(e, { k, from, parts: made }); return made;
 }
 /** Black and white swap with the background; other colours are deepened on a light one. */
@@ -26,7 +26,7 @@ const shade = (h: string, dark: boolean) => { const key = h + dark; let t = tone
 
 export function put(g: CanvasRenderingContext2D, E: Engine, e: Ent, v: Eye, o: Pen) {
   const D = E.doc, layer = E.layerOf(e), r = devicePixelRatio || 1; g.globalAlpha = o.alpha ?? 1;
-  const weight = (lw: number) => (o.mm ? Math.max(0.6, lw * o.mm) : Math.max(1, lw * 5)) + (o.wide ?? 0);
+  const weight = (lw: number) => (o.mm ? Math.max(0.6, lw * o.mm) : Math.max(1, Math.round(lw * 5 * r) / r)) + (o.wide ?? 0);
   if (e.t === "xline") {
     const u = G.unit(G.sub(e.b, e.a)), t = G.dot(G.sub([v.x, v.y], e.a), u), z = 5000 / v.k, a = toScreen(v, G.add(e.a, G.mul(u, e.ray ? Math.max(0, t - z) : t - z))), b = toScreen(v, G.add(e.a, G.mul(u, Math.max(e.ray ? 0 : -Infinity, t + z))));
     g.globalAlpha *= 0.6; g.strokeStyle = o.color ?? shade(e.color ?? layer.color, o.dark); g.lineWidth = o.wide ?? 1; g.beginPath(); g.moveTo(...a); g.lineTo(...b); g.stroke(); g.globalAlpha = 1; return;
@@ -49,7 +49,7 @@ export function words(g: CanvasRenderingContext2D, t: G.Words, v: Eye, color: st
 }
 /** Everything in sight, what is selected in its own colour. */
 export function scene(g: CanvasRenderingContext2D, E: Engine, v: Eye, see: G.Box, o: Pen & { chosen?: string }) {
-  for (const e of E.doc.ents) if (E.visible(e) && (e.t === "xline" || G.boxHit(E.box(e), see))) { if (o.chosen && E.sel.has(e.id)) put(g, E, e, v, { ...o, color: o.chosen, wide: 1.2 }); else put(g, E, e, v, o); }
+  for (const e of E.doc.ents) if (E.visible(e) && (e.t === "xline" || G.boxHit(E.box(e), see))) { if (o.chosen && E.sel.has(e.id)) put(g, E, e, v, { ...o, color: o.chosen, ...(e.t === "hatch" ? { alpha: 0.6 } : { wide: 1 }) }); else put(g, E, e, v, o); }
 }
 /** A sheet of paper with its views. `held` stands in for the view being moved. */
 export function paper(g: CanvasRenderingContext2D, E: Engine, v: Eye, held: Port | null) {
@@ -63,8 +63,10 @@ export function paper(g: CanvasRenderingContext2D, E: Engine, v: Eye, held: Port
 }
 /** The sign for a snap. */
 export function mark(g: CanvasRenderingContext2D, m: string, X: number, Y: number) {
-  g.strokeStyle = "#35b56a"; g.lineWidth = 2; g.beginPath(); const z = 6.5, way = (...l: P[]) => l.forEach((p, i) => (i ? g.lineTo(X + p[0] * z, Y + p[1] * z) : g.moveTo(X + p[0] * z, Y + p[1] * z)));
-  if (m === "Endpoint" || m === "Insert") g.rect(X - z, Y - z, 2 * z, 2 * z); else if (m === "Midpoint") way([0, -1], [1, 1], [-1, 1], [0, -1]); else if (m === "Center" || m === "Node" || m === "Tangent" || m === "Geometric center") g.arc(X, Y, z, 0, 7);
+  g.beginPath(); const z = 7, way = (...l: P[]) => l.forEach((p, i) => (i ? g.lineTo(X + p[0] * z, Y + p[1] * z) : g.moveTo(X + p[0] * z, Y + p[1] * z)));
+  if (m === "Endpoint") g.rect(X - z, Y - z, 2 * z, 2 * z); else if (m === "Insert") way([-1, -1], [0.3, -1], [0.3, -0.3], [1, -0.3], [1, 1], [-0.3, 1], [-0.3, 0.3], [-1, 0.3], [-1, -1]); else if (m === "Midpoint") way([0, -1], [1, 1], [-1, 1], [0, -1]); else if (m === "Center") g.arc(X, Y, z, 0, 7); else if (m === "Node") { g.arc(X, Y, z, 0, 7); way([-0.7, -0.7], [0.7, 0.7]); way([0.7, -0.7], [-0.7, 0.7]); } else if (m === "Tangent") { g.arc(X, Y + 1.5, z - 1.5, 0, 7); way([-1, -1], [1, -1]); }
+  else if (m === "Geometric center") for (let i = 0; i < 8; i++) { const c = Math.cos((i * Math.PI) / 4), s = Math.sin((i * Math.PI) / 4); way([c * 0.45, s * 0.45], [c * 1.15, s * 1.15]); }
   else if (m === "Quadrant") way([0, -1], [1, 0], [0, 1], [-1, 0], [0, -1]); else if (m === "Perpendicular") way([-1, -1], [-1, 1], [1, 1]); else if (m === "Nearest") way([-1, -1], [1, -1], [-1, 1], [1, 1], [-1, -1]); else if (m === "Parallel") { way([-1, 0.6], [0.4, -1]); way([-0.4, 1], [1, -0.6]); } else if (m === "Extension") { way([-1, 0], [-0.5, 0]); way([-0.2, 0], [0.2, 0]); way([0.5, 0], [1, 0]); } else { way([-1, -1], [1, 1]); way([1, -1], [-1, 1]); }
-  g.stroke();
+  // A dark edge keeps the sign clear on any line under it.
+  g.lineCap = "round"; g.lineJoin = "miter"; g.strokeStyle = "rgba(10,14,20,.2)"; g.lineWidth = 3.5; g.stroke(); g.strokeStyle = "#35c06e"; g.lineWidth = 2; g.stroke();
 }

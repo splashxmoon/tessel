@@ -185,7 +185,7 @@ export const MORE: Record<string, (E: Engine) => Run> = {
   *UNISOLATE(E) { E.veiled = new Set(); },
 
   // ---- Settings ----
-  *DSETTINGS(E) { for (;;) { const on = SNAPS.filter(([n]) => E.snaps[n]).map(([n]) => n), k = yield { k: "key", msg: `Snaps on: ${on.length ? on.join(", ") : "none"}. Click one to switch it`, opts: [...SNAPS.map(([n]) => n), "All", "Clear"] }; if (typeof k !== "string") return; E.snaps = k === "All" || k === "Clear" ? Object.fromEntries(SNAPS.map(([n]) => [n, k === "All"])) : { ...E.snaps, [k]: !E.snaps[k] }; } },
+  *DSETTINGS(E) { for (;;) { const on = SNAPS.filter(([n]) => E.snaps[n]).map(([n]) => n), k = yield { k: "key", msg: E.shell.action ? "Click a snap to turn it on or off" : `Snaps on: ${on.length ? on.join(", ") : "none"}. Click one to switch it`, opts: [...SNAPS.map(([n]) => n), "All", "Clear"] }; if (typeof k !== "string") return; E.snaps = k === "All" || k === "Clear" ? Object.fromEntries(SNAPS.map(([n]) => [n, k === "All"])) : { ...E.snaps, [k]: !E.snaps[k] }; } },
   *POLARANG(E) { const n = yield* E.num("Hold to every (degrees)", E.polarStep); if (!(n > 0 && n <= 180)) throw new Error("Between 0 and 180 degrees."); E.polarStep = n; E.modes = { ...E.modes, polar: true, ortho: false }; },
   *PICKSTYLE(E) { E.groups = !E.groups; E.print(E.groups ? "Clicking picks whole groups." : "Clicking picks single objects."); },
   *PTYPE(E) { const n = Math.round(yield* E.num("Point style: 0 dot, 2 plus, 3 cross, 4 tick (+32 circle, +64 square)", E.doc.ptype)), s = yield* E.num("Size", E.doc.psize); if (n < 0 || n > 100 || !(s > 0)) throw new Error("That is not a point style."); E.doc = { ...E.doc, ptype: n, psize: s }; },

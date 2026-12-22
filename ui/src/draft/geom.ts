@@ -328,6 +328,12 @@ export function trim(e: Shape, pick: P, others: Shape[]): Shape[] | null {
   const lo = [...T].reverse().find((t) => t <= at), hi = T.find((t) => t > at);
   return [lo === undefined ? null : piece(e, 0, lo), hi === undefined ? null : piece(e, hi, n)].filter((x): x is Shape => !!x);
 }
+/** The piece `trim` would take away. */
+export function trimmed(e: Shape, pick: P, others: Shape[]): Shape | null {
+  const n = segs(e).length, T = cuts(e, others), at = nearest(e, pick).t, shut = isClosed(e); if (T.length < (shut ? 2 : 1)) return null;
+  const lo = [...T].reverse().find((t) => t <= at) ?? (shut ? T[T.length - 1] - n : 0), hi = T.find((t) => t > at) ?? (shut ? T[0] + n : n);
+  return lo < 0 ? piece(e, lo + n, hi + n) : piece(e, lo, hi);
+}
 export function breakAt(e: Shape, p: P, q: P): Shape[] {
   const n = segs(e).length;
   let a = nearest(e, p).t, b = nearest(e, q).t;
