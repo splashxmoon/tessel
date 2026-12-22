@@ -135,3 +135,21 @@ fn sweeps_lofts_and_shells() {
             .contains("no holes")
     );
 }
+
+#[test]
+fn a_logo_keeps_its_holes_and_its_place() {
+    let vol = |s: &str| build_simple(s).unwrap().mesh.volume().abs();
+    // A square with a hole, drawn both ways round, 20 mm wide.
+    for d in ["M0 0h10v10h-10zM2 2v6h6v-6z", "M0 0v10h10v-10zM2 2h6v6h-6z"] {
+        let v = vol(&format!("svg(\"{d}\", 20).extrude(1)"));
+        assert!((v - 256.0).abs() < 0.1, "{v}");
+    }
+    let v = vol(
+        r#"(svg("M0 0h10v10h-10z", 20, [0, 0, 10, 10]) - svg("M0 0h5v5h-5z", 20, [0, 0, 10, 10])).extrude(1)"#,
+    );
+    assert!((v - 300.0).abs() < 0.1, "{v}");
+    // What is at the top of the drawing is at +y.
+    let m = build_simple(r#"svg("M4 0h2v2h-2z", 20, [0, 0, 10, 10]).extrude(1)"#).unwrap();
+    assert!((m.mesh.bounds().1[1] - 10.0).abs() < 1e-3);
+    assert!(build_simple(r#"svg("nope", 20).extrude(1)"#).is_err());
+}

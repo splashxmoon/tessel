@@ -5,14 +5,15 @@ import { DropdownMenu } from "@/components/ui/dropdown-menu";
 import { IconButton } from "@/components/ui/icon-button";
 import { SegmentedControl } from "@/components/ui/segmented-control";
 import { Tooltip } from "@/components/ui/tooltip";
-import { Chat } from "@/components/Chat";
+import { Chat, type Queued } from "@/components/Chat";
+import { attach, attachPicture, MOST } from "@/lib/attach";
 import { cap, DesignPanel, type Tab, type Version } from "@/components/DesignPanel";
 import { FlowPanel, type Flags, type Run } from "@/components/FlowPanel";
 import { Icons } from "@/components/icons";
 import { PrintPanel } from "@/components/PrintPanel";
 import { Edge, Palette, Shortcuts, type Action } from "@/components/Shell";
 import { LayerBar, LiveBar, LOOKS, ViewBar, type Eyes } from "@/components/ViewBar";
-import { bin, call, DEFAULTS, inApp, keep, openUrl, recall, pickOpen, pickSave, reveal, type Account, type ChatItem, type Check, type ModelInfo, type Param, type Poll, type Prefs, type Start } from "@/lib/api";
+import { bin, call, DEFAULTS, inApp, keep, openUrl, recall, pickOpen, pickSave, reveal, tone, type Account, type Attached, type ChatItem, type Check, type ModelInfo, type Param, type Poll, type Prefs, type Skill, type Start } from "@/lib/api";
 import { Viewport, type Mode } from "@/lib/viewport";
 import { blank, COMMANDS, Engine, type Doc } from "@/draft/commands.ts";
 import { DraftView } from "@/draft/DraftView";
@@ -78,7 +79,10 @@ export function App() {
   const [saved, setSaved] = useState<string | null>(null);
   const [recent, setRecent] = useState<string[]>(() => recall("recent", []));
   const [runs, setRuns] = useState<Run[]>([]);
-  const [queued, setQueued] = useState<string | null>(null);
+  const [queued, setQueued] = useState<Queued | null>(null);
+  const [files, setFiles] = useState<Attached[]>([]);
+  const [adding, setAdding] = useState(0);
+  const [skills, setSkills] = useState<Skill[]>([]);
   const [asking, setAsking] = useState(false);
   const [keys, setKeys] = useState(false);
   const [dropping, setDropping] = useState(false);
@@ -269,6 +273,7 @@ export function App() {
   useEffect(() => {
     document.documentElement.classList.toggle("dark", dark);
     view.current?.setDark(dark);
+    tone(dark);
   }, [dark]);
 
   // ---- Watching the work ----
@@ -427,19 +432,35 @@ export function App() {
     await look();
   });
   const flow = () => attempt(async () => { await call("flow", { settings: prefs.flow }); await look(); });
-  const ask = (t: string) => attempt(async () => {
+  const ask = (t: string, files: Attached[] = []) => attempt(async () => {
     const drawing = mode === "draft" ? engine.describe() : null;
     Object.assign(live.current, { frame: 0, phase: "", asked: t.split("\n")[0].slice(0, 60) });
     const account = accounts?.find((a) => a.id === prefs.account);
-    await call("ask", { text: t, script, drawing, account, model: prefs.model, review: prefs.review, machine: prefs.machine, material: prefs.material });
+    await call("ask", { text: t, script, drawing, account, model: prefs.model, review: prefs.review, web: prefs.web, skillsOff: prefs.skillsOff, files, machine: prefs.machine, material: prefs.material });
     await look();
   });
   const locked = !!poll?.chat.running;
   const account = accounts?.find((a) => a.id === prefs.account);
   live.current.name = account?.tool === "codex" ? "Codex" : "Claude";
-  useEffect(() => { if (!locked && queued) { setQueued(null); void ask(queued); } }, [locked, queued]); // eslint-disable-line
+  useEffect(() => { if (!locked && queued) { setQueued(null); void ask(queued.text, queued.files); } }, [locked, queued]); // eslint-disable-line
   /** Stop means stop: what was waiting goes back in the box. */
-  const stop = () => { if (queued) { setDraft(queued); setQueued(null); } void call("ask_stop"); };
+  const stop = () => { if (queued) { setDraft(queued.text); setFiles((l) => [...queued.files, ...l]); setQueued(null); } void call("ask_stop"); };
+  useEffect(() => { if (account) void call<Skill[]>("skills", { dir: account.dir }).then(setSkills, () => {}); }, [account?.id]); // eslint-disable-line
+  /** Read files one after another; each shows as soon as it is in. */
+  const gather = async (jobs: (() => Promise<Attached>)[]) => {
+    const room = MOST - files.length - adding;
+    if (jobs.length > room) { say(`Up to ${MOST} files go with a message.`, true); jobs = jobs.slice(0, Math.max(0, room)); }
+    if (!jobs.length) return;
+    setPanels({ showLeft: true });
+    setAdding((n) => n + jobs.length);
+    for (const j of jobs) {
+      try { const f = await j(); setFiles((l) => [...l, f]); } catch (e) { say((e as Error).message, true); }
+      setAdding((n) => n - 1);
+    }
+    document.getElementById("ask")?.focus();
+  };
+  const addFiles = (l: File[]) => void gather(l.map((f) => () => attach(f)));
+  const shoot = () => void gather([() => attachPicture(flat ? "Drawing.png" : "View.png", flat ? document.querySelector<HTMLCanvasElement>(".draft-canvas")!.toDataURL() : view.current!.snap(720, 480), true)]);
   const fix = () => { if (error) void ask(`The script does not build. It says: ${error}\nFix it and keep the design as it is.`); };
   const flat = mode === "draft";
   const ideas = flat ? ["Add the missing dimensions", "Make it a solid"] : [
@@ -447,17 +468,17 @@ export function App() {
     "Make it lighter but as strong", "Round the sharp edges", "Add a size I can adjust",
   ].slice(0, 3);
 
-  // A file dropped on the window opens.
+  // A model or drawing dropped on the window opens; anything else, or anything dropped on the chat, goes to the agent.
   useEffect(() => {
     const over = (e: DragEvent) => { if (e.dataTransfer?.types.includes("Files")) { e.preventDefault(); setDropping(true); } };
     const leave = (e: DragEvent) => { if (!e.relatedTarget) setDropping(false); };
     const drop = (e: DragEvent) => {
-      const f = e.dataTransfer?.files[0];
+      const l = [...(e.dataTransfer?.files ?? [])], f = l[0];
       if (!f) return;
       e.preventDefault();
       setDropping(false);
+      if (l.length > 1 || !/\.(rhai|dxf)$/i.test(f.name) || (e.target as HTMLElement).closest?.(".chat")) return addFiles(l);
       if (locked) return say("The agent is working. Open the file when it is done.", true);
-      if (!/\.(rhai|dxf)$/i.test(f.name)) return say("Tessel opens .rhai models and .dxf drawings.", true);
       void attempt(async () => { const t = await f.text(); if (/\.dxf$/i.test(f.name)) openDxf(t, null); else openScript(t, plain(f.name)!, null); });
     };
     addEventListener("dragover", over); addEventListener("dragleave", leave); addEventListener("drop", drop);
@@ -610,7 +631,7 @@ export function App() {
       </nav>
 
       {panels.showLeft && <><Chat items={items} chat={poll?.chat ?? null} accounts={accounts} prefs={prefs} setPrefs={setPrefs} flat={flat} draft={draft} setDraft={setDraft}
-        onAsk={ask} onStop={stop} onAccounts={() => setShowAccounts(true)} queued={queued} setQueued={setQueued} ideas={ideas} onCopy={(t) => copy(t, "Message")} onHide={() => setPanels({ showLeft: false })}
+        onAsk={ask} files={files} setFiles={setFiles} adding={adding} onAttach={addFiles} onShot={shoot} skills={skills} onStop={stop} onAccounts={() => setShowAccounts(true)} queued={queued} setQueued={setQueued} ideas={ideas} onCopy={(t) => copy(t, "Message")} onHide={() => setPanels({ showLeft: false })}
         onClear={() => void call("chat_clear").then(() => { live.current.items = 0; setItems([]); })} />
         <Edge side="left" width={left} min={290} max={Math.min(560, vw - space.right - 460)} usual={PANELS.left} onWidth={(left, done) => { setSizing(!done); setPanels({ left }, done); }} /></>}
       {panels.showRight && <Edge side="right" width={right} min={wide ? 340 : 298} max={Math.min(760, vw - space.left - 460)} usual={wide ? PANELS.wide : PANELS.right} onWidth={(w, done) => { setSizing(!done); setPanels(wide ? { wide: w } : { right: w }, done); }} />}
@@ -657,7 +678,7 @@ export function App() {
         </div>
       )}
 
-      {dropping && <div className="dropping"><p>Drop a .rhai model or a .dxf drawing to open it</p></div>}
+      {dropping && <div className="dropping"><p>Drop to give it to the agent<small>A .rhai model or .dxf drawing opens, unless you drop it on the chat</small></p></div>}
       <Palette open={asking} onClose={() => setAsking(false)} actions={actions} />
       <Shortcuts open={keys} onOpenChange={setKeys} />
 

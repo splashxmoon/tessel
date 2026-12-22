@@ -1,10 +1,12 @@
 //! Everything the interface can ask for, as named calls with JSON in and out.
 //! Long work runs on its own thread; the interface polls for progress.
 use crate::agent::{self, Account, Event, Who, Workshop};
+use crate::attach::{self, Attachment};
 use crate::live::Live;
 use crate::mesh::Mesh;
 use crate::print::{self, Check, MACHINES, MATERIALS, machine, material};
 use crate::script::{self, Model, Param};
+use crate::skills;
 use crate::{bambu, cfd, export, raster, slicer};
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
@@ -169,6 +171,17 @@ impl App {
         {
             (chat.items, chat.talk) = (items, talk);
         }
+        // Files picked but never sent have nothing to belong to.
+        let sent = sent_files(&chat.items);
+        for f in std::fs::read_dir(dir.join("attachments"))
+            .into_iter()
+            .flatten()
+            .flatten()
+        {
+            if !sent.iter().any(|s| *s.id == *f.file_name()) {
+                let _ = std::fs::remove_file(f.path());
+            }
+        }
         Arc::new(App {
             dir,
             secrets,
@@ -307,7 +320,10 @@ impl App {
                     "bytes" => arg::<String>(a, "text")?.chars().map(|c| c as u8).collect(),
                     "stl" => export::stl(&self.model()?.mesh),
                     "3mf" => export::threemf(&self.model()?.parts),
-                    "png" => raster::sheet(&*self.model()?, 700).png(),
+                    "png" => {
+                        let m = self.model()?;
+                        raster::sheet(&m.parts, &m.mesh, 700).png()
+                    }
                     "gcode" => match &lock(&self.slice).print {
                         Some(p) => p.gcode.clone().into_bytes(),
                         None => return Err("Slice the model first.".into()),
@@ -321,16 +337,23 @@ impl App {
             "flow" => self.start_flow(arg(a, "settings")?),
             "flow_stop" => Ok(json!(lock(&self.flow_stop).store(true, Ordering::Relaxed))),
             "accounts" => Ok(json!(agent::accounts())),
+            "skills" => Ok(json!(skills::all(&arg::<String>(a, "dir")?))),
             "sign_in" => agent::sign_in(&arg::<String>(a, "tool")?, &arg::<String>(a, "dir")?)
                 .map(|_| Value::Null),
             "ask" => self.start_chat(a),
             "ask_stop" => Ok(json!(lock(&self.chat_stop).store(true, Ordering::Relaxed))),
+            "attach" => {
+                let data = from_base64(&arg::<String>(a, "data")?);
+                let kept = attach::keep(&self.attachments(), &arg::<String>(a, "name")?, &data)?;
+                Ok(json!(kept))
+            }
             "chat_clear" => {
                 let mut c = lock(&self.chat);
                 if !c.running {
                     c.items.clear();
                     c.talk.clear();
                     self.keep_chat(&c);
+                    let _ = std::fs::remove_dir_all(self.attachments());
                 }
                 Ok(Value::Null)
             }
@@ -382,6 +405,10 @@ impl App {
 
     /// Bulk numbers for the 3D view, little-endian.
     pub fn bin(&self, name: &str) -> Result<Vec<u8>, String> {
+        if let Some(id) = name.strip_prefix("file:") {
+            let p = attach::file(&self.attachments(), id).ok_or("That file is gone.")?;
+            return std::fs::read(p).map_err(|e| e.to_string());
+        }
         let mut out = Vec::new();
         match name {
             // parts, then per part: corner count, edge count, corners, edges
@@ -581,6 +608,10 @@ impl App {
         Ok(Value::Null)
     }
 
+    fn attachments(&self) -> PathBuf {
+        self.dir.join("attachments")
+    }
+
     fn keep_chat(&self, c: &Chat) {
         let data = json!([c.items, c.talk]).to_string();
         let _ = write(&self.dir.join("chat.json"), data.as_bytes());
@@ -594,22 +625,60 @@ impl App {
         let model: String = arg(a, "model").unwrap_or_default();
         let review: bool = arg(a, "review").unwrap_or(false);
         let (mach, mat): (String, String) = (arg(a, "machine")?, arg(a, "material")?);
-        let history = {
+        let web: bool = arg(a, "web").unwrap_or(false);
+        let off: Option<Vec<String>> = arg(a, "skillsOff").ok();
+        let fresh: Vec<Attachment> = arg(a, "files").unwrap_or_default();
+        let folder = self.attachments();
+        if let Some(f) = fresh.iter().find(|f| f.path(&folder).is_none()) {
+            return Err(format!("{} is gone. Attach it again.", f.name));
+        }
+        if account.tool != "claude" && fresh.iter().any(|f| f.kind == "pdf") {
+            return Err(
+                "Codex cannot open PDFs here. Attach a picture of the page instead.".into(),
+            );
+        }
+        let (history, files) = {
             let mut c = lock(&self.chat);
             if c.running {
                 return Err("The agent is still working on the last request.".into());
             }
             let old = c.talk.clone();
+            // What came with earlier messages can still be asked about.
+            let mut files: Vec<_> = sent_files(&c.items)
+                .into_iter()
+                .filter(|f| !fresh.iter().any(|n| n.id == f.id))
+                .collect();
+            files.drain(..files.len().saturating_sub(6));
+            let files: Vec<agent::File> = (files.into_iter().map(|f| (f, false)))
+                .chain(fresh.iter().cloned().map(|f| (f, true)))
+                .filter_map(|(f, fresh)| {
+                    let path = f.path(&folder)?;
+                    Some(agent::File {
+                        path,
+                        fresh,
+                        what: f,
+                    })
+                })
+                .collect();
             c.running = true;
             c.status = "Starting".into();
             c.items
-                .push(json!({"kind": "say", "who": "You", "text": request}));
-            c.talk.push((Who::You, request.clone()));
+                .push(json!({"kind": "say", "who": "You", "text": request, "files": a["files"]}));
+            let mut said = request.clone();
+            for f in &fresh {
+                said.push_str(&format!("\n(attached {})", f.name));
+            }
+            c.talk.push((Who::You, said));
             self.keep_chat(&c);
-            old
+            (old, files)
         };
         let stop = renew(&self.chat_stop);
         let app = self.clone();
+        let mut skills = skills::all(&account.dir);
+        match &off {
+            Some(off) => skills.retain(|s| !off.contains(&s.name)),
+            None => skills.clear(),
+        }
         std::thread::spawn(move || {
             let shop = Shop {
                 app: &app,
@@ -625,6 +694,9 @@ impl App {
                 script: &script,
                 drawing: drawing.as_deref(),
                 history: &history,
+                files: &files,
+                web,
+                skills: &skills,
                 review,
                 cancel: &stop,
             };
@@ -926,7 +998,8 @@ struct Shop<'a> {
 impl Workshop for Shop<'_> {
     fn build(&self, src: &str, picture: &Path) -> Result<String, String> {
         let m = Arc::new(script::build(src, &HashMap::new(), self.cancel.clone())?);
-        std::fs::write(picture, raster::sheet(&m, 520).png()).map_err(|e| e.to_string())?;
+        std::fs::write(picture, raster::sheet(&m.parts, &m.mesh, 520).png())
+            .map_err(|e| e.to_string())?;
         let mut s = describe_check(&print::check(
             &m,
             machine(&self.machine),
@@ -983,6 +1056,15 @@ impl Workshop for Shop<'_> {
     }
 }
 
+/// The files sent with the messages of a chat, oldest first.
+fn sent_files(items: &[Value]) -> Vec<Attachment> {
+    items
+        .iter()
+        .filter_map(|i| serde_json::from_value::<Vec<Attachment>>(i["files"].clone()).ok())
+        .flatten()
+        .collect()
+}
+
 fn from_base64(s: &str) -> Vec<u8> {
     let (mut out, mut bits, mut have) = (Vec::with_capacity(s.len() * 3 / 4), 0u32, 0);
     for b in s.bytes() {
@@ -1011,7 +1093,8 @@ pub struct Bench(Mutex<Option<Model>>);
 impl Workshop for Bench {
     fn build(&self, src: &str, picture: &Path) -> Result<String, String> {
         let m = script::build_simple(src)?;
-        std::fs::write(picture, raster::sheet(&m, 520).png()).map_err(|e| e.to_string())?;
+        std::fs::write(picture, raster::sheet(&m.parts, &m.mesh, 520).png())
+            .map_err(|e| e.to_string())?;
         let s = describe_check(&print::check(&m, &MACHINES[0], &MATERIALS[0]));
         *lock(&self.0) = Some(m);
         Ok(s)
@@ -1057,8 +1140,15 @@ mod tests {
     use super::*;
 
     fn app() -> Arc<App> {
-        let dir =
-            std::env::temp_dir().join(format!("tessel-test-{}-{}", std::process::id(), now_ms()));
+        let dir = {
+            static N: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+            let n = N.fetch_add(1, Ordering::Relaxed);
+            std::env::temp_dir().join(format!(
+                "tessel-test-{}-{}-{n}",
+                std::process::id(),
+                now_ms()
+            ))
+        };
         App::new(
             dir,
             Secrets {
@@ -1099,6 +1189,36 @@ mod tests {
         // Its switch must still stop it afterwards.
         cancel.store(true, Ordering::Relaxed);
         assert!(shop.flow(r#"{"direction": "+x", "speed": 0.1}"#).is_err());
+    }
+
+    #[test]
+    fn files_stay_with_the_message_they_came_with() {
+        let a = app();
+        let send = |name: &str| {
+            a.call("attach", &json!({"name": name, "data": "aGk="}))
+                .unwrap()
+        };
+        let (sent, unsent) = (send("a.txt"), send("b.txt"));
+        let id = |v: &Value| format!("file:{}", v["id"].as_str().unwrap());
+        assert_eq!(a.bin(&id(&sent)).unwrap(), b"hi");
+        assert!(a.bin("file:../chat.json").is_err());
+        {
+            let mut c = lock(&a.chat);
+            c.items
+                .push(json!({"kind": "say", "who": "You", "text": "", "files": [sent]}));
+            a.keep_chat(&c);
+        }
+        let none = Secrets {
+            get: Box::new(|_| None),
+            set: Box::new(|_, _| Ok(())),
+        };
+        let b = App::new(a.dir.clone(), none);
+        assert!(b.bin(&id(&sent)).is_ok() && b.bin(&id(&unsent)).is_err());
+        let gone = json!({"text": "x", "script": "", "machine": "", "material": "", "files": [unsent],
+            "account": {"id": "x", "tool": "claude", "label": "", "dir": "", "ready": true, "detail": ""}});
+        assert!(b.call("ask", &gone).unwrap_err().contains("b.txt is gone"));
+        b.call("chat_clear", &json!({})).unwrap();
+        assert!(b.bin(&id(&sent)).is_err());
     }
 
     #[test]

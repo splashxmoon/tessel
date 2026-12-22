@@ -392,6 +392,55 @@ fn shell(s: &Solid, wall: f64) -> Res<Solid> {
 }
 
 /// NACA 4-digit aerofoil, leading edge at x = 0, chord along +x.
+/// SVG path data as a sketch `width` wide, upright, centred on the origin.
+fn svg(d: Dynamic, width: &Dynamic, view: Option<Array>) -> Res<Sketch> {
+    let width = pos(width, "width")?;
+    let paths: Vec<Dynamic> = match d.is_array() {
+        true => d.into_array().unwrap_or_default(),
+        false => vec![d],
+    };
+    let mut lines = Vec::new();
+    for p in paths {
+        let Ok(p) = p.into_string() else {
+            return err("svg() takes path data as text, or a list of them");
+        };
+        match crate::svg::outlines(&p) {
+            Ok(l) => lines.extend(l),
+            Err(e) => return err(format!("svg(): {e}")),
+        }
+    }
+    let [x, y, w, h] = match view {
+        Some(v) if v.len() == 4 => [num(&v[0])?, num(&v[1])?, pos(&v[2], "w")?, pos(&v[3], "h")?],
+        Some(_) => return err("svg() takes the viewBox as [x, y, w, h]"),
+        None => {
+            let (mut lo, mut hi) = ([f64::MAX; 2], [f64::MIN; 2]);
+            for p in lines.iter().flatten() {
+                for i in 0..2 {
+                    lo[i] = lo[i].min(p[i]);
+                    hi[i] = hi[i].max(p[i]);
+                }
+            }
+            [lo[0], lo[1], hi[0] - lo[0], hi[1] - lo[1]]
+        }
+    };
+    if w <= 0.0 || lines.len() > 5000 {
+        return err("svg(): that path is not an outline");
+    }
+    let k = width / w;
+    let place = |p: &[f64; 2]| Vec2::new((p[0] - x - w / 2.0) * k, (y + h / 2.0 - p[1]) * k);
+    let mut there = Vec::new();
+    let mut back = Vec::new();
+    for l in &lines {
+        let l: Vec<Vec2> = l.iter().map(place).collect();
+        back.push(l.iter().rev().copied().collect());
+        there.push(l);
+    }
+    // Filled wherever the outlines wind around at all, either way: SVG's own rule.
+    Ok(sketch(
+        CrossSection::from_polygons_fill(there).union(&CrossSection::from_polygons_fill(back)),
+    ))
+}
+
 fn naca(code: &str, chord: f64) -> Res<Sketch> {
     let d: Vec<f64> = code
         .chars()
@@ -869,6 +918,10 @@ fn engine(state: Arc<Mutex<State>>, set: HashMap<String, f64>, cancel: Arc<Atomi
             out.reverse();
         }
         Ok(sketch(CrossSection::from_polygons_fill(vec![out])))
+    });
+    e.register_fn("svg", |d: Dynamic, w: Dynamic| svg(d, &w, None));
+    e.register_fn("svg", |d: Dynamic, w: Dynamic, view: Array| {
+        svg(d, &w, Some(view))
     });
     e.register_fn("naca", |code: &str, c: Dynamic| {
         naca(code, pos(&c, "chord")?)

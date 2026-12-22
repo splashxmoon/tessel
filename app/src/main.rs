@@ -100,6 +100,13 @@ fn reveal(path: PathBuf) -> Result<(), String> {
     open(&["-R", &path.to_string_lossy()])
 }
 
+/// The window behind the page, seen for a moment at an edge being dragged.
+#[tauri::command]
+fn tone(window: tauri::WebviewWindow, dark: bool) {
+    let (r, g, b) = if dark { (18, 19, 22) } else { (227, 230, 238) };
+    let _ = window.set_background_color(Some(tauri::window::Color(r, g, b, 255)));
+}
+
 const KEYCHAIN: &str = "Tessel printer access code";
 
 fn main() {
@@ -127,7 +134,7 @@ fn main() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
-            call, bin, pick_save, pick_open, open_url, reveal
+            call, bin, pick_save, pick_open, open_url, reveal, tone
         ])
         .on_window_event(|w, e| {
             if let tauri::WindowEvent::Destroyed = e {
