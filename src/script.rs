@@ -1,5 +1,6 @@
 //! The modelling language: Rhai scripts with solid-geometry functions.
 //! Scripts are sandboxed (no files, no network) and limited in run time.
+use crate::live;
 use crate::mesh::Mesh;
 use manifold_rust::cross_section::CrossSection;
 use manifold_rust::linalg::{Vec2, Vec3};
@@ -981,6 +982,84 @@ pub fn build(
         params: st.params,
         log: st.log,
     })
+}
+
+/// Told apart while they are being made; the finished model has its own colours.
+const TONES: [[u8; 3]; 6] = [
+    DEFAULT_COLOR,
+    [232, 163, 98],
+    [120, 184, 150],
+    [201, 134, 176],
+    [214, 194, 110],
+    [150, 140, 214],
+];
+
+/// The solids standing after an unfinished script, and which one its last
+/// statement worked on. Sketches show as thin plates.
+pub fn preview(src: &str, cancel: Arc<AtomicBool>) -> Result<(Vec<Part>, Option<usize>), String> {
+    let state = Arc::new(Mutex::new(State::default()));
+    let e = engine(state.clone(), HashMap::new(), cancel);
+    let mut scope = Scope::new();
+    scope.push_constant("PI", PI);
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        e.run_with_scope(&mut scope, src)
+    }))
+    .map_err(|_| "the geometry kernel failed".to_string())?
+    .map_err(|e| e.to_string())?;
+    drop(e);
+    let ends = live::statements(src);
+    let mut list: Vec<&str> = ends
+        .iter()
+        .enumerate()
+        .map(|(i, e)| &src[if i == 0 { 0 } else { ends[i - 1] }..*e])
+        .collect();
+    // A closing brace at the very end may look unfinished; here it is not.
+    list.push(&src[ends.last().copied().unwrap_or(0)..]);
+    list.retain(|s| !s.trim().is_empty());
+    let now = list.last().map_or(Vec::new(), |s| live::changed(s));
+    let mut found = std::mem::take(&mut *state.lock().unwrap()).parts;
+    let mut active = (!found.is_empty() && now.is_empty()).then(|| found.len() - 1);
+    let mut made = 0;
+    for (name, _, value) in scope.iter() {
+        // By order of making, so a piece keeps its tone from step to step.
+        let shape = value.is::<Solid>() || value.is::<Sketch>();
+        let tone = TONES[made % TONES.len()];
+        made += usize::from(shape);
+        let current = now.contains(&name);
+        // What went into something else has stepped aside.
+        if !live::standing(&list, name) {
+            continue;
+        }
+        let solids: Vec<Solid> = if let Some(s) = value.clone().try_cast::<Solid>() {
+            vec![s]
+        } else if let Some(s) = value.clone().try_cast::<Sketch>() {
+            extrude(&s, 0.4, 0.0, 1.0).into_iter().collect()
+        } else if let Some(l) = value.try_cast::<Array>() {
+            l.into_iter()
+                .filter_map(|d| d.try_cast::<Solid>())
+                .collect()
+        } else {
+            continue;
+        };
+        for s in solids {
+            if s.0.is_empty() || found.iter().any(|f| Arc::ptr_eq(&f.2.0, &s.0)) {
+                continue;
+            }
+            if current {
+                active = Some(found.len());
+            }
+            found.push((name.into(), tone, s));
+        }
+    }
+    let parts = found
+        .into_iter()
+        .map(|(name, color, s)| Part {
+            name,
+            color,
+            mesh: Mesh::from_solid(&s.0),
+        })
+        .collect();
+    Ok((parts, active))
 }
 
 pub fn build_simple(src: &str) -> Result<Model, String> {

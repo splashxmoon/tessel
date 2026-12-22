@@ -5,7 +5,7 @@
 use crate::script::LANGUAGE;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::io::{Read, Write};
+use std::io::{BufRead, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -40,6 +40,10 @@ pub enum Event {
     Step(usize, &'static str, String, String),
     /// It ended: id, worked, one-line summary, what came out.
     StepDone(usize, bool, String, String),
+    /// The answer so far, while it is being written.
+    Typing(String),
+    /// A block being written: its kind, and what there is of it.
+    Live(&'static str, String),
     /// A new working model for the person to see.
     Script(String),
 }
@@ -253,6 +257,58 @@ pub fn sign_in(tool: &str, dir: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// Claude's answer as it comes in, one JSON line at a time.
+#[derive(Default)]
+struct Reply {
+    text: String,
+    /// The finished answer, and whether it is one.
+    end: Option<(String, bool)>,
+    /// The last line that was something else, in case it explains a failure.
+    other: String,
+}
+impl Reply {
+    /// True when there is more of the answer to show.
+    fn take(&mut self, line: &str) -> bool {
+        let Ok(v) = serde_json::from_str::<Value>(line) else {
+            self.other = line.into();
+            return false;
+        };
+        if v["type"] == "result" {
+            let ok = v["is_error"] != true;
+            self.end = v["result"].as_str().map(|r| (r.into(), ok));
+        }
+        let e = &v["event"];
+        if e["type"] == "message_start" {
+            self.text.clear();
+        }
+        match e["delta"]["text"].as_str() {
+            Some(t) if e["type"] == "content_block_delta" => {
+                self.text.push_str(t);
+                true
+            }
+            _ => false,
+        }
+    }
+}
+
+/// Split an unfinished answer into its words and the block being written.
+fn writing(text: &str) -> (&str, Option<(&'static str, &str)>) {
+    for kind in ["rhai", "draft", "flow"] {
+        if let Some(at) = text.find(&format!("```{kind}\n")) {
+            let body = &text[at + kind.len() + 4..];
+            let body = &body[..body.find("\n```").unwrap_or(body.len())];
+            return (text[..at].trim(), Some((kind, body)));
+        }
+    }
+    // A fence that has only begun is not something to read.
+    (
+        text[..text.find("```").unwrap_or(text.len())]
+            .trim_end_matches('`')
+            .trim(),
+        None,
+    )
+}
+
 /// One question to the model, and its answer.
 fn ask(
     job: &Job,
@@ -260,6 +316,7 @@ fn ask(
     prompt: &str,
     dir: &Path,
     picture: Option<&Path>,
+    hear: &dyn Fn(&str),
 ) -> Result<String, String> {
     let tool = job.account.tool.as_str();
     let name = if tool == "claude" { "Claude" } else { "Codex" };
@@ -278,7 +335,13 @@ fn ask(
             "Read",
             "--no-session-persistence",
         ]);
-        c.args(["--output-format", "json", "--system-prompt", system]);
+        c.args([
+            "--output-format",
+            "stream-json",
+            "--verbose",
+            "--include-partial-messages",
+        ]);
+        c.args(["--system-prompt", system]);
         if !job.model.is_empty() {
             c.args(["--model", job.model]);
         }
@@ -314,11 +377,17 @@ fn ask(
     let write = std::thread::spawn(move || {
         let _ = stdin.write_all(text.as_bytes());
     });
-    let (mut out, mut errs) = (child.stdout.take().unwrap(), child.stderr.take().unwrap());
+    let (out, mut errs) = (child.stdout.take().unwrap(), child.stderr.take().unwrap());
+    let (say, lines) = std::sync::mpsc::channel::<String>();
     let read = std::thread::spawn(move || {
-        let mut s = String::new();
-        let _ = out.read_to_string(&mut s);
-        s
+        for l in std::io::BufReader::new(out)
+            .split(b'\n')
+            .map_while(Result::ok)
+        {
+            if say.send(String::from_utf8_lossy(&l).into_owned()).is_err() {
+                break;
+            }
+        }
     });
     let read_err = std::thread::spawn(move || {
         let mut s = String::new();
@@ -326,7 +395,18 @@ fn ask(
         s
     });
     let start = Instant::now();
+    let mut said = Reply::default();
     let status = loop {
+        // Whatever came since the last look, told once.
+        let mut fresh = false;
+        let mut next = lines.recv_timeout(Duration::from_millis(60)).ok();
+        while let Some(l) = next {
+            fresh |= said.take(&l);
+            next = lines.try_recv().ok();
+        }
+        if fresh {
+            hear(&said.text);
+        }
         if let Some(s) = child.try_wait().map_err(|e| e.to_string())? {
             break s;
         }
@@ -340,13 +420,12 @@ fn ask(
                 format!("{name} took more than ten minutes to answer.")
             });
         }
-        std::thread::sleep(Duration::from_millis(60));
     };
-    let _ = write.join();
-    let (out, errs) = (
-        read.join().unwrap_or_default(),
-        read_err.join().unwrap_or_default(),
-    );
+    let _ = (write.join(), read.join());
+    lines.try_iter().for_each(|l| {
+        said.take(&l);
+    });
+    let errs = read_err.join().unwrap_or_default();
     let fail = |why: &str| {
         let why = why.trim();
         let why: String = why
@@ -356,11 +435,14 @@ fn ask(
         Err(format!("{name} could not answer. {why}"))
     };
     if tool == "claude" {
-        let v: Value = serde_json::from_str(out.trim()).unwrap_or_default();
-        return match v["result"].as_str() {
-            Some(r) if v["is_error"] != true => Ok(r.to_string()),
-            Some(r) => fail(r),
-            None => fail(if errs.trim().is_empty() { &out } else { &errs }),
+        return match said.end {
+            Some((r, true)) => Ok(r),
+            Some((r, false)) => fail(&r),
+            None => fail(if errs.trim().is_empty() {
+                &said.other
+            } else {
+                &errs
+            }),
         };
     }
     match std::fs::read_to_string(&answer) {
@@ -518,7 +600,20 @@ fn work(
         } else {
             talk.clone()
         };
-        let reply = ask(job, &system, &prompt, dir, picture.as_deref())?;
+        let reply = ask(job, &system, &prompt, dir, picture.as_deref(), &|text| {
+            let (said, block) = writing(text);
+            tell(Event::Typing(said.into()));
+            if let Some((kind, body)) = block {
+                tell(Event::Live(kind, body.into()));
+            }
+        })?;
+        // Codex answers all at once; its script still plays step by step.
+        if let (_, Some((kind, body))) = writing(&reply) {
+            // Now it is whole, so its last line counts too.
+            let open = kind == "rhai" && !body.trim_end().ends_with(';');
+            let end = if open { "\n;" } else { "" };
+            tell(Event::Live(kind, format!("{body}{end}")));
+        }
         talk.push_str(&format!("\nYOU\n{}\n", reply.trim()));
         step += 1;
         if let (Some(_), Some((script, said))) = (job.drawing, fenced(&reply, "draft")) {
@@ -634,7 +729,7 @@ fn work(
                 reply.trim(),
                 look(&job.account.tool, file)
             );
-            let verdict = ask(job, REVIEWER, &q, dir, Some(file))?;
+            let verdict = ask(job, REVIEWER, &q, dir, Some(file), &|_| {})?;
             if !verdict.trim().starts_with("APPROVED") {
                 tell(Event::Say(Who::Reviewer, verdict.trim().to_string()));
                 talk.push_str(&format!("\nREVIEWER\n{}\nFix what is right in this, or finish and say why it is fine as it is.\n", verdict.trim()));
@@ -654,6 +749,29 @@ fn work(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn reads_an_answer_while_it_is_written() {
+        let mut r = Reply::default();
+        let delta = |t: &str| {
+            json!({"type": "stream_event", "event": {"type": "content_block_delta", "delta": {"type": "text_delta", "text": t}}}).to_string()
+        };
+        assert!(!r.take("not json"));
+        assert!(r.take(&delta("looking at it")));
+        r.take(r#"{"type":"stream_event","event":{"type":"message_start"}}"#);
+        r.take(&delta("A box.\n``"));
+        assert_eq!(writing(&r.text), ("A box.", None));
+        r.take(&delta("`rhai\nlet a = box(1"));
+        assert_eq!(
+            writing(&r.text),
+            ("A box.", Some(("rhai", "let a = box(1")))
+        );
+        r.take(&delta(", 2, 3);\n```\n"));
+        assert_eq!(writing(&r.text).1, Some(("rhai", "let a = box(1, 2, 3);")));
+        r.take(r#"{"type":"result","is_error":false,"result":"done"}"#);
+        assert_eq!(r.end, Some(("done".into(), true)));
+    }
 
     #[test]
     fn finds_the_script_in_a_reply() {

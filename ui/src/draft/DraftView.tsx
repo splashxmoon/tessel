@@ -41,18 +41,23 @@ const HATCHES: Record<string, string> = { SOLID: "Solid", ANSI31: "Diagonal", AN
 type View = { x: number; y: number; k: number };
 type Drag = { kind: "pan"; x: number; y: number } | { kind: "window"; a: P; x: number; y: number; moved: boolean } | { kind: "grip"; e: Ent; i: number; at: P; moved: boolean; x: number; y: number };
 export type DraftProps = {
-  engine: Engine; dark: boolean; inset: { left: number; right: number };
+  engine: Engine; dark: boolean;
+  /** A drawing an agent is in the middle of, shown in place of the real one. */
+  ghost: { engine: Engine; name: string; line: string } | null; inset: { left: number; right: number };
   onSave: () => void; onOpen: () => void; onNew: () => void;
   onPdf: (pdf: string) => void; onSolid: (kind: "extrude" | "revolve", ents: Ent[], value: number, axis?: [P, P]) => string; onViews: () => void; say: (t: string, bad?: boolean) => void;
 };
 
-export function DraftView({ engine, dark, inset, onSave, onOpen, onNew, onPdf, onSolid, onViews, say }: DraftProps) {
+export function DraftView({ engine, ghost, dark, inset, onSave, onOpen, onNew, onPdf, onSolid, onViews, say }: DraftProps) {
   const [, redraw] = useReducer((n: number) => n + 1, 0);
   const canvas = useRef<HTMLCanvasElement>(null), tip = useRef<HTMLDivElement>(null), coords = useRef<HTMLSpanElement>(null), input = useRef<HTMLInputElement>(null), logBox = useRef<HTMLDivElement>(null);
   const [text, setText] = useState(""), [picked, setPicked] = useState(0), [plot, setPlot] = useState(false), [tall, setTall] = useState(false);
   const [paper, setPaper] = useState({ paper: "A4", portrait: false, scale: "0", mono: true });
-  const s = useRef({ view: { x: 0, y: 0, k: 4 } as View, back: [] as View[], raw: [0, 0] as P, px: [0, 0] as P, on: false, drag: null as Drag | null, grip: null as Drag | null, hover: undefined as Ent | undefined, aim: null as ReturnType<Engine["aim"]> | null, frame: 0, fitted: false, history: [] as string[], past: -1, dark, inset, W: 0, H: 0, ink: new WeakMap<Ent, { k: number; blocks: G.Blocks; parts: { e: Ent; line: Path2D | null; fill: Path2D | null; text?: G.Drawn["text"] }[] }>() });
-  const c = s.current; c.dark = dark; c.inset = inset;
+  const s = useRef({ view: { x: 0, y: 0, k: 4 } as View, back: [] as View[], raw: [0, 0] as P, px: [0, 0] as P, on: false, drag: null as Drag | null, grip: null as Drag | null, hover: undefined as Ent | undefined, aim: null as ReturnType<Engine["aim"]> | null, frame: 0, fitted: false, history: [] as string[], past: -1, dark, inset, ghost, W: 0, H: 0, ink: new WeakMap<Ent, { k: number; blocks: G.Blocks; parts: { e: Ent; line: Path2D | null; fill: Path2D | null; text?: G.Drawn["text"] }[] }>() });
+  const c = s.current; c.dark = dark; c.inset = inset; c.ghost = ghost;
+  /** The drawing on show. */
+  const E = () => c.ghost?.engine ?? engine;
+  const hand = useRef<HTMLDivElement>(null);
 
   const world = (x: number, y: number): P => [(x - c.W / 2) / c.view.k + c.view.x, -(y - c.H / 2) / c.view.k + c.view.y];
   const screen = (p: P): P => [(p[0] - c.view.x) * c.view.k + c.W / 2, -(p[1] - c.view.y) * c.view.k + c.H / 2];
@@ -60,7 +65,7 @@ export function DraftView({ engine, dark, inset, onSave, onOpen, onNew, onPdf, o
   const step = () => { const w = 14 / c.view.k, t = 10 ** Math.floor(Math.log10(w)); return [1, 2, 5, 10].map((n) => n * t).find((n) => n >= w)!; };
   const look = (v: View) => { c.view = { ...v, k: Math.min(5e4, Math.max(1e-4, v.k)) }; paint(); };
   const fit = (box?: G.Box) => {
-    const l = engine.shown.filter((e) => e.t !== "xline"), b = box ?? (l.length ? G.boxOf(l.flatMap((e) => { const x = engine.box(e); return [[x[0], x[1]], [x[2], x[3]]] as P[]; })) : [-60, -40, 60, 40]);
+    const l = E().shown.filter((e) => e.t !== "xline"), b = box ?? (l.length ? G.boxOf(l.flatMap((e) => { const x = E().box(e); return [[x[0], x[1]], [x[2], x[3]]] as P[]; })) : [-60, -40, 60, 40]);
     const top = 164, bottom = 150, w = Math.max(100, c.W - c.inset.left - c.inset.right - 60), h = Math.max(100, c.H - top - bottom), k = Math.min(w / Math.max(1e-3, b[2] - b[0]), h / Math.max(1e-3, b[3] - b[1])) * 0.94;
     c.back = [...c.back.slice(-20), c.view];
     look({ k, x: (b[0] + b[2]) / 2 - (c.inset.left - c.inset.right) / 2 / k, y: (b[1] + b[3]) / 2 + (top - bottom) / 2 / k });
@@ -71,15 +76,15 @@ export function DraftView({ engine, dark, inset, onSave, onOpen, onNew, onPdf, o
 
   const paint = () => { if (!c.frame) c.frame = requestAnimationFrame(() => { c.frame = 0; draw(); }); };
   const ink = (e: Ent) => {
-    const k = 2 ** Math.round(Math.log2(c.view.k)), old = c.ink.get(e); if (old && old.k === k && old.blocks === engine.doc.blocks) return old.parts;
+    const k = 2 ** Math.round(Math.log2(c.view.k)), old = c.ink.get(e); if (old && old.k === k && old.blocks === E().doc.blocks) return old.parts;
     const trace = (list: P[][], close: boolean) => { if (!list.length) return null; const p = new Path2D(); for (const l of list) { l.forEach((q, i) => (i ? p.lineTo(q[0], q[1]) : p.moveTo(q[0], q[1]))); if (close) p.closePath(); } return p; };
-    const parts = G.draw(e, engine.doc.blocks, 0.2 / k).map((d) => ({ e: d.ent, line: trace(d.lines, false), fill: trace(d.fills, true), text: d.text }));
-    c.ink.set(e, { k, blocks: engine.doc.blocks, parts }); return parts;
+    const parts = G.draw(e, E().doc.blocks, 0.2 / k).map((d) => ({ e: d.ent, line: trace(d.lines, false), fill: trace(d.fills, true), text: d.text }));
+    c.ink.set(e, { k, blocks: E().doc.blocks, parts }); return parts;
   };
-  const tone = (e: Ent) => { const h = e.color ?? engine.layerOf(e).color, v = [1, 3, 5].map((i) => parseInt(h.slice(i, i + 2), 16)); return Math.min(...v) > 215 ? (c.dark ? "#eceef2" : "#1d1f26") : Math.max(...v) < 45 ? (c.dark ? "#eceef2" : h) : c.dark ? h : `color-mix(in srgb, ${h} 78%, #101218)`; };
+  const tone = (e: Ent) => { const h = e.color ?? E().layerOf(e).color, v = [1, 3, 5].map((i) => parseInt(h.slice(i, i + 2), 16)); return Math.min(...v) > 215 ? (c.dark ? "#eceef2" : "#1d1f26") : Math.max(...v) < 45 ? (c.dark ? "#eceef2" : h) : c.dark ? h : `color-mix(in srgb, ${h} 78%, #101218)`; };
   const draw = () => {
     const el = canvas.current; if (!el) return;
-    const g = el.getContext("2d")!, r = devicePixelRatio || 1, { view, W, H } = c, accent = c.dark ? "#ff855f" : "#e4572e", blue = c.dark ? "#7ab0ff" : "#2468d8", D = engine.doc;
+    const g = el.getContext("2d")!, r = devicePixelRatio || 1, { view, W, H } = c, accent = c.dark ? "#ff855f" : "#e4572e", blue = c.dark ? "#7ab0ff" : "#2468d8", D = E().doc;
     g.setTransform(r, 0, 0, r, 0, 0); g.clearRect(0, 0, W, H);
     const [x0, y1] = world(0, 0), [x1, y0] = world(W, H), box: G.Box = [x0, y0, x1, y1];
     if (engine.modes.grid) {
@@ -91,7 +96,7 @@ export function DraftView({ engine, dark, inset, onSave, onOpen, onNew, onPdf, o
       if (e.t === "xline") { const u = G.unit(G.sub(e.b, e.a)), t = G.dot(G.sub([view.x, view.y], e.a), u), m = G.add(e.a, G.mul(u, t)), z = (W + H) / view.k, a = screen(G.sub(m, G.mul(u, z))), b = screen(G.add(m, G.mul(u, z))); g.globalAlpha = (o.alpha ?? 1) * 0.6; g.strokeStyle = o.color ?? tone(e); g.lineWidth = o.wide ?? 1; g.setLineDash([]); g.beginPath(); g.moveTo(...a); g.lineTo(...b); g.stroke(); g.globalAlpha = 1; return; }
       g.globalAlpha = o.alpha ?? 1;
       for (const p of ink(e)) {
-        const col = o.color ?? tone(p.e), l = engine.layerOf(p.e), dash = LTYPES[p.e.ltype ?? l.ltype] ?? [], fine = dash.length && Math.max(...dash) * D.ltscale * view.k > 2.5;
+        const col = o.color ?? tone(p.e), l = E().layerOf(p.e), dash = LTYPES[p.e.ltype ?? l.ltype] ?? [], fine = dash.length && Math.max(...dash) * D.ltscale * view.k > 2.5;
         g.save(); g.transform(view.k, 0, 0, -view.k, W / 2 - view.x * view.k, H / 2 + view.y * view.k);
         if (p.fill) { g.fillStyle = col; if (p.e.t === "hatch") g.globalAlpha *= 0.35; g.fill(p.fill, "evenodd"); g.globalAlpha = o.alpha ?? 1; }
         if (p.line) { g.strokeStyle = col; g.lineJoin = g.lineCap = "round"; if (fine && !(e.t === "hatch")) g.lineCap = "butt"; g.lineWidth = ((p.e.t === "hatch" ? 0.8 : Math.max(1, (p.e.lw ?? l.lw) * 5)) + (o.wide ?? 0)) / view.k; g.setLineDash(fine ? dash.map((n) => n * D.ltscale) : []); g.stroke(p.line); }
@@ -101,6 +106,14 @@ export function DraftView({ engine, dark, inset, onSave, onOpen, onNew, onPdf, o
       g.globalAlpha = 1;
     };
     const moving = c.grip?.kind === "grip" ? c.grip.e.id : -1;
+    if (c.ghost) {
+      const list = E().shown, known = new Set(engine.doc.ents), fresh = list.filter((e) => !known.has(e)), newest = fresh.at(-1);
+      for (const e of list) if (e !== newest) put(e);
+      if (newest) put(newest, { color: accent, wide: 1.4 });
+      const spot = newest && screen(newest.t === "text" ? newest.at : (G.grips(newest).at(-1) ?? [view.x, view.y])), h = hand.current;
+      if (h) { h.hidden = !spot; if (spot) h.style.transform = `translate(${spot[0].toFixed(1)}px, ${spot[1].toFixed(1)}px)`; }
+      return;
+    }
     for (const e of engine.shown) if (e.id !== moving && (e.t === "xline" || G.boxHit(engine.box(e), box))) { const on = engine.sel.has(e.id); if (on) put(e, { color: blue, wide: 1.2 }); else put(e); }
     if (c.hover && !engine.sel.has(c.hover.id) && engine.get(c.hover.id)) put(c.hover, { color: blue, wide: 1.6, alpha: 0.75 });
     const now = c.aim?.p ?? c.raw, ghost = (l: Shape[]) => l.forEach((x) => { try { put({ id: -1, layer: D.layer, color: null, ltype: null, lw: null, ...x } as Ent, { color: accent }); } catch { /* not a shape yet */ } });
@@ -179,6 +192,13 @@ export function DraftView({ engine, dark, inset, onSave, onOpen, onNew, onPdf, o
     return () => { seen.disconnect(); off(); cancelAnimationFrame(c.frame); c.frame = 0; engine.cancel(); engine.shell = {}; el.removeEventListener("pointermove", move); el.removeEventListener("pointerdown", down); el.removeEventListener("pointerup", up); el.removeEventListener("wheel", wheel); el.removeEventListener("pointerleave", leave); el.removeEventListener("contextmenu", menu); el.removeEventListener("dblclick", twice); };
   }, [engine]); // eslint-disable-line
   useEffect(paint, [dark]); // eslint-disable-line
+  // Keep the whole of a growing drawing in sight.
+  useEffect(() => {
+    if (!ghost) return paint();
+    const l = E().shown.filter((e) => e.t !== "xline"), b = l.length && G.boxOf(l.flatMap((e) => { const x = E().box(e); return [[x[0], x[1]], [x[2], x[3]]] as P[]; }));
+    if (b) { const p = screen([b[0], b[3]]), q = screen([b[2], b[1]]); if (p[0] < c.inset.left || p[1] < 120 || q[0] > c.W - c.inset.right || q[1] > c.H - 130 || q[0] - p[0] < 160) fit(b); }
+    paint();
+  }, [ghost]); // eslint-disable-line
   useEffect(() => {
     const keys = (e: KeyboardEvent) => {
       const el = e.target as HTMLElement, mine = el === input.current, other = !mine && /TEXTAREA|INPUT|SELECT/.test(el.tagName); if (other || document.querySelector("dialog[open],[role=dialog]")) return;
@@ -215,6 +235,7 @@ export function DraftView({ engine, dark, inset, onSave, onOpen, onNew, onPdf, o
     <>
       <canvas ref={canvas} className="draft-canvas" aria-label="Drawing" />
       <div className="draft-tip" ref={tip} hidden />
+      {ghost && <div className="agent-hand" ref={hand} hidden><svg width="18" height="20" viewBox="0 0 18 20"><path d="M2 2l5.2 14.5 2.5-5.7 5.8-2.3z" fill="currentColor" stroke="#fff" strokeWidth="1.5" strokeLinejoin="round" /></svg><p><b>{ghost.name}</b><span>{ghost.line}</span></p></div>}
       <div className="ribbon" role="toolbar" aria-label="Drawing commands">
         {RIBBON.map(([title, list]) => <div key={title} role="group" aria-label={title}><div>{list.map((n) => <Tooltip key={n} content={COMMANDS[n][0]} shortcut={COMMANDS[n][2] ?? n}><IconButton icon={ART[n]} label={COMMANDS[n][0]} size="sm" pressed={engine.name === n} onClick={() => run(n)} /></Tooltip>)}</div><span>{title}</span></div>)}
       </div>

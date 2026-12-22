@@ -5,6 +5,7 @@ pub mod api;
 pub mod bambu;
 pub mod cfd;
 pub mod export;
+pub mod live;
 pub mod mesh;
 pub mod print;
 pub mod raster;

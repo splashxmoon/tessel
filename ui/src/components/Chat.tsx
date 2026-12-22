@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { memo, useEffect, useRef, useState, type ReactNode } from "react";
 import { Button } from "@/components/ui/button";
 import { DropdownMenu } from "@/components/ui/dropdown-menu";
 import { IconButton } from "@/components/ui/icon-button";
@@ -23,7 +23,7 @@ const DRAWINGS = [
 const MODELS = [["", "Account default"], ["fable", "Fable"], ["opus", "Opus"], ["sonnet", "Sonnet"], ["haiku", "Haiku"]];
 
 /** Just enough formatting for what agents write. */
-function Words({ text }: { text: string }) {
+const Words = memo(function Words({ text }: { text: string }) {
   const inline = (s: string): ReactNode[] =>
     s.split(/(\*\*[^*]+\*\*|`[^`]+`)/).map((p, i) =>
       p.startsWith("**") && p.length > 4 ? <strong key={i}>{p.slice(2, -2)}</strong> : p.startsWith("`") && p.length > 2 ? <code key={i}>{p.slice(1, -1)}</code> : p);
@@ -37,7 +37,7 @@ function Words({ text }: { text: string }) {
   }
   flush();
   return <>{blocks}</>;
-}
+});
 
 type Props = {
   items: ChatItem[];
@@ -53,16 +53,26 @@ type Props = {
   onStop: () => void;
   onClear: () => void;
   onAccounts: () => void;
+  /** Sent while the agent works: it goes out when the agent is done. */
+  queued: string | null;
+  setQueued: (t: string | null) => void;
+  /** Next things worth asking for. */
+  ideas: string[];
+  onCopy: (t: string) => void;
+  onHide: () => void;
 };
 
-export function Chat({ items, chat, accounts, prefs, setPrefs, flat, draft, setDraft, onAsk, onStop, onClear, onAccounts }: Props) {
+export function Chat({ items, chat, accounts, prefs, setPrefs, flat, draft, setDraft, onAsk, onStop, onClear, onAccounts, queued, setQueued, ideas, onCopy, onHide }: Props) {
   const box = useRef<HTMLDivElement>(null);
   const [stick, setStick] = useState(true);
   const busy = !!chat?.running;
   const account = accounts?.find((a) => a.id === prefs.account);
   const ready = !!account?.ready;
-  useEffect(() => { if (stick && box.current) box.current.scrollTop = box.current.scrollHeight; }, [items, chat?.status, stick]);
-  const send = () => { const t = draft.trim(); if (t && !busy && ready) { onAsk(t); setDraft(""); setStick(true); } };
+  useEffect(() => { if (stick && box.current) box.current.scrollTop = box.current.scrollHeight; }, [items, chat?.status, chat?.typing, chat?.live?.row, chat?.sketching, stick]);
+  const send = () => { const t = draft.trim(); if (t && ready) { if (busy) setQueued(queued ? `${queued}\n${t}` : t); else onAsk(t); setDraft(""); setStick(true); } };
+  const mine = items.filter((i) => i.who === "You").map((i) => i.text!), back = useRef(-1);
+  const code = chat?.live?.script ?? chat?.sketching ?? "", tail = busy && chat?.kind ? code.trimEnd().split("\n").slice(-6) : [];
+  const last = items.at(-1);
   const claude = account?.tool !== "codex";
   return (
     <section className="panel chat" aria-label="Design with an agent">
@@ -88,7 +98,10 @@ export function Chat({ items, chat, accounts, prefs, setPrefs, flat, draft, setD
             { label: "Accounts and sign-in", divider: true, icon: Icons.person, onSelect: onAccounts },
           ]}
         />
-        <Tooltip content="Clear chat"><IconButton icon={Icons.trash} label="Clear chat" size="sm" onClick={onClear} disabled={busy || !items.length} /></Tooltip>
+        <span className="head-end">
+          <Tooltip content="Clear chat"><IconButton icon={Icons.trash} label="Clear chat" size="sm" onClick={onClear} disabled={busy || !items.length} /></Tooltip>
+          <Tooltip content="Hide this panel" shortcut="⌘B"><IconButton icon={Icons.left} label="Hide this panel" size="sm" onClick={onHide} /></Tooltip>
+        </span>
       </header>
       <div className="chat-log" ref={box} role="log" aria-live="polite"
         onScroll={(e) => { const b = e.currentTarget; setStick(b.scrollHeight - b.scrollTop - b.clientHeight < 40); }}>
@@ -108,11 +121,25 @@ export function Chat({ items, chat, accounts, prefs, setPrefs, flat, draft, setD
             <div key={i} className={`say say-${m.who}`}>
               {m.who === "Reviewer" && <span className="say-who">Reviewer</span>}
               <Words text={m.text!} />
+              <span className="say-tools">
+                <button aria-label="Copy message" title="Copy" onClick={() => onCopy(m.text!)}>{Icons.copy}</button>
+                {m.who === "You" && <button aria-label="Write this again" title="Edit and send again" onClick={() => { setDraft(m.text!); document.getElementById("ask")?.focus(); }}>{Icons.pen}</button>}
+              </span>
             </div>
           ))}
-        {busy && <ThinkingLoader phases={[chat!.status || "Working"]} phase={0} variant="plain" size="sm" />}
+        {busy && chat!.typing && <div className="say say-live"><Words text={chat!.typing} /></div>}
+        {tail.length > 0 && (
+          <div className="writing" aria-hidden="true">
+            <header><b>{chat!.kind === "draft" ? "Drawing" : "Writing the model"}</b><span>{code.split("\n").length} lines</span></header>
+            <pre>{tail.map((l, i) => <span key={i}>{l || " "}{"\n"}</span>)}</pre>
+          </div>
+        )}
+        {busy && !tail.length && <ThinkingLoader phases={[chat!.status || "Working"]} phase={0} variant="plain" size="sm" />}
       </div>
       <footer className="chat-foot">
+        {!stick && items.length > 0 && <button className="to-end" onClick={() => { setStick(true); }}>{Icons.down}Latest</button>}
+        {queued && <div className="queued"><span><b>Next:</b> {queued}</span><button className="link" onClick={() => { setDraft(queued); setQueued(null); }}>Edit</button></div>}
+        {!busy && !draft && last?.who === "Designer" && ideas.length > 0 && <div className="ideas">{ideas.map((t) => <button key={t} onClick={() => onAsk(t)}>{t}</button>)}</div>}
         {accounts && !ready ? (
           <div className="connect">
             <p>Use the Claude or ChatGPT plan you already have. No API key needed.</p>
@@ -120,13 +147,19 @@ export function Chat({ items, chat, accounts, prefs, setPrefs, flat, draft, setD
           </div>
         ) : (
           <div className="composer">
-            <TextArea aria-label="Message to the agent" placeholder={flat ? "Describe a drawing or a change" : "Describe a part or a change"} value={draft} minRows={2} maxRows={9}
-              onChange={(e) => setDraft(e.target.value)}
-              onKeyDown={(e) => { if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); send(); } }} />
+            <TextArea id="ask" aria-label="Message to the agent" placeholder={busy ? "Add something for when it is done" : flat ? "Describe a drawing or a change" : "Describe a part or a change"} value={draft} minRows={2} maxRows={9}
+              onChange={(e) => { back.current = -1; setDraft(e.target.value); }}
+              onKeyDown={(e) => {
+                // Up brings back what was asked before.
+                if ((e.key === "ArrowUp" || e.key === "ArrowDown") && (!draft || back.current >= 0) && mine.length) {
+                  e.preventDefault();
+                  back.current = Math.min(mine.length - 1, back.current + (e.key === "ArrowUp" ? 1 : -1));
+                  setDraft(back.current < 0 ? "" : mine[mine.length - 1 - back.current]);
+                } if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); send(); } }} />
             <div className="composer-send">
-              {busy
+              {busy && !draft.trim()
                 ? <IconButton icon={Icons.stop} label="Stop the agent" variant="primary" onClick={onStop} />
-                : <IconButton icon={Icons.send} label="Send" variant="primary" disabled={!draft.trim() || !ready} onClick={send} />}
+                : <IconButton icon={Icons.send} label={busy ? "Send when it is done" : "Send"} variant="primary" disabled={!draft.trim() || !ready} onClick={send} />}
             </div>
           </div>
         )}

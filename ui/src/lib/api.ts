@@ -32,6 +32,11 @@ export const pickOpen = (kind: "rhai" | "dxf" = "rhai") => shell<string | null>(
 export const openUrl = (url: string) => shell<null>("open_url", { url });
 /** Show a file in Finder, or open it in the program that owns it. */
 export const reveal = (path: string) => shell<null>("reveal", { path });
+/** Small things this window remembers, like the width of a panel. */
+export function recall<T>(key: string, or: T): T {
+  try { const v = localStorage.getItem(key); return v === null ? or : (JSON.parse(v) as T); } catch { return or; }
+}
+export const keep = (key: string, v: unknown) => localStorage.setItem(key, JSON.stringify(v));
 async function shell<T>(name: string, args: Record<string, unknown>): Promise<T> {
   try {
     if (tauri) return await tauri.core.invoke<T>(name, args);
@@ -83,7 +88,11 @@ export type PrinterState = {
 export type Poll = {
   slice: { running: boolean; error: string | null; summary: { layers: number; minutes: number; grams: number; metres: number } | null };
   flow: { running: boolean; progress: number; history: [number, number][]; field: number; report: FlowReport | null; error: string | null; direction: string };
-  chat: { running: boolean; status: string; from: number; items: ChatItem[]; rev: number; script: string | null; draw: { id: number; script: string } | null };
+  chat: { running: boolean; status: string; from: number; items: ChatItem[]; rev: number; script: string | null; draw: { id: number; script: string } | null;
+    /** The answer being written, the kind of block it is in, and a drawing's commands so far. */
+    typing: string; kind: "" | "rhai" | "draft" | "flow"; sketching: string;
+    /** The model being written: its text, the step on show, and the number of the picture of it. */
+    live: { script: string; line: string; row: number; rev: number } | null };
   printer: PrinterState;
 };
 export type Start = {

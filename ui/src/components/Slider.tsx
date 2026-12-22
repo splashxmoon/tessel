@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { Icons } from "./icons";
 
 type Props = {
   label: string;
@@ -8,6 +9,9 @@ type Props = {
   step?: number;
   unit?: string;
   disabled?: boolean;
+  /** Where it began: offers the way back once it has moved. */
+  origin?: number;
+  id?: string;
   /** While dragging. */
   onLive?: (v: number) => void;
   /** When let go, or typed. */
@@ -15,7 +19,7 @@ type Props = {
 };
 
 /** A dimension: drag it, use the arrow keys, or type the number. */
-export function Slider({ label, value, min, max, step, unit, disabled, onLive, onCommit }: Props) {
+export function Slider({ label, value, min, max, step, unit, disabled, origin, id, onLive, onCommit }: Props) {
   const s = step ?? nice((max - min) / 200);
   const digits = Math.max(0, -Math.floor(Math.log10(s) + 1e-9));
   const [live, setLive] = useState(value);
@@ -45,7 +49,11 @@ export function Slider({ label, value, min, max, step, unit, disabled, onLive, o
     <div className="slider" data-disabled={disabled || undefined}>
       <span className="slider-label">{label}</span>
       <span className="slider-value">
+        {origin !== undefined && !disabled && Math.abs(origin - value) > s / 100 && (
+          <button className="slider-back" aria-label={`Set ${label} back to ${origin}`} title={`Back to ${origin.toFixed(digits)}`} onClick={() => onCommit(origin)}>{Icons.undo}</button>
+        )}
         <input
+          id={id}
           aria-label={`${label} value`}
           value={text ?? live.toFixed(digits)}
           disabled={disabled}

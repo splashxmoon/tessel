@@ -9,7 +9,7 @@
     "windows": [
       {
         "title": "Tessel", "width": 1440, "height": 900, "minWidth": 1080, "minHeight": 680,
-        "titleBarStyle": "Overlay", "hiddenTitle": true, "trafficLightPosition": { "x": 29, "y": 43 }, "acceptFirstMouse": true, "center": true
+        "titleBarStyle": "Overlay", "hiddenTitle": true, "trafficLightPosition": { "x": 29, "y": 43 }, "acceptFirstMouse": true, "dragDropEnabled": false, "center": true
       }
     ],
     "security": { "csp": "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src ipc: http://ipc.localhost" }

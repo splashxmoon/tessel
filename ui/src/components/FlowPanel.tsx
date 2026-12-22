@@ -5,10 +5,14 @@ import { Select } from "@/components/ui/select";
 import { Switch } from "@/components/ui/switch";
 import type { Poll, Prefs } from "@/lib/api";
 import { Icons } from "./icons";
+import { Section } from "./Section";
 import { Slider } from "./Slider";
 
 export type Flags = { streams: boolean; plane: boolean; pressure: boolean };
+export type Run = { cd: number; drag: number; lift: number; what: string; at: number };
 type Props = {
+  runs: Run[];
+  onForget: () => void;
   prefs: Prefs;
   setPrefs: (p: Partial<Prefs>) => void;
   flow: Poll["flow"] | null;
@@ -51,13 +55,14 @@ function Trace({ points }: { points: [number, number][] }) {
   );
 }
 
-export function FlowPanel({ prefs, setPrefs, flow, stale, busy, flags, setFlags, plane, setPlane, onRun, onStop, onImprove }: Props) {
+export function FlowPanel({ runs, onForget, prefs, setPrefs, flow, stale, busy, flags, setFlags, plane, setPlane, onRun, onStop, onImprove }: Props) {
   const s = prefs.flow;
   const set = (v: Partial<typeof s>) => setPrefs({ flow: { ...s, ...v } });
   const r = flow?.report, run = !!flow?.running;
   return (
     <section className="panel side" aria-label="Airflow">
       <div className="panel-body">
+        <Section id="tunnel" title="Wind tunnel">
         <Select label="The air goes" value={s.direction} onChange={(v) => set({ direction: v })}
           options={[["+x", "Left to right"], ["-x", "Right to left"], ["+y", "Front to back"], ["-y", "Back to front"], ["+z", "Upwards"], ["-z", "Downwards"]].map(([value, label]) => ({ value, label: `${label} (${value})` }))} />
         <SegmentedControl aria-label="Fluid" size="sm" fullWidth value={s.fluid} onChange={(v) => set({ fluid: v, speed: v === "water" ? Math.min(s.speed, 10) : s.speed })} options={[{ value: "air", label: "Air" }, { value: "water", label: "Water" }]} />
@@ -66,6 +71,7 @@ export function FlowPanel({ prefs, setPrefs, flow, stale, busy, flags, setFlags,
         </div>
         <SegmentedControl aria-label="Detail" size="sm" fullWidth value={String(s.cells)} onChange={(v) => set({ cells: +v })} options={[{ value: "20", label: "Quick" }, { value: "32", label: "Normal" }, { value: "48", label: "Fine" }]} />
         <Switch size="sm" placement="end" label="Moving ground" description="For things that drive: the floor moves with the air" checked={s.ground} disabled={s.direction[1] === "z"} onChange={(e) => set({ ground: e.target.checked })} />
+        </Section>
         {run
           ? <><div className="bar" role="progressbar" aria-valuenow={Math.round(flow!.progress * 100)}><i style={{ width: `${flow!.progress * 100}%` }} /></div><Button variant="secondary" onClick={onStop}>Stop</Button></>
           : <Button icon={Icons.wind} onClick={onRun} disabled={busy}>{r ? "Run again" : "Run wind tunnel"}</Button>}
@@ -89,13 +95,26 @@ export function FlowPanel({ prefs, setPrefs, flow, stale, busy, flags, setFlags,
             <Button variant="secondary" icon={Icons.spark} onClick={onImprove}>Ask the agent to lower the drag</Button>
           </>
         )}
+        {runs.length > 1 && (
+          <Section id="runs" title="Runs compared" extra={<button className="link quiet" onClick={onForget}>Clear</button>}>
+            <table className="runs">
+              <thead><tr><th>Run</th><th>Cd</th><th>Drag</th><th>Change</th></tr></thead>
+              <tbody>{runs.map((x, i) => {
+                const f = force(x.drag), was = runs[i - 1], d = was && was.what === x.what && was.drag ? (x.drag / was.drag - 1) * 100 : null;
+                return <tr key={x.at} title={x.what}><td>{i + 1}</td><td>{x.cd.toFixed(2)}</td><td>{f.value.toFixed(f.digits)} {f.unit}</td><td data-better={d !== null && d < -0.5 ? true : undefined} data-worse={d !== null && d > 0.5 ? true : undefined}>{d === null ? "" : `${d > 0 ? "+" : "−"}${Math.abs(d).toFixed(1)}%`}</td></tr>;
+              }).reverse()}</tbody>
+            </table>
+            <p className="note">A change is only shown between runs with the same wind.</p>
+          </Section>
+        )}
         {!!flow?.field && (
           <>
-            <h3>Show</h3>
+            <Section id="flow-show" title="Show">
             <Switch size="sm" placement="end" label="Streamlines" checked={flags.streams} onChange={(e) => setFlags({ ...flags, streams: e.target.checked })} />
             <Switch size="sm" placement="end" label="Speed slice" checked={flags.plane} onChange={(e) => setFlags({ ...flags, plane: e.target.checked })} />
             {flags.plane && <Slider label="Slice position" unit="%" value={Math.round(plane * 100)} min={0} max={100} step={1} onLive={(v) => setPlane(v / 100)} onCommit={(v) => setPlane(v / 100)} />}
             <Switch size="sm" placement="end" label="Pressure on the surface" checked={flags.pressure} onChange={(e) => setFlags({ ...flags, pressure: e.target.checked })} />
+            </Section>
           </>
         )}
       </div>

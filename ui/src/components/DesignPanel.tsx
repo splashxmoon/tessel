@@ -1,61 +1,181 @@
-import { useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { Button } from "@/components/ui/button";
+import { IconButton } from "@/components/ui/icon-button";
 import { SegmentedControl } from "@/components/ui/segmented-control";
-import type { ModelInfo, Param } from "@/lib/api";
+import { Tooltip } from "@/components/ui/tooltip";
+import type { Check, ModelInfo, Param, Poll } from "@/lib/api";
 import { Editor } from "./Editor";
+import { Icons } from "./icons";
+import { Section } from "./Section";
 import { Slider } from "./Slider";
 
+export type Tab = "sizes" | "script" | "versions" | "help";
+export type Version = { src: string; label: string; at: number; thumb?: string };
 type Props = {
-  model: ModelInfo | null;
-  script: string;
-  error: string | null;
-  locked: boolean;
-  language: string;
-  onScript: (s: string) => void;
-  onLive: (p: Param, v: number) => void;
-  onCommit: (p: Param, v: number) => void;
+  tab: Tab; setTab: (t: Tab) => void;
+  model: ModelInfo | null; check: Check | null; material: string;
+  script: string; error: string | null; locked: boolean; language: string;
+  /** The sizes as they were when the model was opened. */
+  base: Record<string, number>;
+  part: number; hidden: number[]; onPart: (i: number) => void; onHidden: (l: number[]) => void; onHover: (i: number) => void;
+  versions: Version[]; at: number; onVersion: (i: number) => void;
+  /** The script an agent is writing. */
+  live: Poll["chat"]["live"];
+  /** The same, kept until the agent is done. */
+  work: Poll["chat"]["live"];
+  agent: string;
+  onScript: (s: string) => void; onLive: (p: Param, v: number) => void; onCommit: (p: Param, v: number) => void;
+  onReset: () => void; onFix: () => void; onCopy: (t: string, what: string) => void;
 };
 
-export function DesignPanel({ model, script, error, locked, language, onScript, onLive, onCommit }: Props) {
-  const [tab, setTab] = useState<"sizes" | "script" | "help">("sizes");
+export function DesignPanel(p: Props) {
+  const { tab, setTab, model, check, script, error, locked, live, base } = p;
   const line = error?.match(/line (\d+)/)?.[1];
   const size = model && model.max.map((v, i) => v - model.min[i]);
+  const [find, setFind] = useState("");
+  const many = (model?.params.length ?? 0) > 8;
+  const sizes = model?.params.filter((x) => !many || x.name.toLowerCase().includes(find.toLowerCase())) ?? [];
+  const moved = !!model?.params.some((x) => base[x.name] !== undefined && Math.abs(base[x.name] - x.value) > 1e-6);
   return (
-    <section className="panel side" data-wide={tab !== "sizes" || undefined} aria-label="Design">
+    <section className="panel side" data-tall={tab === "script" || tab === "help" || undefined} aria-label="Design">
       <header className="panel-head" data-tauri-drag-region="deep">
         <SegmentedControl aria-label="Design view" size="sm" fullWidth value={tab} onChange={setTab}
-          options={[{ value: "sizes", label: "Sizes" }, { value: "script", label: "Script" }, { value: "help", label: "Reference" }]} />
+          options={[{ value: "sizes", label: "Model" }, { value: "script", label: "Script" }, { value: "versions", label: "Versions" }, { value: "help", label: "Help" }]} />
       </header>
-      {tab === "sizes" && (
+      {tab === "sizes" && p.work && <Steps work={p.work} agent={p.agent} on={!!live} />}
+      {tab === "sizes" && !p.work && (
         <div className="panel-body">
-          {locked && <p className="note">The agent is working. You can look around; editing opens again when it is done.</p>}
-          {model?.params.length ? (
-            <div className="group">
-              {model.params.map((p) => (
-                <Slider key={p.name} label={cap(p.name)} value={p.value} min={p.min} max={p.max} step={p.whole ? 1 : undefined} disabled={locked}
-                  onLive={(v) => onLive(p, v)} onCommit={(v) => onCommit(p, v)} />
-              ))}
-            </div>
-          ) : model && (
-            <p className="note">This model has no adjustable sizes. Ask the agent to add some, or write <code>param("width", 40.0, 10.0, 90.0)</code> in the script.</p>
+          <Section id="sizes" title="Sizes" extra={moved && !locked && <button className="link quiet" onClick={p.onReset}>Reset all</button>}>
+            {many && <input className="find" type="search" placeholder="Find a size" aria-label="Find a size" value={find} onChange={(e) => setFind(e.target.value)} />}
+            {model?.params.length ? (
+              <div className="group">
+                {sizes.map((x) => (
+                  <Slider key={x.name} id={`size-${x.name}`} label={cap(x.name)} value={x.value} min={x.min} max={x.max} step={x.whole ? 1 : undefined} disabled={locked} origin={base[x.name]}
+                    onLive={(v) => p.onLive(x, v)} onCommit={(v) => p.onCommit(x, v)} />
+                ))}
+                {!sizes.length && <p className="note">No size is called that.</p>}
+              </div>
+            ) : <p className="note">This model has no adjustable sizes. Ask the agent to add some, or write <code>param("width", 40.0, 10.0, 90.0)</code> in the script.</p>}
+          </Section>
+          {model && (
+            <Section id="parts" title={model.parts.length > 1 ? `Parts (${model.parts.length})` : "Part"} extra={p.hidden.length > 0 && <button className="link quiet" onClick={() => p.onHidden([])}>Show all</button>}>
+              <ul className="parts" onPointerLeave={() => p.onHover(-1)}>
+                {model.parts.map((x, i) => {
+                  const off = p.hidden.includes(i);
+                  return (
+                    <li key={i} data-on={p.part === i || undefined} data-off={off || undefined} onPointerEnter={() => p.onHover(i)}>
+                      <button className="layer-name" aria-pressed={p.part === i} onClick={() => p.onPart(p.part === i ? -1 : i)}><i className="swatch" style={{ background: `rgb(${x.color.join(" ")})` }} />{cap(x.name)}</button>
+                      {model.parts.length > 1 && <Tooltip content="Only this one"><IconButton className="on-hover" icon={Icons.look} label={`Show only ${x.name}`} size="sm" onClick={() => p.onHidden(model.parts.map((_, j) => j).filter((j) => j !== i))} /></Tooltip>}
+                      <IconButton icon={off ? Icons.eyeOff : Icons.eye} label={`${off ? "Show" : "Hide"} ${x.name}`} size="sm" onClick={() => p.onHidden(off ? p.hidden.filter((j) => j !== i) : [...p.hidden, i])} />
+                    </li>
+                  );
+                })}
+              </ul>
+            </Section>
           )}
           {model && size && (
-            <>
-              <h3>Model</h3>
+            <Section id="facts" title="Measures">
               <dl className="facts">
-                <div><dt>Size</dt><dd>{size.map((v) => v.toFixed(1)).join(" × ")} mm</dd></div>
-                <div><dt>Volume</dt><dd>{(model.volume / 1000).toFixed(1)} cm³</dd></div>
-                {model.parts.map((p) => (
-                  <div key={p.name}><dt><i className="swatch" style={{ background: `rgb(${p.color.join(" ")})` }} />{cap(p.name)}</dt><dd>{p.triangles.toLocaleString()} faces</dd></div>
-                ))}
+                {(["Width (X)", "Depth (Y)", "Height (Z)"] as const).map((l, i) => <div key={l}><dt>{l}</dt><dd>{size[i].toFixed(2)} mm</dd></div>)}
+                <div><dt>Volume</dt><dd>{(model.volume / 1000).toFixed(2)} cm³</dd></div>
+                {check && <div><dt>Weight, solid {p.material}</dt><dd>{check.solid_grams.toFixed(1)} g</dd></div>}
+                <div><dt>Triangles</dt><dd>{model.parts.reduce((n, x) => n + x.triangles, 0).toLocaleString()}</dd></div>
               </dl>
               {model.log.length > 0 && <pre className="log">{model.log.join("\n")}</pre>}
-            </>
+            </Section>
           )}
         </div>
       )}
-      {tab === "script" && <Editor value={script} onChange={onScript} line={line ? +line : null} readOnly={locked} />}
-      {tab === "help" && <pre className="panel-body reference">{language}</pre>}
+      {tab === "script" && <>
+        <Editor value={live ? live.script : script} onChange={p.onScript} line={!live && line ? +line : null} readOnly={locked} follow={live ? live.row || null : null} />
+        <footer className="strip" data-bad={(!!error && !live) || undefined}>
+          <span title={error ?? undefined}>{live ? `Writing line ${live.script.split("\n").length}` : error ?? `Builds. ${script.split("\n").length} lines`}</span>
+          {error && !live && !locked && <Button size="sm" variant="secondary" icon={Icons.spark} onClick={p.onFix}>Fix it</Button>}
+          <Tooltip content="Copy the script"><IconButton icon={Icons.copy} label="Copy the script" size="sm" onClick={() => p.onCopy(script, "Script")} /></Tooltip>
+        </footer>
+      </>}
+      {tab === "versions" && (
+        <div className="panel-body">
+          <p className="note">Every change in this session. Click one to go back to it; nothing is lost.</p>
+          <ol className="versions">
+            {p.versions.map((v, i) => (
+              <li key={v.at + v.label}><button aria-current={i === p.at || undefined} disabled={locked} onClick={() => p.onVersion(i)}>
+                {v.thumb ? <img src={v.thumb} alt="" /> : <i />}
+                <span><b>{v.label}</b><small>{i === p.at ? "Now" : new Date(v.at).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}</small></span>
+              </button></li>
+            )).reverse()}
+          </ol>
+        </div>
+      )}
+      {tab === "help" && <Reference text={p.language} onCopy={(t) => p.onCopy(t, "Example")} />}
     </section>
+  );
+}
+
+type Step = { row: number; kind: "title" | "size" | "make" | "change" | "part"; text: string };
+const words = (s: string) => cap(s.replace(/_/g, " "));
+/** The script so far as a person would tell it. */
+function steps(src: string): Step[] {
+  const out: Step[] = [];
+  let depth = 0;
+  src.split("\n").forEach((l, i) => {
+    const s = l.trim(), row = i + 1, top = depth === 0;
+    depth += (l.match(/[{([]/g)?.length ?? 0) - (l.match(/[})\]]/g)?.length ?? 0);
+    if (!top || !s) return;
+    const note = s.match(/^\/\/[\s=\-*#]*(.*?)[\s=\-*#]*$/), size = s.match(/=\s*(?:param|count)\(\s*"([^"]+)"/), part = s.match(/^part\(\s*"([^"]+)"/), make = s.match(/^let\s+(\w+)\s*=(.*)/), change = s.match(/^(\w+)\s*([-+&]?)=/);
+    if (note) { if (note[1]) out.push({ row, kind: "title", text: cap(note[1] === note[1].toUpperCase() ? note[1].toLowerCase() : note[1]) }); }
+    else if (size) out.push({ row, kind: "size", text: words(size[1]) });
+    else if (part) out.push({ row, kind: "part", text: words(part[1]) });
+    else if (make) { if (/[a-z_]\w*\s*\(|[-+&]\s*[a-z]\w*\s*[;-]|\[/.test(make[2]) || /^[\s\w]+[-+&][\s\w+&-]+;?$/.test(make[2])) out.push({ row, kind: "make", text: words(make[1]) }); }
+    else if (change) {
+      // "a = a - b" is a cut as much as "a -= b" is.
+      const own = s.match(new RegExp(`^${change[1]}\\s*=\\s*${change[1]}\\s*([-+&]|\\.\\w+)`))?.[1] ?? change[2];
+      const did = { "-": "cut", "+": "add to it", "&": "trim", ".move": "move", ".rotate": "turn", ".on_bed": "set down", ".mirror_x": "mirror", ".mirror_y": "mirror", ".mirror_z": "mirror", ".shell": "hollow out" }[own] ?? "shape";
+      out.push({ row, kind: "change", text: `${words(change[1])}, ${did}` });
+    }
+  });
+  return out;
+}
+function Steps({ work, agent, on }: { work: NonNullable<Props["work"]>; agent: string; on: boolean }) {
+  const list = useMemo(() => steps(work.script), [work.script]), end = useRef<HTMLLIElement>(null);
+  const now = list.findLastIndex((s) => s.kind !== "title" && s.row <= work.row);
+  useEffect(() => { end.current?.scrollIntoView({ block: "nearest" }); }, [now]);
+  return (
+    <div className="panel-body">
+      <div className="card-head"><h3>{agent} is building</h3><span className="note">{list.filter((s) => s.kind !== "title" && s.row <= work.row).length} steps</span></div>
+      <ol className="steps">
+        {list.map((s, i) => <li key={`${s.row}${s.text}`} ref={i === now ? end : undefined} data-kind={s.kind} data-state={i === now && on ? "now" : s.row <= work.row ? "done" : "next"}><i>{s.kind === "title" ? null : i === now && on ? null : s.row <= work.row ? Icons.check : null}</i><span>{s.text}</span>{s.kind === "size" && <small>size</small>}{s.kind === "part" && <small>finished part</small>}</li>)}
+      </ol>
+    </div>
+  );
+}
+
+/** The script language, searchable; a click copies a line. */
+function Reference({ text, onCopy }: { text: string; onCopy: (t: string) => void }) {
+  const [q, setQ] = useState("");
+  const parts = useMemo(() => {
+    const out: { title: string; rows: string[] }[] = [{ title: "Start here", rows: [] }];
+    for (const l of text.split("\n")) {
+      if (/^[A-Z][A-Z ,]{5,}/.test(l)) out.push({ title: cap(l.toLowerCase()), rows: [] });
+      else if (l.trim()) out.at(-1)!.rows.push(l);
+    }
+    return out;
+  }, [text]);
+  const has = (s: string) => s.toLowerCase().includes(q.toLowerCase());
+  const shown = parts.map((s) => ({ ...s, rows: has(s.title) ? s.rows : s.rows.filter(has) })).filter((s) => s.rows.length);
+  return (
+    <div className="panel-body reference">
+      <input className="find" type="search" placeholder="Find a shape or an operation" aria-label="Search the reference" value={q} onChange={(e) => setQ(e.target.value)} />
+      {shown.map((s) => (
+        <section key={s.title}><h3>{s.title}</h3>
+          {s.rows.map((r, i) => {
+            const [, code, about] = r.trim().match(/^(\S.*?)(?:\s{3,}(.*))?$/) ?? [];
+            return /[(.;=]/.test(code ?? "") && r.startsWith(" ") ? <button key={i} title="Copy" onClick={() => onCopy(code)}><code>{code}</code>{about && <span>{about}</span>}</button> : <p key={i}>{r.trim()}</p>;
+          })}
+        </section>
+      ))}
+      {!shown.length && <p className="note">Nothing matches. The agent knows the whole language, so you can ask it.</p>}
+    </div>
   );
 }
 export const cap = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);

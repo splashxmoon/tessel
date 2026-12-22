@@ -1,6 +1,7 @@
 //! Everything the interface can ask for, as named calls with JSON in and out.
 //! Long work runs on its own thread; the interface polls for progress.
 use crate::agent::{self, Account, Event, Who, Workshop};
+use crate::live::Live;
 use crate::mesh::Mesh;
 use crate::print::{self, Check, MACHINES, MATERIALS, machine, material};
 use crate::script::{self, Model, Param};
@@ -63,6 +64,10 @@ struct Chat {
     script_rev: u64,
     script: String,
     /// Commands waiting for the drawing window, and its answer to them.
+    /// What the agent is writing just now, and the kind of block it is in.
+    typing: String,
+    kind: &'static str,
+    sketching: String,
     draw: Option<(u64, String)>,
     drawn: Option<Result<(String, String), String>>,
 }
@@ -86,6 +91,8 @@ pub struct App {
     flow_stop: Mutex<Arc<AtomicBool>>,
     chat: Mutex<Chat>,
     chat_stop: Mutex<Arc<AtomicBool>>,
+    /// The model an agent is writing, while one is at work.
+    live: Mutex<Option<Arc<Live>>>,
     printer: Mutex<Machine>,
 }
 
@@ -166,6 +173,7 @@ impl App {
             flow_stop: Default::default(),
             chat: Default::default(),
             chat_stop: Default::default(),
+            live: Default::default(),
             printer: Mutex::new(Machine {
                 printer,
                 ..Default::default()
@@ -368,10 +376,43 @@ impl App {
         let mut out = Vec::new();
         match name {
             // parts, then per part: corner count, edge count, corners, edges
-            "mesh" => {
-                let m = self.model()?;
-                out.extend((m.parts.len() as u32).to_le_bytes());
-                for p in &m.parts {
+            "mesh" | "live" => {
+                // The model an agent is in the middle of, or the finished one.
+                let live = if name == "live" {
+                    self.live().and_then(|l| l.frame())
+                } else {
+                    None
+                };
+                let model = if name == "live" {
+                    None
+                } else {
+                    Some(self.model()?)
+                };
+                let parts = match (&live, &model) {
+                    (Some(f), _) => &f.parts,
+                    (_, Some(m)) => &m.parts,
+                    _ => return Err("nothing is being built".into()),
+                };
+                // A live frame says what it is itself, as the next may be here
+                // already: its number, the active part, then colours and names.
+                if let Some(f) = &live {
+                    let active = f.active.map_or(u32::MAX, |a| a as u32);
+                    out.extend(
+                        [f.rev as u32, active, parts.len() as u32]
+                            .map(u32::to_le_bytes)
+                            .concat(),
+                    );
+                    for p in parts {
+                        let name = p
+                            .name
+                            .bytes()
+                            .fold(5381u32, |h, b| h.wrapping_mul(33) ^ u32::from(b));
+                        let [r, g, b] = p.color.map(u32::from);
+                        out.extend([r, g, b, name].map(u32::to_le_bytes).concat());
+                    }
+                }
+                out.extend((parts.len() as u32).to_le_bytes());
+                for p in parts {
                     let (corners, edges) = p.mesh.draw_data();
                     out.extend((corners.len() as u32).to_le_bytes());
                     out.extend((edges.len() as u32).to_le_bytes());
@@ -572,10 +613,34 @@ impl App {
                 review,
                 cancel: &stop,
             };
-            let r = guard(|| agent::run(&job, &shop, &|e| app.hear(e)));
+            let live = Arc::new(Live::default());
+            *lock(&app.live) = Some(live.clone());
+            let r = std::thread::scope(|t| {
+                t.spawn(|| {
+                    guard(|| {
+                        live.run(&stop);
+                        Ok(())
+                    })
+                });
+                let r = guard(|| {
+                    agent::run(&job, &shop, &|e| {
+                        // Let the person see the last pieces go in first.
+                        if let Event::Script(_) = e {
+                            live.settle(std::time::Duration::from_secs(8), &stop);
+                        }
+                        app.hear(e, &live)
+                    })
+                });
+                live.close();
+                r
+            });
+            *lock(&app.live) = None;
             let mut c = lock(&app.chat);
             c.running = false;
             c.draw = None;
+            c.typing.clear();
+            c.sketching.clear();
+            c.kind = "";
             c.status.clear();
             // A step cut short must not keep spinning.
             for i in c.items.iter_mut().filter(|i| i["state"] == "running") {
@@ -594,11 +659,33 @@ impl App {
         Ok(Value::Null)
     }
 
-    fn hear(&self, e: Event) {
+    fn live(&self) -> Option<Arc<Live>> {
+        lock(&self.live).clone()
+    }
+
+    fn hear(&self, e: Event, live: &Live) {
         let mut c = lock(&self.chat);
         match e {
-            Event::Status(s) => c.status = s,
+            Event::Status(s) => {
+                // A new turn: nothing is being written yet.
+                (c.status, c.kind) = (s, "");
+                c.typing.clear();
+                c.sketching.clear();
+            }
+            Event::Typing(s) => c.typing = s,
+            Event::Live(kind, body) => {
+                if c.kind != kind {
+                    c.kind = kind;
+                    live.clear();
+                }
+                match kind {
+                    "rhai" => live.write(&body),
+                    "draft" => c.sketching = body,
+                    _ => {}
+                }
+            }
             Event::Say(who, text) => {
+                c.typing.clear();
                 c.talk.push((who, text.clone()));
                 c.items
                     .push(json!({"kind": "say", "who": who, "text": text}));
@@ -640,15 +727,17 @@ impl App {
         let chat = {
             let c = lock(&self.chat);
             // Steps change after they appear, so resend from the oldest live one.
-            let live = c
+            let changing = c
                 .items
                 .iter()
                 .position(|i| i["state"] == "running")
                 .unwrap_or(c.items.len());
-            let from = seen.min(live).min(c.items.len());
+            let from = seen.min(changing).min(c.items.len());
             json!({"running": c.running, "status": c.status, "from": from, "items": c.items[from..],
                    "rev": c.script_rev, "script": if c.script_rev > 0 { Some(&c.script) } else { None },
-                   "draw": c.draw.as_ref().map(|(id, s)| json!({"id": id, "script": s}))})
+                   "draw": c.draw.as_ref().map(|(id, s)| json!({"id": id, "script": s})),
+                   "typing": c.typing, "kind": c.kind, "sketching": c.sketching,
+                   "live": if c.kind == "rhai" { self.live().map(|l| live_json(&l)) } else { None }})
         };
         json!({"slice": slice, "flow": flow, "chat": chat, "printer": self.printer_json()})
     }
@@ -789,6 +878,16 @@ fn now_ms() -> u64 {
 fn guard<T>(f: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(f))
         .unwrap_or_else(|_| Err("Something went wrong inside Tessel while doing this.".into()))
+}
+
+/// The model in the making: its text, the step on show and what is in view.
+fn live_json(live: &Live) -> Value {
+    let (script, line, row) = live.text();
+    let rev = live
+        .frame()
+        .filter(|f| !f.parts.is_empty())
+        .map_or(0, |f| f.rev);
+    json!({"script": script, "line": line, "row": row, "rev": rev})
 }
 
 fn model_json(m: &Model) -> Value {
@@ -984,6 +1083,43 @@ mod tests {
         // Its switch must still stop it afterwards.
         cancel.store(true, Ordering::Relaxed);
         assert!(shop.flow(r#"{"direction": "+x", "speed": 0.1}"#).is_err());
+    }
+
+    #[test]
+    fn the_window_follows_a_script_being_written() {
+        let a = app();
+        let live = Arc::new(Live::default());
+        *lock(&a.live) = Some(live.clone());
+        assert!(a.bin("live").is_err());
+        let stop = Arc::new(AtomicBool::new(false));
+        std::thread::scope(|t| {
+            t.spawn(|| live.run(&stop));
+            a.hear(Event::Typing("A box.".into()), &live);
+            a.hear(
+                Event::Live("rhai", "let a = box(9, 9, 9);\nlet b = sph".into()),
+                &live,
+            );
+            live.settle(std::time::Duration::from_secs(9), &stop);
+            let c = a.call("poll", &json!({"chat": 0})).unwrap()["chat"].clone();
+            assert_eq!(
+                (
+                    &c["typing"],
+                    &c["kind"],
+                    &c["live"]["rev"],
+                    &c["live"]["row"]
+                ),
+                (&json!("A box."), &json!("rhai"), &json!(1), &json!(1))
+            );
+            assert_eq!(c["live"]["line"], "let a = box(9, 9, 9);");
+            let b = a.bin("live").unwrap();
+            let u = |i: usize| u32::from_le_bytes(b[i * 4..i * 4 + 4].try_into().unwrap());
+            // Frame 1, part 0 active, one part; its mesh follows its colour and name.
+            assert_eq!([u(0), u(1), u(2), u(7)], [1, 0, 1, 1]);
+            assert_eq!(u(8), 36, "corners of a box");
+            a.hear(Event::Status("Looking".into()), &live);
+            assert!(a.call("poll", &json!({"chat": 0})).unwrap()["chat"]["live"].is_null());
+            live.close();
+        });
     }
 
     #[test]

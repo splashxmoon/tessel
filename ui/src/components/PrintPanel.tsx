@@ -9,6 +9,7 @@ import { TextField } from "@/components/ui/text-field";
 import { call, openUrl, type Check, type Machine, type Material, type Poll, type Prefs, type PrinterState } from "@/lib/api";
 import { PATH_COLORS, PATH_NAMES } from "@/lib/viewport";
 import { Icons } from "./icons";
+import { Section } from "./Section";
 import { Slider } from "./Slider";
 
 type Props = {
@@ -21,18 +22,23 @@ type Props = {
   printer: PrinterState | null;
   slicer: string | null;
   layers: number;
-  layer: number;
-  setLayer: (n: number) => void;
   onSlice: () => void;
   onExport: (kind: "gcode" | "3mf") => void;
   onOpenInSlicer: () => void;
   say: (text: string, bad?: boolean) => void;
 };
 
+/** Whole recipes, for when the sliders are too much. */
+const RECIPES: [string, string, Partial<Prefs["slice"]>][] = [
+  ["Fast", "Rough, to try the fit", { layer: 0.28, walls: 2, infill: 10, shells: 3 }],
+  ["Normal", "Good for most things", { layer: 0.2, walls: 3, infill: 15, shells: 4 }],
+  ["Fine", "Smooth, twice as slow", { layer: 0.12, walls: 3, infill: 15, shells: 6 }],
+  ["Strong", "Thick walls for loads", { layer: 0.2, walls: 6, infill: 40, shells: 6 }],
+];
 const time = (m: number) => (m >= 60 ? `${Math.floor(m / 60)} h ${Math.round(m % 60)} min` : `${Math.round(m)} min`);
 
 export function PrintPanel(p: Props) {
-  const { check, prefs, setPrefs, machines, materials, poll, layers, layer, setLayer } = p;
+  const { check, prefs, setPrefs, machines, materials, poll, layers } = p;
   const s = prefs.slice;
   const set = (v: Partial<typeof s>) => setPrefs({ slice: { ...s, ...v } });
   const machine = machines.find((m) => m.name === prefs.machine) ?? machines[0];
@@ -42,22 +48,25 @@ export function PrintPanel(p: Props) {
   return (
     <section className="panel side" aria-label="Print">
       <div className="panel-body">
+        <Section id="setup" title="Setup">
         <Select label="Printer" value={prefs.machine} onChange={(v) => setPrefs({ machine: v })}
           options={machines.map((m) => ({ value: m.name, label: m.name, description: m.bed.join(" × ") + " mm" }))} />
         <Select label="Material" value={prefs.material} onChange={(v) => setPrefs({ material: v })}
           options={materials.map((m) => ({ value: m.name, label: m.name, description: `Nozzle ${m.nozzle}°, bed ${m.bed}°` }))} />
+        </Section>
         {check && (
-          <ul className="issues">
+          <Section id="check" title="Will it print?"><ul className="issues">
             {check.issues.map((i) => (
               <li key={i.title} data-level={i.level}>
                 <span className="issue-icon">{i.level === "ok" ? Icons.check : Icons.warn}</span>
                 <div><strong>{i.title}</strong><p>{i.detail}</p></div>
               </li>
             ))}
-          </ul>
+          </ul></Section>
         )}
         {machine.bambu && <Bambu {...p} />}
-        <h3>{machine.bambu ? "Layer preview" : "Slice"}</h3>
+        <Section id="slice" title={machine.bambu ? "Layer preview" : "Slice"}>
+        <div className="recipes" role="group" aria-label="Quality">{RECIPES.map(([n, about, v]) => <button key={n} title={about} aria-pressed={Object.entries(v).every(([k, x]) => s[k as "layer"] === x)} onClick={() => set(v)}>{n}</button>)}</div>
         <div className="group">
           <Slider label="Layer height" unit="mm" value={s.layer} min={0.08} max={0.32} step={0.02} onCommit={(v) => set({ layer: v })} />
           <Slider label="Walls" value={s.walls} min={1} max={8} step={1} onCommit={(v) => set({ walls: v })} />
@@ -66,13 +75,13 @@ export function PrintPanel(p: Props) {
         <Switch label="Supports" description="Props under steep overhangs" placement="end" size="sm" checked={s.supports} onChange={(e) => set({ supports: e.target.checked })} />
         <Switch label="Brim" description="A thin rim that holds the part down" placement="end" size="sm" checked={s.brim} onChange={(e) => set({ brim: e.target.checked })} />
         <Button variant={machine.bambu ? "secondary" : "primary"} loading={poll?.slice.running} onClick={p.onSlice}>{layers ? "Slice again" : "Slice"}</Button>
+        </Section>
         {sum && layers > 0 && (
           <div className="result" ref={result}>
             <div className="stats">
               <div><b>{time(sum.minutes)}</b><span>about</span></div>
               <div><b><NumberTicker value={sum.grams} format={{ maximumFractionDigits: 1 }} /> g</b><span>{sum.metres.toFixed(1)} m of filament</span></div>
             </div>
-            <Slider label="Layer" value={layer} min={1} max={layers} step={1} onLive={setLayer} onCommit={setLayer} />
             <ul className="legend">{PATH_NAMES.map((n, i) => <li key={n}><i style={{ background: PATH_COLORS[i] }} />{n}</li>)}</ul>
             {machine.bambu
               ? <p className="note">This preview and its time are Tessel's own estimate. The real print uses Bambu's profile.</p>
