@@ -10,6 +10,7 @@ import type { Account, Attached, ChatItem, Poll, Prefs, Skill } from "@/lib/api"
 import { MOST } from "@/lib/attach";
 import { ChatBar, ChatStrips } from "./Chats";
 import { Files, FileView } from "./Files";
+import { cap } from "./DesignPanel";
 import { Icons } from "./icons";
 
 const IDEAS = [
@@ -60,6 +61,8 @@ type Props = {
   files: Attached[];
   setFiles: (f: Attached[]) => void;
   adding: number;
+  /** What is chosen in the view, which goes along with a message. */
+  about: string | null; onForget: () => void;
   onAttach: (l: File[]) => void;
   onShot: () => void;
   skills: Skill[];
@@ -80,7 +83,7 @@ type Props = {
   onHide: () => void;
 };
 
-export function Chat({ items, chat, accounts, prefs, setPrefs, flat, draft, setDraft, onAsk, files, setFiles, adding, onAttach, onShot, skills, onStop, onAccounts, queued: waiting, setQueued, script, onModel, onTurn, say, ideas, onCopy, onHide }: Props) {
+export function Chat({ items, chat, accounts, prefs, setPrefs, flat, draft, setDraft, onAsk, files, setFiles, adding, about, onForget, onAttach, onShot, skills, onStop, onAccounts, queued: waiting, setQueued, script, onModel, onTurn, say, ideas, onCopy, onHide }: Props) {
   const box = useRef<HTMLDivElement>(null);
   const [stick, setStick] = useState(true);
   const id = chat?.id ?? "";
@@ -192,6 +195,7 @@ export function Chat({ items, chat, accounts, prefs, setPrefs, flat, draft, setD
           </div>
         ) : (
           <div className="composer">
+            {about && <p className="about"><span>{Icons.pointer}</span><b>{cap(about)}</b><small>is chosen, and goes along</small><button type="button" aria-label="Leave it out" onClick={onForget}>{Icons.close}</button></p>}
             <Files files={files} adding={adding} onOpen={setOpen} onRemove={(id) => setFiles(files.filter((f) => f.id !== id))} />
             <TextArea id="ask" aria-label="Message to the agent" placeholder={busy ? "Add something for when it is done" : elsewhere ? "Write here. It goes out when the agent is free" : flat ? "Describe a drawing or a change" : "Describe a part or a change"} value={draft} minRows={2} maxRows={9}
               onChange={(e) => { back.current = -1; setDraft(e.target.value); }}

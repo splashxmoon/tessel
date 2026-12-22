@@ -653,6 +653,8 @@ impl App {
 
     fn start_chat(self: &Arc<Self>, a: &Value) -> Result<Value, String> {
         let request: String = arg(a, "text")?;
+        // What the person has chosen on screen, for "this" and "here".
+        let about: Option<String> = arg(a, "about").unwrap_or(None);
         let script: String = arg(a, "script")?;
         let drawing: Option<String> = arg(a, "drawing").unwrap_or(None);
         let account: Account = arg(a, "account")?;
@@ -671,6 +673,10 @@ impl App {
                 "Codex cannot open PDFs here. Attach a picture of the page instead.".into(),
             );
         }
+        let asked = match &about {
+            Some(what) => format!("{request}\n\n(Chosen on screen as they asked: {what}.)"),
+            None => request.clone(),
+        };
         let (history, files) = {
             let mut c = lock(&self.chat);
             if c.running {
@@ -700,7 +706,7 @@ impl App {
                 .collect();
             k.items
                 .push(json!({"kind": "say", "who": "You", "text": request, "files": a["files"]}));
-            let mut said = request.clone();
+            let mut said = asked.clone();
             for f in &fresh {
                 said.push_str(&format!("\n(attached {})", f.name));
             }
@@ -728,7 +734,7 @@ impl App {
             let job = agent::Job {
                 account: &account,
                 model: &model,
-                request: &request,
+                request: &asked,
                 script: &script,
                 drawing: drawing.as_deref(),
                 history: &history,

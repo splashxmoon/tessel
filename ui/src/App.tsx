@@ -513,18 +513,18 @@ export function App() {
     await look();
   });
   const flow = (over: Partial<Prefs["flow"]> = {}) => attempt(async () => { await call("flow", { settings: { ...prefs.flow, ...over } }); await look(); });
-  const ask = (t: string, files: Attached[] = [], chat = live.current.chat) => attempt(async () => {
+  const ask = (t: string, files: Attached[] = [], chat = live.current.chat, about = mode === "design" ? tools.tell() : null) => attempt(async () => {
     const drawing = mode === "draft" ? engine.describe() : null;
     Object.assign(live.current, { frame: 0, phase: "", asked: t.split("\n")[0].slice(0, 60) });
     const account = accounts?.find((a) => a.id === prefs.account);
-    await call("ask", { chat, text: t, script, drawing, account, model: prefs.model, review: prefs.review, web: prefs.web, skillsOff: prefs.skillsOff, files, machine: prefs.machine, material: prefs.material });
+    await call("ask", { chat, text: t, about, script, drawing, account, model: prefs.model, review: prefs.review, web: prefs.web, skillsOff: prefs.skillsOff, files, machine: prefs.machine, material: prefs.material });
     await look();
   });
   const locked = !!poll?.chat.running;
   const drafts = useDrafts(poll?.chat.id ?? "", draft, setDraft, files, setFiles);
   const account = accounts?.find((a) => a.id === prefs.account);
   live.current.name = account?.tool === "codex" ? "Codex" : "Claude";
-  useEffect(() => { if (!locked && queued.length) { const [q, ...rest] = queued; setQueued(rest); void ask(q.text, q.files, q.chat); } }, [locked, queued]); // eslint-disable-line
+  useEffect(() => { if (!locked && queued.length) { const [q, ...rest] = queued; setQueued(rest); void ask(q.text, q.files, q.chat, null); } }, [locked, queued]); // eslint-disable-line
   /** Stop means stop: what was waiting goes back in the box. */
   const stop = () => { queued.forEach(drafts.back); setQueued([]); void call("ask_stop"); };
   useEffect(() => { if (account) void call<Skill[]>("skills", { dir: account.dir }).then(setSkills, () => {}); }, [account?.id]); // eslint-disable-line
@@ -837,7 +837,7 @@ export function App() {
       </nav>
 
       {panels.showLeft && <><Chat items={items} chat={poll?.chat ?? null} accounts={accounts} prefs={prefs} setPrefs={setPrefs} flat={flat} draft={draft} setDraft={setDraft}
-        onAsk={ask} files={files} setFiles={setFiles} adding={adding} onAttach={addFiles} onShot={shoot} skills={skills} onStop={stop} onAccounts={() => setShowAccounts(true)} queued={queued} setQueued={setQueued} script={script} onTurn={turned} say={say} onModel={(src, title) => { example({ name: `From the chat "${title}"`, script: src }); setMode("design"); say("The model from that chat is back. Undo returns to the one you had."); }} ideas={ideas} onCopy={(t) => copy(t, "Message")} onHide={() => setPanels({ showLeft: false })} />
+        onAsk={ask} files={files} setFiles={setFiles} adding={adding} about={mode === "design" && !locked ? tools.label : null} onForget={() => { tools.close(); tools.setAim("part"); setPart(-1); }} onAttach={addFiles} onShot={shoot} skills={skills} onStop={stop} onAccounts={() => setShowAccounts(true)} queued={queued} setQueued={setQueued} script={script} onTurn={turned} say={say} onModel={(src, title) => { example({ name: `From the chat "${title}"`, script: src }); setMode("design"); say("The model from that chat is back. Undo returns to the one you had."); }} ideas={ideas} onCopy={(t) => copy(t, "Message")} onHide={() => setPanels({ showLeft: false })} />
         <Edge side="left" width={left} min={290} max={Math.min(560, vw - space.right - 460)} usual={PANELS.left} onWidth={(left, done) => { setSizing(!done); setPanels({ left }, done); }} /></>}
       {panels.showRight && <Edge side="right" width={right} min={wide ? 340 : 298} max={Math.min(760, vw - space.left - 460)} usual={wide ? PANELS.wide : PANELS.right} onWidth={(w, done) => { setSizing(!done); setPanels(wide ? { wide: w } : { right: w }, done); }} />}
 
