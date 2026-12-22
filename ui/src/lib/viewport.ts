@@ -13,7 +13,7 @@ export type Handle = "move" | "turn" | "scale";
 /** Where the camera stands and what it looks at, to come back to later. */
 export type Camera = { at: Vec3; to: Vec3; flat: boolean };
 export type Unit = "mm" | "in";
-type Piece = { mesh: THREE.Mesh<THREE.BufferGeometry, THREE.MeshStandardMaterial>; line: THREE.LineSegments<THREE.BufferGeometry, THREE.LineBasicMaterial>; name: number; print: string; ink: THREE.Color; grow: { from: { value: number }; to: { value: number } } };
+type Piece = { mesh: THREE.Mesh<THREE.BufferGeometry, THREE.MeshStandardMaterial>; line: THREE.LineSegments<THREE.BufferGeometry, THREE.LineBasicMaterial>; name: number; print: string; faces: Uint32Array; chains: Uint32Array; ink: THREE.Color; grow: { from: { value: number }; to: { value: number } } };
 const ACCENT = new THREE.Color("#ff7a50");
 export const PATH_COLORS = ["#ff8a5c", "#ffc48a", "#6d8dff", "#8fd6c4", "#c9b8f5", "#b9bcc4"];
 export const PATH_NAMES = ["Outer wall", "Inner wall", "Solid fill", "Infill", "Support", "Skirt or brim"];
@@ -375,11 +375,12 @@ export class Viewport {
       mesh.castShadow = mesh.receiveShadow = true;
       const eg = new THREE.BufferGeometry();
       eg.setAttribute("position", new THREE.BufferAttribute(take(edges * 6), 3));
+      const faces = u32.subarray(at, (at += corners / 3)), chains = u32.subarray(at, (at += edges));
       const ink = c.clone().multiplyScalar(0.28);
       const line = new THREE.LineSegments(eg, new THREE.LineBasicMaterial({ color: ink.clone(), transparent: true, opacity: 0.75, clippingPlanes: [this.clip] }));
       line.name = "edges";
       this.model.add(mesh, line);
-      this.pieces.push({ mesh, line, name: names[p], print: `${corners}:${spots.slice(0, 9).join()}:${spots.slice(-9).join()}`, ink, grow });
+      this.pieces.push({ mesh, line, name: names[p], print: `${corners}:${spots.slice(0, 9).join()}:${spots.slice(-9).join()}`, faces, chains, ink, grow });
     }
     this.dress();
   }

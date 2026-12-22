@@ -1,6 +1,8 @@
 //! Triangle meshes and the small amount of vector maths the app needs.
+use crate::faces::Skin;
+use manifold_rust::linalg::Vec3;
 use manifold_rust::manifold::Manifold;
-use std::collections::HashMap;
+use std::f64::consts::PI;
 
 pub type V3 = [f32; 3];
 pub fn sub(a: V3, b: V3) -> V3 {
@@ -45,32 +47,14 @@ pub struct DrawVert {
 
 impl Mesh {
     pub fn from_solid(m: &Manifold) -> Mesh {
-        let g = m.get_mesh_gl64(-1);
-        let stride = g.num_prop as usize;
-        if stride < 3 {
-            return Mesh::default();
+        let (verts, tris) = welded(m);
+        Mesh {
+            verts: verts
+                .iter()
+                .map(|p| [p.x as f32, p.y as f32, p.z as f32])
+                .collect(),
+            tris: tris.iter().map(|t| t.map(|i| i as u32)).collect(),
         }
-        // The kernel splits vertices along seams; weld them again.
-        let mut remap: Vec<u32> = (0..(g.vert_properties.len() / stride) as u32).collect();
-        for (from, to) in g.merge_from_vert.iter().zip(&g.merge_to_vert) {
-            remap[*from as usize] = *to as u32;
-        }
-        let mut new_id = vec![u32::MAX; remap.len()];
-        let mut mesh = Mesh::default();
-        for t in g.tri_verts.chunks_exact(3) {
-            let mut tri = [0u32; 3];
-            for (k, v) in t.iter().enumerate() {
-                let r = remap[*v as usize] as usize;
-                if new_id[r] == u32::MAX {
-                    new_id[r] = mesh.verts.len() as u32;
-                    let p = &g.vert_properties[r * stride..];
-                    mesh.verts.push([p[0] as f32, p[1] as f32, p[2] as f32]);
-                }
-                tri[k] = new_id[r];
-            }
-            mesh.tris.push(tri);
-        }
-        mesh
     }
 
     pub fn corners(&self, t: usize) -> [V3; 3] {
@@ -108,29 +92,20 @@ impl Mesh {
             .sum()
     }
 
-    /// Triangle corners with normals smoothed across gentle angles only, plus
-    /// the sharp edges worth outlining.
-    pub fn draw_data(&self) -> (Vec<DrawVert>, Vec<[V3; 2]>) {
+    /// Triangle corners with normals smoothed across gentle angles only, the
+    /// sharp edges worth outlining, and which face or edge each belongs to.
+    pub fn draw_data(&self) -> Draw {
         const CREASE: f32 = 0.82; // cos 35°
+        let skin = Skin::of_mesh(self);
         let raw: Vec<V3> = (0..self.tris.len()).map(|t| self.face_normal(t)).collect();
         let unit: Vec<V3> = raw.iter().map(|n| norm(*n)).collect();
         let mut around: Vec<Vec<u32>> = vec![Vec::new(); self.verts.len()];
-        let mut edges: HashMap<(u32, u32), u32> = HashMap::new();
-        let mut sharp = Vec::new();
         for (t, tri) in self.tris.iter().enumerate() {
-            for k in 0..3 {
-                around[tri[k] as usize].push(t as u32);
-                let (a, b) = (tri[k], tri[(k + 1) % 3]);
-                if let Some(other) = edges.remove(&(b, a)) {
-                    if dot(unit[t], unit[other as usize]) < CREASE {
-                        sharp.push([self.verts[a as usize], self.verts[b as usize]]);
-                    }
-                } else {
-                    edges.insert((a, b), t as u32);
-                }
+            for v in tri {
+                around[*v as usize].push(t as u32);
             }
         }
-        let mut out = Vec::with_capacity(self.tris.len() * 3);
+        let mut corners = Vec::with_capacity(self.tris.len() * 3);
         for (t, tri) in self.tris.iter().enumerate() {
             for v in tri {
                 let mut n = [0.0; 3];
@@ -139,12 +114,66 @@ impl Mesh {
                         n = add(n, raw[*o as usize]);
                     }
                 }
-                out.push(DrawVert {
+                corners.push(DrawVert {
                     pos: self.verts[*v as usize],
                     normal: norm(n),
                 });
             }
         }
-        (out, sharp)
+        Draw {
+            corners,
+            edges: skin
+                .edges
+                .iter()
+                .map(|e| [self.verts[e.a], self.verts[e.b]])
+                .collect(),
+            chains: skin.edges.iter().map(|e| e.chain).collect(),
+            faces: skin.face,
+        }
     }
+}
+
+/// What the view needs to draw a mesh and to know what was clicked.
+pub struct Draw {
+    pub corners: Vec<DrawVert>,
+    pub edges: Vec<[V3; 2]>,
+    /// The face each triangle is on, and the run each edge is part of.
+    pub faces: Vec<u32>,
+    pub chains: Vec<u32>,
+}
+
+/// Enough facets that a circle stays within 0.02 mm of round.
+pub fn facets(r: f64) -> i32 {
+    let n = PI / (1.0 - (0.02 / r.abs().max(0.05)).min(0.5)).acos();
+    ((n / 4.0).ceil() as i32 * 4).clamp(24, 200)
+}
+
+/// A solid's points and triangles. The kernel splits points along seams; here
+/// they are one again.
+pub fn welded(m: &Manifold) -> (Vec<Vec3>, Vec<[usize; 3]>) {
+    let g = m.get_mesh_gl64(-1);
+    let stride = g.num_prop as usize;
+    let (mut verts, mut tris) = (Vec::new(), Vec::new());
+    if stride < 3 {
+        return (verts, tris);
+    }
+    let mut remap: Vec<usize> = (0..g.vert_properties.len() / stride).collect();
+    for (from, to) in g.merge_from_vert.iter().zip(&g.merge_to_vert) {
+        remap[*from as usize] = *to as usize;
+    }
+    let mut new_id = vec![usize::MAX; remap.len()];
+    for t in g.tri_verts.chunks_exact(3) {
+        let mut tri = [0; 3];
+        for (k, v) in t.iter().enumerate() {
+            let r = remap[*v as usize];
+            if new_id[r] == usize::MAX {
+                new_id[r] = verts.len();
+                let p = &g.vert_properties[r * stride..];
+                verts.push(Vec3::new(p[0], p[1], p[2]));
+            }
+            tri[k] = new_id[r];
+        }
+        tris.push(tri);
+    }
+    (verts, tris)
 }

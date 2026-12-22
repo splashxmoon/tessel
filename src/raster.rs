@@ -85,7 +85,7 @@ fn draw(
     ]);
     let mut depth = vec![f32::MIN; cell * cell];
     for part in parts {
-        let (corners, _) = part.mesh.draw_data();
+        let corners = part.mesh.draw_data().corners;
         for t in corners.chunks_exact(3) {
             let p = [project(t[0].pos), project(t[1].pos), project(t[2].pos)];
             let area = (p[1][0] - p[0][0]) * (p[2][1] - p[0][1])
