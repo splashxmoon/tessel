@@ -267,7 +267,7 @@ pub fn rounds(m: &Mesh) -> Vec<Round> {
             });
         }
     }
-    let mut out = Vec::new();
+    let (mut out, mut done) = (Vec::new(), Vec::new());
     let mut used = vec![false; rims.len()];
     for i in 0..rims.len() {
         if used[i] {
@@ -278,6 +278,7 @@ pub fn rounds(m: &Mesh) -> Vec<Round> {
             .find(|j| !used[*j] && rims[*j].face == a.face && (rims[*j].r - a.r).abs() < 0.05);
         let Some(j) = other else { continue };
         used[j] = true;
+        done.push(a.face);
         let b = &rims[j];
         let (mut from, mut to) = (a.mid, b.mid);
         if by(less(to, from), a.axis) < 0.0 {
@@ -291,7 +292,103 @@ pub fn rounds(m: &Mesh) -> Vec<Round> {
             to,
         });
     }
+    // A bore that opens into another, or into a curve, has no flat rim there:
+    // its wall alone tells.
+    let mut walls: Vec<Vec<usize>> = vec![Vec::new(); skin.flat.len()];
+    for (t, f) in skin.face.iter().enumerate() {
+        if !skin.flat[*f as usize] && !done.contains(f) {
+            walls[*f as usize].push(t);
+        }
+    }
+    let normal = |t: usize| [skin.normal[t].x, skin.normal[t].y, skin.normal[t].z];
+    for wall in walls.iter().filter(|w| w.len() >= 24) {
+        let first = normal(wall[0]);
+        let across = |t: usize| {
+            let n = normal(t);
+            [
+                first[1] * n[2] - first[2] * n[1],
+                first[2] * n[0] - first[0] * n[2],
+                first[0] * n[1] - first[1] * n[0],
+            ]
+        };
+        let Some(x) = wall
+            .iter()
+            .map(|t| across(*t))
+            .max_by(|a, b| size(*a).total_cmp(&size(*b)))
+        else {
+            continue;
+        };
+        let mut axis = x.map(|v| v / size(x).max(1e-9));
+        let lead = (0..3).max_by(|a, b| axis[*a].abs().total_cmp(&axis[*b].abs()));
+        if axis[lead.unwrap_or(2)] < 0.0 {
+            axis = axis.map(|v| -v);
+        }
+        if wall.iter().any(|t| by(normal(*t), axis).abs() > 0.02) {
+            continue;
+        }
+        // The circle through its points, seen along the axis.
+        let v = [
+            axis[1] * first[2] - axis[2] * first[1],
+            axis[2] * first[0] - axis[0] * first[2],
+            axis[0] * first[1] - axis[1] * first[0],
+        ];
+        let points: Vec<P3> = wall.iter().flat_map(|t| skin.tris[*t]).map(at).collect();
+        let o = points[0];
+        let flat: Vec<[f64; 2]> = points
+            .iter()
+            .map(|p| [by(less(*p, o), first), by(less(*p, o), v)])
+            .collect();
+        let Some((c, r)) = circle(&flat) else {
+            continue;
+        };
+        let mut seen = [false; 12];
+        let mut round = true;
+        for p in &flat {
+            let d = [p[0] - c[0], p[1] - c[1]];
+            round &= (d[0].hypot(d[1]) - r).abs() < 0.02 + r * 0.004;
+            let turn = d[1].atan2(d[0]) / std::f64::consts::TAU + 0.5;
+            seen[((turn * 12.0) as usize).min(11)] = true;
+        }
+        if !round || r < 0.2 || seen.contains(&false) {
+            continue;
+        }
+        let (lo, hi) = points
+            .iter()
+            .map(|p| by(less(*p, o), axis))
+            .fold((f64::MAX, f64::MIN), |(a, b), t| (a.min(t), b.max(t)));
+        let end = |t: f64| [0, 1, 2].map(|k| o[k] + first[k] * c[0] + v[k] * c[1] + axis[k] * t);
+        let p = less(at(skin.tris[wall[0]][0]), end(0.0));
+        out.push(Round {
+            hole: by(first, p) < 0.0,
+            diameter: 2.0 * r,
+            from: end(lo),
+            to: end(hi),
+        });
+    }
     out
+}
+
+/// The circle that lies closest to some points: its middle and radius.
+fn circle(p: &[[f64; 2]]) -> Option<([f64; 2], f64)> {
+    let n = p.len() as f64;
+    let m = [0, 1].map(|k| p.iter().map(|q| q[k]).sum::<f64>() / n);
+    let (mut a, mut b, mut c, mut d, mut e) = (0.0, 0.0, 0.0, 0.0, 0.0);
+    for q in p {
+        let (x, y) = (q[0] - m[0], q[1] - m[1]);
+        let z = x * x + y * y;
+        a += x * x;
+        b += x * y;
+        c += y * y;
+        d += x * z / 2.0;
+        e += y * z / 2.0;
+    }
+    let k = a * c - b * b;
+    if k.abs() < 1e-9 * (a + c).powi(2) {
+        return None;
+    }
+    let (x, y) = ((d * c - e * b) / k, (a * e - b * d) / k);
+    let r = (x * x + y * y + (a + c) / n).sqrt();
+    Some(([m[0] + x, m[1] + y], r))
 }
 
 fn list(p: P3) -> String {

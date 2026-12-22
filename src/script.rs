@@ -9,11 +9,28 @@ use manifold_rust::manifold::Manifold;
 use manifold_rust::polygon::triangulate;
 use manifold_rust::types::{Box as Bounds, Error, MeshGL, OpType};
 use rhai::{Array, Dynamic, Engine, EvalAltResult, Position, Scope};
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::f64::consts::PI;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
+
+#[path = "kit.rs"]
+mod kit;
+
+thread_local! {
+    /// What a script should hear about without being stopped for it.
+    static NOTES: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
+}
+pub(crate) fn note(s: impl Into<String>) {
+    let s = format!("Careful: {}", s.into());
+    NOTES.with_borrow_mut(|n| {
+        if n.len() < 20 && !n.contains(&s) {
+            n.push(s);
+        }
+    });
+}
 
 /// What the language offers. Shown in the app's help and given to agents.
 pub const LANGUAGE: &str = include_str!("language.md");
@@ -155,6 +172,16 @@ fn pos(d: &Dynamic, what: &str) -> Res<f64> {
     }
 }
 
+/// A count, written as 4 or as 4.0.
+fn whole(d: &Dynamic) -> Res<i64> {
+    let v = num(d)?;
+    if v.fract().abs() < 1e-9 {
+        Ok(v as i64)
+    } else {
+        err(format!("expected a whole number, got {v}"))
+    }
+}
+
 fn solid(m: Manifold) -> Res<Solid> {
     if m.status() != Error::NoError {
         return err(format!(
@@ -171,6 +198,14 @@ fn boxed(x: f64, y: f64, z: f64) -> Manifold {
     Manifold::cube(Vec3::new(x, y, z), false).translate(Vec3::new(-x / 2.0, -y / 2.0, 0.0))
 }
 fn rounded(w: f64, h: f64, r: f64) -> CrossSection {
+    if r < 0.0 || r > w.min(h) / 2.0 + 1e-6 {
+        note(format!(
+            "a corner radius of {} does not fit {} x {}, so another was used",
+            short(r),
+            short(w),
+            short(h)
+        ));
+    }
     let r = r.min(w / 2.0 - 1e-3).min(h / 2.0 - 1e-3);
     if r <= 0.0 {
         return CrossSection::square_vec2(Vec2::new(w, h), true);
@@ -237,11 +272,13 @@ fn matrix(t: Turn, d: Vec3) -> Mat3x4 {
     }
 }
 
-/// Skin between rings of equally many points, closed by flat ends.
-fn skin(rings: &[Vec<Vec3>], end: &[Vec2]) -> Res<Solid> {
-    let n = end.len();
-    let caps = triangulate(&vec![end.to_vec()], -1.0, true);
-    if caps.is_empty() {
+/// Skin between rings of equally many points, closed by flat ends. With no
+/// ends the last ring runs on into the first.
+fn skin(rings: &[Vec<Vec3>], first: &[Vec2], last: &[Vec2]) -> Res<Solid> {
+    let n = rings[0].len();
+    let cap = |end: &[Vec2]| triangulate(&vec![end.to_vec()], -1.0, true);
+    let caps = [cap(first), cap(last)];
+    if !first.is_empty() && caps.iter().any(|c| c.is_empty()) {
         return err("the end of that shape could not be closed");
     }
     let mut mesh = MeshGL {
@@ -253,16 +290,21 @@ fn skin(rings: &[Vec<Vec3>], end: &[Vec2]) -> Res<Solid> {
         .flatten()
         .flat_map(|p| [p.x as f32, p.y as f32, p.z as f32])
         .collect();
-    let last = ((rings.len() - 1) * n) as u32;
-    for t in &caps {
+    let end = ((rings.len() - 1) * n) as u32;
+    for t in &caps[0] {
         mesh.tri_verts.extend([t.z as u32, t.y as u32, t.x as u32]);
-        mesh.tri_verts
-            .extend([last + t.x as u32, last + t.y as u32, last + t.z as u32]);
     }
-    for r in 0..rings.len() - 1 {
+    for t in &caps[1] {
+        mesh.tri_verts
+            .extend([end + t.x as u32, end + t.y as u32, end + t.z as u32]);
+    }
+    let around = rings.len() - usize::from(!first.is_empty());
+    for r in 0..around {
+        let next = (r + 1) % rings.len();
         for i in 0..n {
-            let (a, b) = ((r * n + i) as u32, (r * n + (i + 1) % n) as u32);
-            let (c, d) = (a + n as u32, b + n as u32);
+            let j = (i + 1) % n;
+            let (a, b) = ((r * n + i) as u32, (r * n + j) as u32);
+            let (c, d) = ((next * n + i) as u32, (next * n + j) as u32);
             mesh.tri_verts.extend([a, b, d, a, d, c]);
         }
     }
@@ -278,9 +320,65 @@ fn outline(s: &Sketch, what: &str) -> Res<Vec<Vec2>> {
     Ok(p.remove(0))
 }
 
-/// Carry a sketch along a smooth curve through the points.
-fn sweep(s: &Sketch, path: &[Vec3]) -> Res<Solid> {
-    let path: Vec<Vec3> = path
+/// How much each of four points in a row weighs on the curve between the
+/// middle two (Catmull-Rom).
+fn weights(t: f64) -> [f64; 4] {
+    let (t2, t3) = (t * t, t * t * t);
+    [
+        -0.5 * t3 + t2 - 0.5 * t,
+        1.5 * t3 - 2.5 * t2 + 1.0,
+        -1.5 * t3 + 2.0 * t2 + 0.5 * t,
+        0.5 * t3 - 0.5 * t2,
+    ]
+}
+
+/// Straight legs with true bends between them: places and the way to go.
+fn bent(path: &[Vec3], r: f64) -> Res<Vec<(Vec3, Vec3)>> {
+    let last = path.len() - 1;
+    let mut line = vec![(path[0], unit(path[1] - path[0]))];
+    let mut used = 0.0;
+    for i in 1..last {
+        let (a, b) = (unit(path[i] - path[i - 1]), unit(path[i + 1] - path[i]));
+        let turn = dot(a, b).clamp(-1.0, 1.0).acos();
+        if turn < 1e-6 {
+            used = 0.0;
+            continue;
+        }
+        let back = r * (turn / 2.0).tan();
+        if turn > 3.1 || back + used > size(path[i] - path[i - 1]) + 1e-9 {
+            return err(format!(
+                "a bend of radius {} does not fit at point {} of that path",
+                short(r),
+                i + 1
+            ));
+        }
+        used = back;
+        let side = unit(b - a * dot(a, b));
+        let from = path[i] - a * back;
+        let steps = (turn.to_degrees() / 5.0).ceil() as i32;
+        for k in 0..=steps {
+            let (s, c) = (turn * f64::from(k) / f64::from(steps)).sin_cos();
+            line.push((
+                from + a * (r * s) + side * (r * (1.0 - c)),
+                a * c + side * s,
+            ));
+        }
+    }
+    if used > size(path[last] - path[last - 1]) + 1e-9 {
+        return err(format!(
+            "a bend of radius {} does not fit before the end of that path",
+            short(r)
+        ));
+    }
+    line.push((path[last], unit(path[last] - path[last - 1])));
+    line.dedup_by(|b, a| size(b.0 - a.0) < 1e-6);
+    Ok(line)
+}
+
+/// Carry a sketch along a smooth curve through the points, or along straight
+/// legs with bends of radius `bend`.
+fn sweep(s: &Sketch, path: &[Vec3], bend: Option<f64>) -> Res<Solid> {
+    let mut path: Vec<Vec3> = path
         .iter()
         .enumerate()
         .filter(|(i, p)| *i == 0 || size(**p - path[i - 1]) > 1e-6)
@@ -289,67 +387,110 @@ fn sweep(s: &Sketch, path: &[Vec3]) -> Res<Solid> {
     if path.len() < 2 {
         return err("sweep() needs a path of at least two different points");
     }
+    // Back where it began: a ring without ends.
+    let ring = bend.is_none() && path.len() > 3 && size(path[0] - path[path.len() - 1]) < 1e-6;
+    if ring {
+        path.pop();
+    }
     let shape = s.0.to_polygons();
     let reach = shape
         .iter()
         .flatten()
         .map(|p| p.x.hypot(p.y))
         .fold(0.0, f64::max);
-    // Catmull-Rom through the points, straight when there are only two.
-    let mut line = vec![path[0]];
-    for i in 0..path.len() - 1 {
-        let (b, c) = (path[i], path[i + 1]);
-        let a = if i > 0 { path[i - 1] } else { b * 2.0 - c };
-        let d = path.get(i + 2).copied().unwrap_or(c * 2.0 - b);
-        let steps = if path.len() == 2 { 1 } else { 16 };
-        for k in 1..=steps {
-            let t = f64::from(k) / f64::from(steps);
-            let (t2, t3) = (t * t, t * t * t);
-            line.push(
-                a * (-0.5 * t3 + t2 - 0.5 * t)
-                    + b * (1.5 * t3 - 2.5 * t2 + 1.0)
-                    + c * (-1.5 * t3 + 2.0 * t2 + 0.5 * t)
-                    + d * (0.5 * t3 - 0.5 * t2),
-            );
+    let line: Vec<(Vec3, Vec3)> = if let Some(r) = bend {
+        if r < reach {
+            return err(format!(
+                "a bend of radius {} is tighter than the sketch, which reaches {} from its middle",
+                short(r),
+                short(reach)
+            ));
         }
-    }
-    let along = |i: usize| unit(line[(i + 1).min(line.len() - 1)] - line[i.saturating_sub(1)]);
-    let mut up = if along(0).z.abs() > 0.99 {
+        bent(&path, r)?
+    } else {
+        let n = path.len();
+        let at = |i: isize| -> Vec3 {
+            if ring {
+                path[i.rem_euclid(n as isize) as usize]
+            } else if i < 0 {
+                path[0] * 2.0 - path[1]
+            } else {
+                path.get(i as usize)
+                    .copied()
+                    .unwrap_or(path[n - 1] * 2.0 - path[n - 2])
+            }
+        };
+        let mut line = vec![path[0]];
+        let steps = if n == 2 { 1 } else { 16 };
+        for i in 0..(if ring { n } else { n - 1 }) as isize {
+            let near = [i - 1, i, i + 1, i + 2].map(at);
+            for k in 1..=steps {
+                let w = weights(f64::from(k) / f64::from(steps));
+                line.push(near[0] * w[0] + near[1] * w[1] + near[2] * w[2] + near[3] * w[3]);
+            }
+        }
+        if ring {
+            line.pop();
+        }
+        let m = line.len();
+        (0..m)
+            .map(|i| {
+                let (a, b) = if ring {
+                    ((i + m - 1) % m, (i + 1) % m)
+                } else {
+                    (i.saturating_sub(1), (i + 1).min(m - 1))
+                };
+                (line[i], unit(line[b] - line[a]))
+            })
+            .collect()
+    };
+    let mut up = if line[0].1.z.abs() > 0.99 {
         Vec3::new(0.0, 1.0, 0.0)
     } else {
         Vec3::new(0.0, 0.0, 1.0)
     };
     let mut frames = Vec::new();
-    for i in 0..line.len() {
-        let t = along(i);
+    let around = line.len() + usize::from(ring);
+    for i in 0..around {
+        let (p, t) = line[i % line.len()];
         let right = unit(cross(up, t));
         up = cross(t, right);
-        frames.push((line[i], right, up));
+        frames.push((p, right, up));
         if i > 0 {
-            let (turn, step) = (
-                dot(along(i - 1), t).clamp(-1.0, 1.0).acos(),
-                size(line[i] - line[i - 1]),
-            );
-            if turn * reach > step * 1.02 {
+            let (q, before) = line[i - 1];
+            let turn = dot(before, t).clamp(-1.0, 1.0).acos();
+            if turn * reach > size(p - q) * 1.02 + 1e-9 {
                 return err(
                     "that path bends too sharply for the size of the sketch: use a smaller sketch or a gentler path",
                 );
             }
         }
     }
+    if ring {
+        // Carried all round, the sketch comes back a little turned; share that out.
+        let (_, r1, u1) = frames[frames.len() - 1];
+        let (_, r0, _) = frames[0];
+        let off = dot(r0, u1).atan2(dot(r0, r1));
+        frames.pop();
+        let n = frames.len() as f64;
+        for (i, f) in frames.iter_mut().enumerate() {
+            let (s, c) = (off * i as f64 / n).sin_cos();
+            (f.1, f.2) = (f.1 * c + f.2 * s, f.2 * c - f.1 * s);
+        }
+    }
     let mut parts = Vec::new();
     for hole in [false, true] {
-        for ring in &shape {
-            let area: f64 = (0..ring.len())
+        for line in &shape {
+            let area: f64 = (0..line.len())
                 .map(|i| {
-                    ring[i].x * ring[(i + 1) % ring.len()].y
-                        - ring[(i + 1) % ring.len()].x * ring[i].y
+                    line[i].x * line[(i + 1) % line.len()].y
+                        - line[(i + 1) % line.len()].x * line[i].y
                 })
                 .sum();
             if (area < 0.0) != hole {
                 continue;
             }
-            let mut end = ring.clone();
+            let mut end = line.clone();
             if hole {
                 end.reverse();
             }
@@ -357,7 +498,8 @@ fn sweep(s: &Sketch, path: &[Vec3]) -> Res<Solid> {
                 .iter()
                 .map(|(p, r, u)| end.iter().map(|q| *p + *r * q.x + *u * q.y).collect())
                 .collect();
-            parts.push((hole, skin(&rings, &end)?));
+            let ends: &[Vec2] = if ring { &[] } else { &end };
+            parts.push((hole, skin(&rings, ends, ends)?));
         }
     }
     let mut out = Manifold::empty();
@@ -367,58 +509,128 @@ fn sweep(s: &Sketch, path: &[Vec3]) -> Res<Solid> {
     solid(out)
 }
 
+/// The same number of points on every outline, each lying where the skin
+/// should join it to the next outline.
+fn matched(lines: &[Vec<Vec2>]) -> Vec<Vec<Vec2>> {
+    let far = |a: Vec2, b: Vec2| (a.x - b.x).hypot(a.y - b.y);
+    let middle = |p: &[Vec2]| {
+        let (mut c, mut all) = (Vec2::new(0.0, 0.0), 0.0);
+        for i in 0..p.len() {
+            let (a, b) = (p[i], p[(i + 1) % p.len()]);
+            c += (a + b) * (0.5 * far(a, b));
+            all += far(a, b);
+        }
+        c * (1.0 / all)
+    };
+    let sharp = |p: &[Vec2]| -> Vec<usize> {
+        let n = p.len();
+        (0..n)
+            .filter(|i| {
+                let (a, b, c) = (p[(i + n - 1) % n], p[*i], p[(i + 1) % n]);
+                let (u, v) = (b - a, c - b);
+                (u.x * v.y - u.y * v.x).atan2(u.x * v.x + u.y * v.y).abs() > 0.4
+            })
+            .collect()
+    };
+    // Where all have the same corners, corner goes to corner, turned the way
+    // that moves them least; else they all start on their +x side.
+    let corners: Vec<Vec<usize>> = lines.iter().map(|p| sharp(p)).collect();
+    let k = corners[0].len();
+    let same = k > 0 && corners.iter().all(|c| c.len() == k);
+    let mut legs: Vec<Vec<Vec<Vec2>>> = Vec::new();
+    let mut before: Option<Vec<Vec2>> = None;
+    for (p, c) in lines.iter().zip(&corners) {
+        let (n, mid) = (p.len(), middle(p));
+        if !same {
+            let mut start = (0, p[0], f64::MIN);
+            for i in 0..n {
+                let (a, b) = (p[i], p[(i + 1) % n]);
+                if (a.y <= mid.y) != (b.y <= mid.y) {
+                    let q = a + (b - a) * ((mid.y - a.y) / (b.y - a.y));
+                    if q.x > start.2 {
+                        start = (i + 1, q, q.x);
+                    }
+                }
+            }
+            let mut walk = vec![start.1];
+            walk.extend((0..n).map(|k| p[(start.0 + k) % n]));
+            walk.push(start.1);
+            legs.push(vec![walk]);
+            continue;
+        }
+        let at: Vec<Vec2> = c.iter().map(|i| p[*i] - mid).collect();
+        let turn = before.as_ref().map_or(0, |b: &Vec<Vec2>| {
+            // Squared, so a turned outline is not matched with neighbours swapped.
+            let cost = |t: usize| {
+                (0..k)
+                    .map(|i| far(at[(i + t) % k], b[i]).powi(2))
+                    .sum::<f64>()
+            };
+            (0..k)
+                .min_by(|a, b| cost(*a).total_cmp(&cost(*b)))
+                .unwrap_or(0)
+        });
+        before = Some((0..k).map(|i| at[(i + turn) % k]).collect());
+        let leg = |i: usize| {
+            let (a, b) = (c[(i + turn) % k], c[(i + turn + 1) % k]);
+            let steps = (b + n - a - 1) % n + 1;
+            (0..=steps).map(|j| p[(a + j) % n]).collect()
+        };
+        legs.push((0..k).map(leg).collect());
+    }
+    let along = |w: &[Vec2]| -> Vec<f64> {
+        let mut at = vec![0.0];
+        for s in w.windows(2) {
+            at.push(at[at.len() - 1] + far(s[0], s[1]));
+        }
+        let all = at[at.len() - 1].max(1e-12);
+        at.iter().map(|v| v / all).collect()
+    };
+    let mut out = vec![Vec::new(); lines.len()];
+    for i in 0..legs[0].len() {
+        // Every corner any outline has along this leg, and enough between
+        // them for the skin to bend.
+        let least = (120 / legs[0].len()).max(8);
+        let marks: Vec<Vec<f64>> = legs.iter().map(|l| along(&l[i])).collect();
+        let mut at: Vec<(f64, bool)> = marks.iter().flatten().map(|t| (*t, true)).collect();
+        at.extend((0..least).map(|j| (j as f64 / least as f64, false)));
+        at.sort_by(|a, b| a.0.total_cmp(&b.0).then(b.1.cmp(&a.1)));
+        let mut keep: Vec<(f64, bool)> = Vec::new();
+        for m in at {
+            match keep.last() {
+                Some(l) if m.0 - l.0 < 1e-7 => {}
+                Some(l) if m.0 - l.0 < 2e-3 && !m.1 => {}
+                Some(l) if m.0 - l.0 < 2e-3 && !l.1 => *keep.last_mut().unwrap() = m,
+                _ => keep.push(m),
+            }
+        }
+        while keep.last().is_some_and(|l| l.0 > 1.0 - 1e-7) {
+            keep.pop();
+        }
+        for ((l, m), o) in legs.iter().zip(&marks).zip(&mut out) {
+            let w = &l[i];
+            o.extend(keep.iter().map(|(t, _)| {
+                let j = m.partition_point(|v| v <= t).clamp(1, m.len() - 1);
+                w[j - 1] + (w[j] - w[j - 1]) * ((t - m[j - 1]) / (m[j] - m[j - 1]).max(1e-12))
+            }));
+        }
+    }
+    out
+}
+
 /// A solid that changes from one sketch to the next on its way up.
 fn loft(list: Vec<(f64, Sketch)>) -> Res<Solid> {
-    const N: usize = 180;
     if list.len() < 2 {
         return err("loft() needs at least two sketches");
     }
     if list.windows(2).any(|w| w[1].0 <= w[0].0) {
         return err("loft() needs heights that go up");
     }
-    let mut rings: Vec<(f64, Vec<Vec2>)> = Vec::new();
-    for (z, s) in &list {
-        let p = outline(s, "loft()")?;
-        let n = p.len();
-        let c = p.iter().fold(Vec2::new(0.0, 0.0), |a, b| a + *b) * (1.0 / n as f64);
-        // Start every outline on its +x side so the skin does not twist.
-        let mut start = (0, p[0], f64::MIN);
-        for i in 0..n {
-            let (a, b) = (p[i], p[(i + 1) % n]);
-            if (a.y <= c.y) != (b.y <= c.y) {
-                let q = a + (b - a) * ((c.y - a.y) / (b.y - a.y));
-                if q.x > start.2 {
-                    start = (i + 1, q, q.x);
-                }
-            }
-        }
-        let mut walk = vec![start.1];
-        walk.extend((0..n).map(|k| p[(start.0 + k) % n]));
-        walk.push(start.1);
-        let mut at = vec![0.0];
-        for w in walk.windows(2) {
-            at.push(at[at.len() - 1] + (w[1].x - w[0].x).hypot(w[1].y - w[0].y));
-        }
-        let all = at[at.len() - 1];
-        let mut ring: Vec<Vec2> = (0..N)
-            .map(|k| {
-                let d = all * k as f64 / N as f64;
-                let i = at.partition_point(|v| *v <= d).clamp(1, at.len() - 1);
-                let span = (at[i] - at[i - 1]).max(1e-12);
-                walk[i - 1] + (walk[i] - walk[i - 1]) * ((d - at[i - 1]) / span)
-            })
-            .collect();
-        // Keep sharp corners sharp: the nearest sample moves onto each.
-        for i in 1..walk.len() - 1 {
-            let (a, b, c) = (walk[i - 1], walk[i], walk[i + 1]);
-            let turn = ((b.x - a.x) * (c.y - b.y) - (b.y - a.y) * (c.x - b.x))
-                .atan2((b.x - a.x) * (c.x - b.x) + (b.y - a.y) * (c.y - b.y));
-            if turn.abs() > 0.3 {
-                ring[(at[i] / all * N as f64).round() as usize % N] = b;
-            }
-        }
-        rings.push((*z, ring));
+    let mut lines = Vec::new();
+    for (_, s) in &list {
+        lines.push(outline(s, "loft()")?);
     }
+    let rings: Vec<(f64, Vec<Vec2>)> = list.iter().map(|l| l.0).zip(matched(&lines)).collect();
     // Both ends are closed with the first outline's order, so each is cut to its own outline.
     let up: Vec<Vec<Vec3>> = rings
         .iter()
@@ -466,7 +678,7 @@ fn slab(low: &[Vec3], a: &[Vec2], high: &[Vec3], b: &[Vec2]) -> Res<Solid> {
 fn shell(s: &Solid, wall: f64, open: Option<(Vec3, Vec3)>) -> Res<Solid> {
     if s.0.num_tri() > 3000 {
         return err(
-            "that solid has too much detail for shell(): hollow it before adding fine features, or cut a smaller copy out",
+            "that solid has too much detail for shell(): hollow it before adding holes, threads or rounded edges, or subtract a smaller copy of it",
         );
     }
     let ball = Manifold::sphere(wall, 12);
@@ -579,7 +791,7 @@ fn spring(big: f64, wire: f64, pitch: f64, turns: f64) -> Res<Solid> {
             round.iter().map(|q| mid - out * q.x + up * q.y).collect()
         })
         .collect();
-    skin(&rings, &round)
+    skin(&rings, &round, &round)
 }
 
 /// An error from the face tools, as the script's own.
@@ -658,69 +870,134 @@ fn svg(d: Dynamic, width: &Dynamic, view: Option<Array>) -> Res<Sketch> {
     ))
 }
 
-/// NACA 4-digit aerofoil, leading edge at x = 0, chord along +x.
-fn naca(code: &str, chord: f64) -> Res<Sketch> {
+/// Steps along each side of a wing section.
+const FOIL: usize = 60;
+/// Closer together at the nose and the tail, where it matters.
+fn spaced(i: usize) -> f64 {
+    0.5 * (1.0 - (PI * i as f64 / FOIL as f64).cos())
+}
+
+/// An outline from its corners, whichever way round they run.
+fn filled(mut out: Vec<Vec2>) -> Res<Sketch> {
+    if out.len() < 3 {
+        return err("a polygon needs at least three points");
+    }
+    let area: f64 = (0..out.len())
+        .map(|i| {
+            let (a, b) = (out[i], out[(i + 1) % out.len()]);
+            a.x * b.y - b.x * a.y
+        })
+        .sum::<f64>()
+        / 2.0;
+    if area < 0.0 {
+        out.reverse();
+    }
+    let c = CrossSection::from_polygons_fill(vec![out]);
+    if c.area() > area.abs() * 1.001 + 1e-6 {
+        note(
+            "an outline crosses itself, so part of it was left out; check the order of its points",
+        );
+    }
+    Ok(sketch(c))
+}
+
+/// NACA 4- and 5-digit sections at chord 1, leading edge at x = 0: from the
+/// upper trailing edge around the nose to the lower one.
+fn aerofoil(code: &str) -> Res<Vec<Vec2>> {
     let d: Vec<f64> = code
         .chars()
         .filter_map(|c| c.to_digit(10))
         .map(f64::from)
         .collect();
-    if d.len() != 4 || code.len() != 4 || d[2] + d[3] == 0.0 {
-        return err("naca() needs a 4-digit code such as \"2412\"");
+    let n = d.len();
+    if !(4..=5).contains(&n) || code.len() != n || d[n - 2] + d[n - 1] == 0.0 {
+        return err("naca() needs a 4- or 5-digit code such as \"2412\" or \"23012\"");
     }
-    let (m, p, t) = (d[0] / 100.0, d[1] / 10.0, (d[2] * 10.0 + d[3]) / 100.0);
-    let n = 60;
+    let t = (d[n - 2] * 10.0 + d[n - 1]) / 100.0;
+    // Height of the camber line, and its slope.
+    let camber: std::boxed::Box<dyn Fn(f64) -> (f64, f64)> = if n == 4 {
+        let (m, p) = (d[0] / 100.0, d[1] / 10.0);
+        std::boxed::Box::new(move |x| {
+            if m == 0.0 || p == 0.0 {
+                return (0.0, 0.0);
+            }
+            let q = if x < p { p * p } else { (1.0 - p) * (1.0 - p) };
+            let lift = if x < p { 0.0 } else { 1.0 - 2.0 * p };
+            (m / q * (lift + 2.0 * p * x - x * x), 2.0 * m / q * (p - x))
+        })
+    } else {
+        // Published numbers; one only looks like 1/pi.
+        #[allow(clippy::approx_constant)]
+        // r, k1 and k2/k1 for a design lift of 0.3.
+        let (r, k, two) = match (d[1] as u8, d[2] as u8) {
+            (1, 0) => (0.058, 361.4, None),
+            (2, 0) => (0.126, 51.64, None),
+            (3, 0) => (0.2025, 15.957, None),
+            (4, 0) => (0.29, 6.643, None),
+            (5, 0) => (0.391, 3.23, None),
+            (2, 1) => (0.13, 51.99, Some(0.000764)),
+            (3, 1) => (0.217, 15.793, Some(0.00677)),
+            (4, 1) => (0.318, 6.52, Some(0.0303)),
+            (5, 1) => (0.441, 3.191, Some(0.1355)),
+            _ => {
+                return err(format!(
+                    "NACA {code} is not one of the 5-digit sections: the middle digits are 10 to 50 or 21 to 51"
+                ));
+            }
+        };
+        let k = k * d[0] / 2.0;
+        let y = move |x: f64| match two {
+            None if x < r => k / 6.0 * (x.powi(3) - 3.0 * r * x * x + r * r * (3.0 - r) * x),
+            None => k * r.powi(3) / 6.0 * (1.0 - x),
+            Some(b) => {
+                let q = if x < r { 1.0 } else { b };
+                k / 6.0
+                    * (q * (x - r).powi(3) - b * (1.0 - r).powi(3) * x - r.powi(3) * x + r.powi(3))
+            }
+        };
+        std::boxed::Box::new(move |x| (y(x), (y(x + 1e-6) - y(x - 1e-6)) / 2e-6))
+    };
     let (mut up, mut low) = (Vec::new(), Vec::new());
-    for i in 0..=n {
-        let x = 0.5 * (1.0 - (PI * i as f64 / n as f64).cos());
+    for i in 0..=FOIL {
+        let x = spaced(i);
         let yt = 5.0
             * t
             * (0.2969 * x.sqrt() - 0.126 * x - 0.3516 * x * x + 0.2843 * x.powi(3)
                 - 0.1015 * x.powi(4));
-        let (yc, slope) = if m == 0.0 || p == 0.0 {
-            (0.0, 0.0)
-        } else if x < p {
-            (
-                m / (p * p) * (2.0 * p * x - x * x),
-                2.0 * m / (p * p) * (p - x),
-            )
-        } else {
-            let q = (1.0 - p) * (1.0 - p);
-            (
-                m / q * (1.0 - 2.0 * p + 2.0 * p * x - x * x),
-                2.0 * m / q * (p - x),
-            )
-        };
-        let a = slope.atan();
-        up.push(Vec2::new(
-            (x - yt * a.sin()) * chord,
-            (yc + yt * a.cos()) * chord,
-        ));
-        low.push(Vec2::new(
-            (x + yt * a.sin()) * chord,
-            (yc - yt * a.cos()) * chord,
-        ));
+        let (yc, slope) = camber(x);
+        let (s, c) = slope.atan().sin_cos();
+        up.push(Vec2::new(x - yt * s, yc + yt * c));
+        low.push(Vec2::new(x + yt * s, yc - yt * c));
     }
     up.reverse();
     up.extend(low.into_iter().skip(1));
-    Ok(sketch(CrossSection::from_polygons_fill(vec![up])))
+    Ok(up)
+}
+fn naca(code: &str, chord: f64) -> Res<Sketch> {
+    let line = aerofoil(code)?.iter().map(|p| *p * chord).collect();
+    Ok(sketch(CrossSection::from_polygons_fill(vec![line])))
 }
 
 /// Involute spur gear outline, 20° pressure angle.
 fn gear(module: f64, teeth: i64) -> Res<Sketch> {
+    toothed(module, teeth, 1.0, 1.25, 0.02)
+}
+/// Teeth `tip` modules above the pitch circle and `root` below, each thinner
+/// by a little `play` so that a pair turns freely.
+fn toothed(module: f64, teeth: i64, tip: f64, root: f64, play: f64) -> Res<Sketch> {
     if !(6..=300).contains(&teeth) {
         return err("gear() takes 6 to 300 teeth");
     }
     let z = teeth as f64;
     let alpha = 20f64.to_radians();
     let rp = module * z / 2.0;
-    let (rb, ra, rf) = (rp * alpha.cos(), rp + module, rp - 1.25 * module);
+    let (rb, ra, rf) = (rp * alpha.cos(), rp + tip * module, rp - root * module);
     let inv = |r: f64| {
         let a = (rb / r).min(1.0).acos();
         a.tan() - a
     };
     // Half the tooth angle at radius r, with a little backlash for printing.
-    let half = |r: f64| PI / (2.0 * z) - 0.02 / z + (alpha.tan() - alpha) - inv(r.max(rb));
+    let half = |r: f64| PI / (2.0 * z) - play / z + (alpha.tan() - alpha) - inv(r.max(rb));
     let mut pts = Vec::new();
     for i in 0..teeth {
         let c = 2.0 * PI * i as f64 / z;
@@ -787,6 +1064,14 @@ fn engine(state: Arc<Mutex<State>>, set: HashMap<String, f64>, cancel: Arc<Atomi
                 if lo > hi {
                     return err(format!(
                         "parameter \"{name}\": the minimum is above the maximum"
+                    ));
+                }
+                if d < lo || d > hi {
+                    note(format!(
+                        "\"{name}\" starts at {}, outside its own limits {} to {}",
+                        short(d),
+                        short(lo),
+                        short(hi)
                     ));
                 }
                 let mut v = set.get(name).copied().unwrap_or(d).clamp(lo, hi);
@@ -966,11 +1251,15 @@ fn engine(state: Arc<Mutex<State>>, set: HashMap<String, f64>, cancel: Arc<Atomi
         ))
     });
     e.register_fn("cone", |a: Dynamic, b: Dynamic, h: Dynamic| -> Res<Solid> {
+        let below = num(&a)? < 0.0 || num(&b)? < 0.0;
         let (a, b, h) = (
             num(&a)?.max(0.0),
             num(&b)?.max(0.0),
             pos(&h, "cone height")?,
         );
+        if below {
+            note("a cone's radius came out below zero and was taken as a point");
+        }
         if a == 0.0 && b == 0.0 {
             return err("a cone needs at least one radius above zero");
         }
@@ -1056,6 +1345,7 @@ fn engine(state: Arc<Mutex<State>>, set: HashMap<String, f64>, cancel: Arc<Atomi
         },
     );
     shaping(&mut e);
+    kit::add(&mut e);
     e.register_fn("loft", |sketches: Array, heights: Array| -> Res<Solid> {
         if sketches.len() != heights.len() {
             return err("loft() needs one height for each sketch");
@@ -1074,10 +1364,19 @@ fn engine(state: Arc<Mutex<State>>, set: HashMap<String, f64>, cancel: Arc<Atomi
             Ok(a) if a.len() == 3 => Ok(Vec3::new(num(&a[0])?, num(&a[1])?, num(&a[2])?)),
             _ => err("sweep() takes a list of [x, y, z] points"),
         });
-        sweep(&s, &path.collect::<Res<Vec<_>>>()?)
+        sweep(&s, &path.collect::<Res<Vec<_>>>()?, None)
     });
-    e.register_fn("hull", |l: Array| -> Res<Solid> {
-        gather(l, Manifold::hull_manifolds)
+    e.register_fn("sweep", |s: Sketch, path: Array, bend: Dynamic| {
+        sweep(&s, &points(path)?, Some(pos(&bend, "bend radius")?))
+    });
+    e.register_fn("hull", |l: Array| -> Res<Dynamic> {
+        if l.iter().all(|d| d.is::<Sketch>()) && !l.is_empty() {
+            let all = l.into_iter().filter_map(|d| d.try_cast::<Sketch>());
+            let all: Vec<_> = all.map(|s| (*s.0).clone()).collect();
+            let one = CrossSection::hull_cross_sections(&all);
+            return Ok(Dynamic::from(sketch(one)));
+        }
+        Ok(Dynamic::from(gather(l, Manifold::hull_manifolds)?))
     });
     e.register_fn("union", |l: Array| -> Res<Solid> {
         gather(l, |l| Manifold::batch_boolean(l, OpType::Add))
@@ -1145,12 +1444,14 @@ fn engine(state: Arc<Mutex<State>>, set: HashMap<String, f64>, cancel: Arc<Atomi
     });
     e.register_fn(
         "repeat",
-        |s: Solid, n: i64, x: Dynamic, y: Dynamic, z: Dynamic| -> Res<Solid> {
+        |s: Solid, n: Dynamic, x: Dynamic, y: Dynamic, z: Dynamic| -> Res<Solid> {
+            let n = whole(&n)?;
             let d = Vec3::new(num(&x)?, num(&y)?, num(&z)?);
             copies(&s, n, |i| (STILL, d * i))
         },
     );
-    e.register_fn("around", |s: Solid, n: i64| -> Res<Solid> {
+    e.register_fn("around", |s: Solid, n: Dynamic| -> Res<Solid> {
+        let n = whole(&n)?;
         copies(&s, n, |i| {
             let a = 360.0 * i / n as f64;
             (turning(0.0, 0.0, a), Vec3::new(0.0, 0.0, 0.0))
@@ -1201,19 +1502,7 @@ fn engine(state: Arc<Mutex<State>>, set: HashMap<String, f64>, cancel: Arc<Atomi
                 _ => return err("polygon() takes a list of [x, y] points"),
             }
         }
-        if out.len() < 3 {
-            return err("a polygon needs at least three points");
-        }
-        let area: f64 = (0..out.len())
-            .map(|i| {
-                let (a, b) = (out[i], out[(i + 1) % out.len()]);
-                a.x * b.y - b.x * a.y
-            })
-            .sum();
-        if area < 0.0 {
-            out.reverse();
-        }
-        Ok(sketch(CrossSection::from_polygons_fill(vec![out])))
+        filled(out)
     });
     e.register_fn("svg", |d: Dynamic, w: Dynamic| svg(d, &w, None));
     e.register_fn("svg", |d: Dynamic, w: Dynamic, view: Array| {
@@ -1222,8 +1511,8 @@ fn engine(state: Arc<Mutex<State>>, set: HashMap<String, f64>, cancel: Arc<Atomi
     e.register_fn("naca", |code: &str, c: Dynamic| {
         naca(code, pos(&c, "chord")?)
     });
-    e.register_fn("gear", |m: Dynamic, teeth: i64| {
-        gear(pos(&m, "gear module")?, teeth)
+    e.register_fn("gear", |m: Dynamic, teeth: Dynamic| {
+        gear(pos(&m, "gear module")?, whole(&teeth)?)
     });
     e.register_fn("+", |a: Sketch, b: Sketch| sketch(a.0.union(&b.0)));
     e.register_fn("-", |a: Sketch, b: Sketch| sketch(a.0.difference(&b.0)));
@@ -1237,10 +1526,8 @@ fn engine(state: Arc<Mutex<State>>, set: HashMap<String, f64>, cancel: Arc<Atomi
     e.register_fn("offset", |s: Sketch, d: Dynamic| -> Res<Sketch> {
         Ok(sketch(s.0.offset_with_params(num(&d)?, 1, 2.0, 64)))
     });
-    e.register_fn("fillet", |s: Sketch, r: Dynamic| -> Res<Sketch> {
-        let r = pos(&r, "fillet radius")?;
-        let o = |c: &CrossSection, d| c.offset_with_params(d, 1, 2.0, 64);
-        Ok(sketch(o(&o(&o(&s.0, -r), 2.0 * r), -r)))
+    e.register_fn("fillet", |s: Sketch, r: Dynamic| {
+        fillet(&s, pos(&r, "fillet radius")?)
     });
     e.register_fn("extrude", |s: Sketch, h: Dynamic| {
         extrude(&s, pos(&h, "extrude height")?, 0.0, 1.0)
@@ -1261,6 +1548,36 @@ fn engine(state: Arc<Mutex<State>>, set: HashMap<String, f64>, cancel: Arc<Atomi
         spin(&s, num(&a)?.clamp(1.0, 360.0))
     });
     e
+}
+
+/// Rounds every corner of a sketch, outside and in.
+fn fillet(s: &Sketch, r: f64) -> Res<Sketch> {
+    let o = |c: &CrossSection, d| c.offset_with_params(d, 1, 2.0, 64);
+    let inner = o(&s.0, -r);
+    if inner.is_empty() && !s.0.is_empty() {
+        return err(format!(
+            "fillet({}) is more than the whole sketch: it is nowhere {} wide",
+            short(r),
+            short(2.0 * r)
+        ));
+    }
+    // A corner loses a sliver no longer than about its radius. Anything longer
+    // was a part of the sketch too thin for that radius.
+    let lost = s.0.difference(&o(&inner, r + 1e-3)).to_polygons();
+    let long = lost.iter().any(|p| {
+        let far = |f: fn(&Vec2) -> f64| {
+            p.iter().map(f).fold(f64::MIN, f64::max) - p.iter().map(f).fold(f64::MAX, f64::min)
+        };
+        far(|q| q.x).max(far(|q| q.y)) > 3.0 * r
+    });
+    if long {
+        note(format!(
+            "fillet({}) took away part of a sketch that is thinner than {} mm; use a smaller radius or fillet before joining",
+            short(r),
+            short(2.0 * r)
+        ));
+    }
+    Ok(sketch(o(&o(&inner, 2.0 * r), -r)))
 }
 
 /// The place of the nth part of that name, counting from 1. An empty part is
@@ -1298,7 +1615,8 @@ fn shaping(e: &mut Engine) {
     );
     e.register_fn(
         "pyramid",
-        |sides: i64, r: Dynamic, h: Dynamic| -> Res<Solid> {
+        |sides: Dynamic, r: Dynamic, h: Dynamic| -> Res<Solid> {
+            let sides = whole(&sides)?;
             if !(3..=100).contains(&sides) {
                 return err("a pyramid takes 3 to 100 sides");
             }
@@ -1410,9 +1728,65 @@ fn spin(s: &Sketch, angle: f64) -> Res<Solid> {
     solid(Manifold::revolve(&s.0.to_polygons(), facets(r), angle))
 }
 
+/// Every way the language guide writes a function, such as `box(x, y, z)`.
+fn written(name: &str) -> Vec<&'static str> {
+    let mut out: Vec<&str> = Vec::new();
+    for (i, _) in LANGUAGE.match_indices(&format!("{name}(")) {
+        let before = LANGUAGE[..i].chars().next_back().unwrap_or(' ');
+        if before.is_alphanumeric() || before == '_' {
+            continue;
+        }
+        let rest = &LANGUAGE[i..];
+        let mut depth = 0;
+        let end = rest.char_indices().find(|(_, c)| {
+            depth += i32::from(matches!(c, '(' | '[')) - i32::from(matches!(c, ')' | ']'));
+            *c == '\n' || (depth == 0 && *c == ')')
+        });
+        let from = i - usize::from(before == '.');
+        if let Some((n, ')')) = end
+            && !out.contains(&&LANGUAGE[from..=i + n])
+        {
+            out.push(&LANGUAGE[from..=i + n]);
+        }
+    }
+    out.truncate(4);
+    out
+}
+
+/// The error, and how the thing is written when it was called wrongly.
+fn explained(e: &EvalAltResult) -> String {
+    let mut inner = e;
+    while let EvalAltResult::ErrorInFunctionCall(_, _, e, _) = inner {
+        inner = e;
+    }
+    let said = e.to_string();
+    let EvalAltResult::ErrorFunctionNotFound(sign, _) = inner else {
+        return said;
+    };
+    let name = sign.split([' ', '(']).next().unwrap_or("");
+    let ways = written(name);
+    if !ways.is_empty() {
+        return format!("{said}. It is written {}", ways.join(" or "));
+    }
+    let hint = match name {
+        "fillet" | "chamfer" | "round" => {
+            "Solids have .round_edges(...) and .bevel_edges(...); .fillet(r) is for sketches"
+        }
+        "translate" => "Use .move(x, y, z)",
+        "difference" | "subtract" => "Use a - b",
+        "intersection" => "Use a & b",
+        "cube" => "Use box(x, y, z)",
+        "assert" => "Use check(condition, \"message\")",
+        "color" | "colour" => "Give a part its colour with part(\"name\", solid, \"#e08a3c\")",
+        _ => "There is no such function; the language guide lists them all",
+    };
+    format!("{said}. {hint}")
+}
+
 /// Run a script to its parts.
 fn run(src: &str, set: &HashMap<String, f64>, cancel: Arc<AtomicBool>) -> Result<State, String> {
     let state = Arc::new(Mutex::new(State::default()));
+    NOTES.take();
     let e = engine(state.clone(), set.clone(), cancel);
     let mut scope = Scope::new();
     scope.push_constant("PI", PI);
@@ -1423,9 +1797,10 @@ fn run(src: &str, set: &HashMap<String, f64>, cancel: Arc<AtomicBool>) -> Result
     .map_err(|_| {
         "the geometry kernel failed on this shape; try slightly different sizes".to_string()
     })?
-    .map_err(|e| e.to_string())?;
+    .map_err(|e| explained(&e))?;
     drop(e);
     let mut st = std::mem::take(&mut *state.lock().unwrap());
+    st.log.extend(NOTES.take());
     if let Some(s) = last.try_cast::<Solid>() {
         let name = if st.parts.is_empty() {
             "Model"

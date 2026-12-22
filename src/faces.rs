@@ -2,6 +2,7 @@
 //! tools that work on one: press and pull, round, bevel, drill and slice.
 //! The view and the tools share this, so what lights up is what gets cut.
 use crate::mesh::{Mesh, facets};
+use crate::script::{note, short};
 use manifold_rust::linalg::{Mat3x4, Vec3};
 use manifold_rust::manifold::Manifold;
 use manifold_rust::types::{Error, MeshGL64, OpType};
@@ -266,8 +267,9 @@ impl Skin {
             }
         }
         if best.0 > self.reach() {
-            return Err("there is no face at that point any more; pick it again".into());
+            return Err(self.missed("face", p, best.0));
         }
+        self.told("face", p, best.0);
         Ok(self.face[best.1])
     }
 
@@ -279,9 +281,29 @@ impl Skin {
             .min_by(|a, b| far(a).total_cmp(&far(b)))
             .ok_or("this shape has no edges")?;
         if far(best) > self.reach() {
-            return Err("there is no edge at that point any more; pick it again".into());
+            return Err(self.missed("edge", p, far(best)));
         }
+        self.told("edge", p, far(best));
         Ok(best.chain)
+    }
+
+    fn missed(&self, what: &str, p: Vec3, by: f64) -> String {
+        let near = if by < 1e9 {
+            format!("; the nearest is {} mm away", short(by))
+        } else {
+            String::new()
+        };
+        format!("there is no {what} at {}{near}", place(p))
+    }
+    /// Taking one that lies a good way off is worth a word.
+    fn told(&self, what: &str, p: Vec3, by: f64) {
+        if by > 0.5 + 0.1 * self.reach() {
+            note(format!(
+                "no {what} at {}, so the nearest was used, {} mm away",
+                place(p),
+                short(by)
+            ));
+        }
     }
 
     /// Sizes may have changed since something was picked, so look this far.
@@ -297,7 +319,7 @@ impl Skin {
     }
 
     /// Does an edge stand out, rather than run along an inside corner?
-    fn convex(&self, e: &Edge) -> bool {
+    pub fn convex(&self, e: &Edge) -> bool {
         let d = self.verts[e.b] - self.verts[e.a];
         dot(cross(self.normal[e.left], d), self.normal[e.right]) < 0.0
     }
@@ -870,15 +892,27 @@ fn corners(s: &Skin, steps: &[Step], r: f64) -> Result<Vec<Manifold>, String> {
     Ok(out)
 }
 
-/// Stands a shape made around the z axis on a face: z points out of it.
-pub fn stand(m: &Manifold, p: Vec3, n: Vec3) -> Manifold {
+fn place(p: Vec3) -> String {
+    format!("[{}, {}, {}]", short(p.x), short(p.y), short(p.z))
+}
+/// Is there a face to work on here, looking that way?
+pub fn on_face(m: &Manifold, p: Vec3, n: Vec3) -> Result<(), String> {
+    Skin::of(m).face_at(p, unit(n)).map(|_| ())
+}
+/// Where a direction points once its shape stands on a face looking to `n`.
+pub fn stand_way(n: Vec3, v: Vec3) -> Vec3 {
     let z = unit(n);
     let x = if z.z.abs() > 0.999 {
         Vec3::new(1.0, 0.0, 0.0)
     } else {
         unit(cross(Vec3::new(0.0, 0.0, 1.0), z))
     };
-    let y = cross(z, x);
+    x * v.x + cross(z, x) * v.y + z * v.z
+}
+/// Stands a shape made around the z axis on a face: z points out of it.
+pub fn stand(m: &Manifold, p: Vec3, n: Vec3) -> Manifold {
+    let [x, y, z] = [(1.0, 0.0, 0.0), (0.0, 1.0, 0.0), (0.0, 0.0, 1.0)]
+        .map(|(a, b, c)| stand_way(n, Vec3::new(a, b, c)));
     m.transform(&Mat3x4 { x, y, z, w: p })
 }
 
@@ -924,6 +958,9 @@ pub fn drill(m: &Manifold, p: Vec3, n: Vec3, k: &Drill) -> Result<Manifold, Stri
     let out = m.boolean(&stand(&bit, p, n), OpType::Subtract);
     if out.is_empty() {
         return Err("that hole takes the whole shape away".into());
+    }
+    if m.volume() - out.volume() < 1e-3 {
+        note(format!("the hole at {} takes nothing away", place(p)));
     }
     Ok(out)
 }

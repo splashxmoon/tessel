@@ -6,8 +6,14 @@ use std::fmt::Write;
 pub fn stl(mesh: &Mesh) -> Vec<u8> {
     let mut out = vec![0u8; 80];
     out[..11].copy_from_slice(b"Tessel (mm)");
-    out.extend((mesh.tris.len() as u32).to_le_bytes());
-    for t in 0..mesh.tris.len() {
+    // Needles without any area only upset other programs.
+    let real = |t: &usize| {
+        let [a, b, c] = mesh.corners(*t);
+        a != b && b != c && c != a
+    };
+    let all: Vec<usize> = (0..mesh.tris.len()).filter(real).collect();
+    out.extend((all.len() as u32).to_le_bytes());
+    for t in all {
         let c = mesh.corners(t);
         for v in [norm(mesh.face_normal(t)), c[0], c[1], c[2]] {
             for x in v {

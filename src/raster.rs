@@ -227,7 +227,11 @@ fn draw(shot: &Shot, img: &mut Image, at: (usize, usize), cell: usize, grid: boo
             }
             let jump = [i - 1, i + 1, i - cell, i + cell]
                 .iter()
-                .any(|j| depth[*j] == f32::MIN || d - depth[*j] > span * 0.026);
+                .any(|j| depth[*j] == f32::MIN || d - depth[*j] > span * 0.026)
+                // A small step shows as a break in an even slope.
+                || [(i - 1, i + 1), (i - cell, i + cell)]
+                    .iter()
+                    .any(|(a, b)| depth[*a] + depth[*b] - 2.0 * d < -span * 0.005);
             if jump {
                 let o = ((at.1 + y) * img.w + at.0 + x) * 3;
                 img.rgb[o..o + 3].fill(40);

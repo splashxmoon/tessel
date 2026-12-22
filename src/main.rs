@@ -63,6 +63,7 @@ fn run() -> Result<(), String> {
                 _ => return Err("The output must end in .stl, .3mf or .png".into()),
             };
             save(&out, &data)?;
+            m.log.iter().for_each(|l| eprintln!("{l}"));
             println!("{out}: {} triangles", m.mesh.tris.len());
         }
         Some("check") => println!(

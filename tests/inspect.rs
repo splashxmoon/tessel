@@ -87,3 +87,17 @@ fn a_line_measures_walls_and_an_unknown_part_is_named() {
     assert!(e.contains("no part \"lid\"") && e.contains("tube"), "{e}");
     assert!(look(&m, r#"{"veiws": []}"#).is_err());
 }
+
+#[test]
+fn a_bore_that_opens_into_another_is_found() {
+    let m = build_simple(
+        "box(60, 40, 40) - cylinder(6, 80).rotate(0, 90, 0).move(-40, 0, 20) - cylinder(4, 30).move(0, 0, 20)",
+    )
+    .unwrap();
+    let f = facts(&m);
+    let r = &f.parts[0].rounds;
+    assert_eq!(r.len(), 2, "{r:?}");
+    assert!(r.iter().all(|r| r.hole));
+    near(r[1].diameter, 8.0, 0.02);
+    near(r[1].to[2], 40.0, 1e-3);
+}
