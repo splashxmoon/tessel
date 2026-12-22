@@ -570,6 +570,40 @@ impl App {
             return std::fs::read(p).map_err(|e| e.to_string());
         }
         let mut out = Vec::new();
+        // "rake:" and its two ends and line count: the lines through it, kept
+        // to the real surface, as "streamlines" sends them.
+        if let Some(r) = name.strip_prefix("rake:") {
+            let v: Vec<f32> = r.split(',').filter_map(|v| v.parse().ok()).collect();
+            let [ax, ay, az, bx, by, bz, n] = v[..] else {
+                return Err("A rake needs two ends and a count.".into());
+            };
+            let (f, mesh) = {
+                let s = lock(&self.flow);
+                (s.field.clone().ok_or("No airflow yet.")?, s.mesh.clone())
+            };
+            let n = (n as usize).clamp(1, 400);
+            let seeds: Vec<[f32; 3]> = (0..n)
+                .map(|i| {
+                    let t = if n > 1 {
+                        i as f32 / (n - 1) as f32
+                    } else {
+                        0.5
+                    };
+                    [ax + (bx - ax) * t, ay + (by - ay) * t, az + (bz - az) * t]
+                })
+                .collect();
+            let wall = mesh.map(|m| crate::wall::Wall::new(&m, f.cell));
+            let lines: Vec<_> = cfd::paths_through(&f, wall.as_ref(), &seeds)
+                .into_iter()
+                .filter(|l| l.len() >= 2)
+                .collect();
+            out.extend((lines.len() as u32).to_le_bytes());
+            for l in lines {
+                out.extend((l.len() as u32).to_le_bytes());
+                floats(&mut out, l.into_iter().flatten());
+            }
+            return Ok(out);
+        }
         match name {
             // parts, then each as put() writes it
             "mesh" | "live" => {
@@ -702,7 +736,7 @@ impl App {
                     )
                 };
                 // Along the real surface, not the grid's cubes of it.
-                let wall = mesh.map(|m| crate::wall::Wall::new(&m, 2.0 * f.cell));
+                let wall = mesh.map(|m| crate::wall::Wall::new(&m, f.cell));
                 let lines = cfd::streamlines_along(&f, wall.as_ref(), &dir, 150);
                 out.extend((lines.len() as u32).to_le_bytes());
                 for l in lines {

@@ -118,12 +118,17 @@ export class Viewport {
   /** The piece under the pointer while pieces are being chosen. */
   private bitOver = new THREE.Group();
   private bitHover = -1;
+  /** When the moving air was last drawn. */
+  private airAt = 0;
+  /** Development only, with #frames: what the loop does over three seconds. */
+  private tally = import.meta.env.DEV && location.hash.includes("frames") ? { from: 0, ticks: 0, draws: 0, shadows: 0, ms: 0 } : null;
 
   constructor(private host: HTMLElement) {
     const r = (this.renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true, powerPreference: "high-performance" }));
     r.setPixelRatio(Math.min(devicePixelRatio, 2));
     r.shadowMap.enabled = true;
     r.shadowMap.type = THREE.PCFShadowMap;
+    r.shadowMap.autoUpdate = false;
     r.toneMapping = THREE.NeutralToneMapping;
     r.localClippingEnabled = true;
     host.appendChild(r.domElement);
@@ -186,9 +191,23 @@ export class Viewport {
       }
       if (this.glow) this.shine(t);
       this.controls.update();
+      // Moving air alone is drawn at 30 frames a second: its pulses keep time
+      // by the clock, so they run as fast, and the screen's own 60 or 120 a
+      // second would only cost the whole page the GPU.
       const moving = this.mode === "flow" && this.flow.moving && !this.still;
-      if (moving) this.flow.tick(t);
-      if (this.dirty || moving) this.draw();
+      const air = moving && (this.dirty || t - this.airAt >= 1000 / 30 - 2);
+      if (air) { this.airAt = t; this.flow.tick(t); }
+      if (this.dirty || air) this.draw();
+      const n = this.tally;
+      if (n) {
+        n.ticks++;
+        if (!n.from) n.from = t;
+        if (t - n.from >= 3000) {
+          const s = (t - n.from) / 1000;
+          console.warn(`[frames] ${Math.round(n.ticks / s)} refreshes, ${Math.round(n.draws / s)} draws, ${Math.round(n.shadows / s)} shadow passes a second; ${(n.ms / Math.max(1, n.draws)).toFixed(2)} ms a draw`);
+          Object.assign(n, { from: t, ticks: 0, draws: 0, shadows: 0, ms: 0 });
+        }
+      }
     };
     this.raf = requestAnimationFrame(loop);
   }
@@ -219,8 +238,13 @@ export class Viewport {
     this.draw();
   }
   private draw() {
+    // Shadows change only with the scene, never with the air moving on its own.
+    if (this.dirty) this.renderer.shadowMap.needsUpdate = true;
+    const n = this.tally, at = n ? performance.now() : 0;
+    if (n) { n.draws++; if (this.dirty) n.shadows++; }
     this.dirty = false;
     this.renderer.render(this.scene, this.camera);
+    if (n) n.ms += performance.now() - at;
     this.drawOver();
   }
   private shift() {
@@ -1060,17 +1084,7 @@ export class Viewport {
 
   // ---- Airflow: drawn by flowview.ts ----
 
-  setField(data: ArrayBuffer | null, direction = "+x") { this.flow.setField(data, direction, () => this.surface()); this.place(); }
-  /** Every triangle of the model, nine numbers each, in model space. */
-  private surface() {
-    const all: number[] = [];
-    for (const p of this.pieces) {
-      const g = p.mesh.geometry, pos = g.getAttribute("position"), idx = g.getIndex();
-      const n = idx ? idx.count : pos.count;
-      for (let i = 0; i < n; i++) { const j = idx ? idx.getX(i) : i; all.push(pos.getX(j), pos.getY(j), pos.getZ(j)); }
-    }
-    return new Float32Array(all);
-  }
+  setField(data: ArrayBuffer | null, direction = "+x") { this.flow.setField(data, direction); this.place(); }
   setStreams(data: ArrayBuffer | null) { this.flow.setLines(data); }
   /** Where the slice stands across the model: 0.5 is the middle. */
   setPlane(k: number) { flowStore.look({ at: k }); }

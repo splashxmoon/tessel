@@ -1,5 +1,5 @@
 import * as THREE from "three";
-import { keep, recall } from "./api";
+import { bin, keep, recall } from "./api";
 import * as F from "./flowmath";
 import type { V3 } from "./flowmath";
 
@@ -75,9 +75,9 @@ type Shader = { uniforms: Record<string, THREE.IUniform>; vertexShader: string; 
 
 export class FlowView {
   private grid: F.Grid | null = null;
-  /** The model's triangles, and the wall made of them once a rake needs it. */
-  private surface: (() => Float32Array) | null = null;
-  private wall: F.Wall | null | undefined;
+  /** The rake lines the core is tracing along the real surface, by request. */
+  private exactDue = 0;
+  private asked = 0;
   private box: F.Box | null = null;
   private direction = "+x";
   private tex: THREE.Data3DTexture | null = null;
@@ -237,9 +237,7 @@ export class FlowView {
   }
 
   /** The measured flow, as the core packs it, or none. */
-  setField(data: ArrayBuffer | null, direction = "+x", surface: (() => Float32Array) | null = null) {
-    this.surface = surface;
-    this.wall = undefined;
+  setField(data: ArrayBuffer | null, direction = "+x") {
     this.tex?.dispose();
     this.tex = null;
     this.grid = null;
@@ -334,9 +332,9 @@ export class FlowView {
     if (g && this.box) {
       ends = F.rakeEnds(this.box, this.direction, l.rake);
       if (l.seed === "rake") {
-        // Kept to the real surface, as the core keeps its own lines.
-        if (this.wall === undefined) { const t = this.surface?.(); this.wall = t?.length ? new F.Wall(t, 2 * g.cell) : null; }
-        lines = F.rakeLines(g, ends[0], ends[1], Math.max(2, Math.min(160, l.count)), this.wall).map(thin);
+        // At once from the grid alone, then from the core kept to the real surface.
+        lines = F.rakeLines(g, ends[0], ends[1], Math.max(2, Math.min(160, l.count))).map(thin);
+        this.exact();
       }
       const p = this.rakeLine.geometry.getAttribute("position") as THREE.BufferAttribute, d = this.rakeDots.geometry.getAttribute("position") as THREE.BufferAttribute;
       p.setXYZ(0, ...ends[0]); p.setXYZ(1, ...ends[1]);
@@ -348,6 +346,25 @@ export class FlowView {
     this.dress();
   }
 
+  /** The rake's lines kept to the real surface of the body. The core traces
+   *  them in a few milliseconds where the page would take seconds on a fine
+   *  mesh, so they are asked for once the rake rests, and replace the grid's. */
+  private exact() {
+    clearTimeout(this.exactDue);
+    if (this.drag || this.look.seed !== "rake" || !this.grid) return;
+    const ask = ++this.asked, grid = this.grid;
+    this.exactDue = window.setTimeout(async () => {
+      const e = state.ends, n = Math.max(2, Math.min(160, this.look.count));
+      if (!e) return;
+      try {
+        const got = F.parseLines(await bin(`rake:${[...e[0], ...e[1], n].map((v) => +v.toFixed(3)).join(",")}`));
+        if (ask !== this.asked || this.drag || grid !== this.grid || this.look.seed !== "rake") return;
+        this.swap(got.filter((l) => l.length >= 8).map(thin));
+        this.dress();
+      } catch { /* the grid's own lines stay */ }
+    }, 150);
+  }
+
   /** Lay the lines down as short lengths of tube, one instance each. */
   private swap(lines: Float32Array[] | null) {
     if (this.lines) { this.stage.air.remove(this.lines); this.lines.geometry.dispose(); this.lines = null; }
@@ -356,8 +373,10 @@ export class FlowView {
     const a = new Float32Array(n * 4), b = new Float32Array(n * 4), t = new Float32Array(n * 2);
     let at = 0;
     lines.forEach((f, i) => {
-      // Each line's pulses start somewhere else along it.
-      let run = ((i * 0.618034) % 1) * this.lineU.period.value * 2;
+      // Each line's pulses start somewhere else along it, at random: an even
+      // stagger lines the pulses of neighbouring lines up into slanted streaks
+      // that look like air zigzagging, when every line runs straight.
+      let run = scatter(i) * this.lineU.period.value * 2;
       for (let p = 0; p + 4 < f.length; p += 4, at++) {
         const q = p + 4;
         a.set(f.subarray(p, q), at * 4);
@@ -430,6 +449,7 @@ export class FlowView {
   private drop(e: PointerEvent) {
     if (!this.drag || e.pointerId !== this.drag.id) return;
     this.drag = null;
+    this.exact();
     this.stage.hold(false);
     this.stage.host.style.cursor = "";
   }
@@ -498,6 +518,12 @@ export class FlowView {
 
 const clamp = (v: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, v));
 /** Every other point of a line traced in half cells: enough to look smooth. */
+/** A number from 0 to 1 that looks random but is the same for the same `i`. */
+function scatter(i: number): number {
+  let h = Math.imul(i + 0x9e3779b9, 0x85ebca6b);
+  h = Math.imul(h ^ (h >>> 13), 0xc2b2ae35);
+  return ((h ^ (h >>> 16)) >>> 0) / 4294967296;
+}
 function thin(l: Float32Array): Float32Array {
   const n = l.length / 4, m = Math.ceil((n - 1) / 2) + 1, out = new Float32Array(m * 4);
   for (let i = 0; i < m; i++) out.set(l.subarray(Math.min(n - 1, i * 2) * 4, Math.min(n - 1, i * 2) * 4 + 4), i * 4);

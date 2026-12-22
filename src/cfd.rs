@@ -1394,8 +1394,18 @@ pub fn run(
     // The grids, coarsened until they fit. Cell faces pass through the middle
     // of the body, so a symmetric body stays symmetric, and through the floor.
     let mut datum = [0, 1, 2].map(|k| (lo[k] + hi[k]) / 2.0);
+    // The road is at height 0, where the model says it is, so a floor built at
+    // its ride height keeps the air under it. A body reaching below 0 stands
+    // on the road at its lowest point instead.
+    let road = if lo[2] > 0.0 { 0.0 } else { lo[2] };
     if ground {
-        datum[2] = lo[2];
+        datum[2] = road;
+        if lo[2] - road > 0.05 {
+            notes.push(format!(
+                "The road is at height 0, {:.0} mm under the lowest point of the model.",
+                lo[2] - road
+            ));
+        }
     }
     let cells = s.cells.clamp(8, 2000) as f64;
     let mut h = longest / cells;
@@ -1713,7 +1723,7 @@ pub fn run(
                 (hi[k] + after * length).min(outer.origin[k] + (outer.n[k] as f64 - 1.5) * outer.h);
         }
         if ground {
-            v[0][2] = lo[2];
+            v[0][2] = road;
         }
     }
     let now: Vec<Vec<f32>> = levels.iter().map(|l| l.start()).collect();
@@ -1979,8 +1989,7 @@ fn trail(
         })
     };
     let ahead = |p: [f32; 3], d: [f32; 3], by: f32| -> [f32; 3] {
-        let q = std::array::from_fn(|k| p[k] + d[k] * by * f.cell);
-        wall.map_or(q, |w| w.outside(q, gap))
+        std::array::from_fn(|k| p[k] + d[k] * by * f.cell)
     };
     let mut line = Vec::new();
     let mut p = start;
@@ -2012,6 +2021,8 @@ fn trail(
         tries = 0;
         let go: [f32; 3] = std::array::from_fn(|k| (a[k] + 2.0 * b[k] + 2.0 * c[k] + d[k]) / 6.0);
         p = ahead(p, go, step);
+        // Never a step's end inside the body.
+        p = wall.map_or(p, |w| w.outside(p, gap));
         since += step;
         gone += step;
         if turn > 0.9994 {
@@ -2032,6 +2043,24 @@ fn trail(
 /// the speed over the wind speed. Unknown directions give no trails.
 pub fn streamlines(f: &Field, direction: &str, count: usize) -> Vec<Vec<[f32; 4]>> {
     streamlines_along(f, None, direction, count)
+}
+
+/// The path of the air through each of `seeds`, from where it came from to
+/// where it goes, kept outside the real surface of the body, `wall`. Each
+/// point is x, y, z in mm and the speed over the wind speed.
+pub fn paths_through(f: &Field, wall: Option<&Wall>, seeds: &[[f32; 3]]) -> Vec<Vec<[f32; 4]>> {
+    let most = (3 * (f.dims[0] + f.dims[1] + f.dims[2])) as f32 / 2.0;
+    seeds
+        .par_iter()
+        .map(|&p| {
+            let p = wall.map_or(p, |w| w.outside(p, 0.15 * f.cell));
+            let mut line = trail(f, wall, p, false, most);
+            line.reverse();
+            line.pop();
+            line.extend(trail(f, wall, p, true, most));
+            line
+        })
+        .collect()
 }
 
 /// `streamlines` kept outside the real surface of the body, `wall`.

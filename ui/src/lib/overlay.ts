@@ -16,6 +16,8 @@ const SIDES: [string, Vec3, Vec3, Vec3][] = [
 export class Overlay {
   readonly svg = document.createElementNS(NS, "svg");
   private hand = document.createElement("div");
+  /** What the svg holds now. */
+  private drawn = "";
   private at: Vec3 | null = null;
   /** The model's box, when its sizes are shown. */
   box: [Vec3, Vec3] | null = null;
@@ -123,7 +125,9 @@ export class Overlay {
       out.push(`<g class="axis-${n.toLowerCase()} cube-axis"><line x1="${from[0].toFixed(1)}" y1="${from[1].toFixed(1)}" x2="${to2[0].toFixed(1)}" y2="${to2[1].toFixed(1)}"/><text x="${(to2[0] + (to2[0] - from[0]) * 0.13).toFixed(1)}" y="${(to2[1] + (to2[1] - from[1]) * 0.13 + 3.5).toFixed(1)}">${n}</text></g>`);
     }
     out.push(`</g>`);
-    this.svg.innerHTML = out.join("");
+    // Unchanged while only the air moves: leave the page's layout alone.
+    const html = out.join("");
+    if (html !== this.drawn) { this.drawn = html; this.svg.innerHTML = html; }
     if (this.at) { const p = to(this.at); this.hand.style.transform = `translate(${p[0].toFixed(1)}px, ${p[1].toFixed(1)}px)`; }
   }
 }
