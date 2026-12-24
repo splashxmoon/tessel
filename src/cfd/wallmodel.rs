@@ -12,7 +12,8 @@
 //! What a real layer takes depends on where the air has been. Each cell that
 //! touches the body keeps a short record, handed from cell to cell along the
 //! skin with the wind: the distance run and the integrals the two classic
-//! methods need. All constants are the published ones, none is fitted here:
+//! methods need. The laws' constants are the published ones; the thresholds
+//! FRONT and WAKE, which say where a law applies, were picked here:
 //! - Smooth layer: Thwaites (1949), with White's fit for the shear. It lets
 //!   go where his lambda falls to -0.09.
 //! - Transition at a Reynolds number on the distance run, 500,000 unless
