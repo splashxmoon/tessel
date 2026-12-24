@@ -1,6 +1,7 @@
 //! The modelling language: Rhai scripts with solid-geometry functions.
 //! Scripts are sandboxed (no files, no network) and limited in run time.
 use crate::faces::{self, cross, dot, size, unit};
+use crate::files::{self, Curves};
 use crate::live;
 use crate::mesh::{Mesh, facets};
 use crate::motion::{self, Drive, Kind, Start};
@@ -45,7 +46,12 @@ const TIME_LIMIT: Duration = Duration::from_secs(60);
 
 /// A solid, and the marked pieces of the script that went into it.
 #[derive(Clone)]
-pub struct Solid(pub Arc<Manifold>, Arc<Vec<Piece>>);
+pub struct Solid(
+    pub Arc<Manifold>,
+    Arc<Vec<Piece>>,
+    /// The imported part it still is, if it was only moved, turned or sized.
+    Option<Arc<Curves>>,
+);
 
 /// One marked piece of a script where it ended up in the model.
 #[derive(Clone)]
@@ -80,11 +86,17 @@ impl Solid {
                 .map(|r| (0..3).map(|k| lin[r][k] * p.at[k]).sum::<f64>() + [d.x, d.y, d.z][r]),
             ..p.clone()
         });
-        Ok(Solid(solid(f(&self.0))?.0, Arc::new(pieces.collect())))
+        let curves = self.2.as_ref();
+        let curves = curves.map(|c| Arc::new(c.placed(lin, [d.x, d.y, d.z])));
+        Ok(Solid(
+            solid(f(&self.0))?.0,
+            Arc::new(pieces.collect()),
+            curves,
+        ))
     }
     /// A solid made from this one, its pieces still where they were.
     fn keeps(&self, m: Manifold) -> Res<Solid> {
-        Ok(Solid(solid(m)?.0, self.1.clone()))
+        Ok(Solid(solid(m)?.0, self.1.clone(), None))
     }
     fn with(&self, other: &Solid, op: OpType) -> Res<Solid> {
         let out = solid(self.0.boolean(&other.0, op))?;
@@ -97,7 +109,7 @@ impl Solid {
             ..p.clone()
         });
         let all = self.1.iter().cloned().chain(theirs).take(MOST_PIECES);
-        Ok(Solid(out.0, Arc::new(all.collect())))
+        Ok(Solid(out.0, Arc::new(all.collect()), None))
     }
 }
 fn turn(a: Turn, b: Turn) -> Turn {
@@ -150,6 +162,8 @@ pub struct Model {
     pub parts: Vec<Part>,
     /// Each part as the kernel has it, in the same order.
     pub solids: Vec<Arc<Manifold>>,
+    /// The imported part that each part still is, in the same order.
+    pub curves: Vec<Option<Arc<Curves>>>,
     pub solid: Arc<Manifold>,
     pub mesh: Mesh,
     pub params: Vec<Param>,
@@ -204,7 +218,7 @@ fn solid(m: Manifold) -> Res<Solid> {
             m.status()
         ));
     }
-    Ok(Solid(Arc::new(m), Arc::default()))
+    Ok(Solid(Arc::new(m), Arc::default(), None))
 }
 fn sketch(c: CrossSection) -> Sketch {
     Sketch(Arc::new(c), None)
@@ -279,6 +293,7 @@ fn gather(list: Array, f: impl Fn(&[Manifold]) -> Manifold) -> Res<Solid> {
     Ok(Solid(
         solid(f(&all))?.0,
         Arc::new(pieces.take(MOST_PIECES).collect()),
+        None,
     ))
 }
 /// Copies of a solid, each put somewhere else, joined into one.
@@ -1083,6 +1098,25 @@ fn engine(state: Arc<Mutex<State>>, set: HashMap<String, f64>, cancel: Arc<Atomi
     // 10 / 4 is 2.5 here: whole-number division is a trap when modelling.
     e.set_fast_operators(false);
     e.register_fn("/", |a: i64, b: i64| a as f64 / b as f64);
+    // CAD files opened in the app. Scripts never read the disk themselves.
+    for one in [false, true] {
+        let stop = cancel.clone();
+        let take = move |file: &str, part: Option<&str>| -> Res<Solid> {
+            let (all, curves) = files::part(file, part, &stop).or_else(err)?;
+            let all: Vec<Manifold> = all.iter().map(|m| (**m).clone()).collect();
+            let mut s = solid(match all.as_slice() {
+                [m] => m.clone(),
+                _ => Manifold::batch_boolean(&all, OpType::Add),
+            })?;
+            s.2 = curves.map(Arc::new);
+            Ok(s)
+        };
+        if one {
+            e.register_fn("import_part", move |f: &str, p: &str| take(f, Some(p)));
+        } else {
+            e.register_fn("import_part", move |f: &str| take(f, None));
+        }
+    }
     let start = Instant::now();
     e.on_progress(move |_| {
         (cancel.load(Ordering::Relaxed) || start.elapsed() > TIME_LIMIT)
@@ -1259,7 +1293,7 @@ fn engine(state: Arc<Mutex<State>>, set: HashMap<String, f64>, cancel: Arc<Atomi
             lin: STILL,
             at: [0.0; 3],
         });
-        Dynamic::from(Solid(s.0, Arc::new(all)))
+        Dynamic::from(Solid(s.0, Arc::new(all), s.2))
     });
     e.on_print(move |s| {
         let mut st = state.lock().unwrap();
@@ -2225,6 +2259,7 @@ fn run(
     let (src, rolled) = features::cut(src, upto);
     let state = Arc::new(Mutex::new(State::default()));
     state.lock().unwrap().extra.rolled = rolled;
+    files::ready(src, &cancel);
     NOTES.take();
     let e = engine(state.clone(), set.clone(), cancel);
     let mut scope = Scope::new();
@@ -2328,6 +2363,7 @@ pub fn build_upto(
         Arc::new(Manifold::batch_boolean(&all, OpType::Add))
     };
     let solids = st.parts.iter().map(|p| p.2.0.clone()).collect();
+    let curves = st.parts.iter().map(|p| p.2.2.clone()).collect();
     let aids = st.aids;
     let made = st.made;
     let parts = st
@@ -2349,6 +2385,7 @@ pub fn build_upto(
     Ok(Model {
         parts,
         solids,
+        curves,
         mesh: Mesh::from_solid(&whole),
         solid: whole,
         params: st.params,
@@ -2374,6 +2411,7 @@ impl Model {
         Cow::Owned(Model {
             parts: keep.iter().map(|i| self.parts[*i].clone()).collect(),
             solids,
+            curves: keep.iter().map(|i| self.curves[*i].clone()).collect(),
             mesh: Mesh::from_solid(&whole),
             solid: whole,
             params: self.params.clone(),
@@ -2398,6 +2436,7 @@ const TONES: [[u8; 3]; 6] = [
 /// The solids standing after an unfinished script, and which one its last
 /// statement worked on. Sketches show as thin plates.
 pub fn preview(src: &str, cancel: Arc<AtomicBool>) -> Result<(Vec<Part>, Option<usize>), String> {
+    files::ready(src, &cancel);
     let state = Arc::new(Mutex::new(State::default()));
     let e = engine(state.clone(), HashMap::new(), cancel);
     let mut scope = Scope::new();

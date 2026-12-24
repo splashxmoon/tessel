@@ -373,56 +373,108 @@ fn shell(o: &mut Out, s: &Shell) -> usize {
     o.add(format!("CLOSED_SHELL('',({}))", refs(&made)))
 }
 
+const FLAT: &str = "Faces are flat: curved surfaces are approximated by facets";
+#[cfg(feature = "exact")]
+const TRUE: &str = "Faces are exact: curved surfaces are true curves";
+
+/// The solids written so far, each with its colour.
+type Made = Vec<(usize, [u8; 3])>;
+
 /// The whole model as one STEP file, each part a named, coloured solid.
 pub fn step(parts: &[Part], name: &str) -> Vec<u8> {
-    let says = "Faces are flat: curved surfaces are approximated by facets";
-    let made = file(name, says, "1.E-04", |o| {
+    let made = file(name, "1.E-04", |o| {
         let mut made = Vec::new();
-        for part in parts {
-            let all = shells(part);
-            let (outer, voids): (Vec<Shell>, Vec<Shell>) =
-                all.into_iter().partition(|s| s.volume() >= 0.0);
-            // Each hollow goes in the smallest solid around it.
-            let mut inside: Vec<Vec<Shell>> = outer.iter().map(|_| Vec::new()).collect();
-            for h in voids {
-                let (lo, hi) = h.bounds();
-                let around = (0..outer.len())
-                    .filter(|&i| {
-                        let (a, b) = outer[i].bounds();
-                        (0..3).all(|k| a[k] <= lo[k] && hi[k] <= b[k])
-                    })
-                    .min_by(|&i, &j| outer[i].volume().total_cmp(&outer[j].volume()));
-                if let Some(i) = around {
-                    inside[i].push(h.flipped());
-                }
-            }
-            let many = outer.len() > 1;
-            for (k, (s, holes)) in outer.iter().zip(inside).enumerate() {
-                let label = if many {
-                    format!("{} {}", text(&part.name), k + 1)
-                } else {
-                    text(&part.name)
-                };
-                let sh = shell(o, s);
-                let solid = if holes.is_empty() {
-                    o.add(format!("MANIFOLD_SOLID_BREP('{label}',#{sh})"))
-                } else {
-                    let hs: Vec<usize> = holes
-                        .iter()
-                        .map(|h| {
-                            let c = shell(o, h);
-                            o.add(format!("ORIENTED_CLOSED_SHELL('',*,#{c},.F.)"))
-                        })
-                        .collect();
-                    o.add(format!("BREP_WITH_VOIDS('{label}',#{sh},({}))", refs(&hs)))
-                };
-                made.push((solid, part.color));
-            }
-        }
-        Ok(made)
+        parts.iter().for_each(|p| flat(o, p, &mut made));
+        Ok((made, FLAT.into()))
     });
     // Nothing above can fail.
     made.unwrap_or_default()
+}
+
+/// A model as a STEP file, and which of its parts have true curves in it:
+/// those that are imported parts, unchanged. The others are flat facets.
+pub fn model(m: &crate::script::Model, name: &str) -> (Vec<u8>, Vec<bool>) {
+    #[cfg(feature = "exact")]
+    {
+        // Opened before anything is written: one that fails goes in as facets.
+        let shapes: Vec<_> = m
+            .curves
+            .iter()
+            .map(|c| c.as_ref().filter(|c| c.exact()))
+            .map(|c| c.and_then(|c| c.shape().and_then(|s| s.step_files()).ok()))
+            .collect();
+        let exact: Vec<bool> = shapes.iter().map(Option::is_some).collect();
+        let n = exact.iter().filter(|e| **e).count();
+        if n > 0 {
+            let says = if n == exact.len() {
+                TRUE.to_string()
+            } else {
+                let names = m.parts.iter().zip(&exact).filter(|p| !p.1);
+                let names: Vec<_> = names.map(|p| text(&p.0.name)).collect();
+                format!(
+                    "{n} of {} parts are exact, with true curves. Curved surfaces are approximated by facets in: {}",
+                    exact.len(),
+                    names.join(", ")
+                )
+            };
+            let fine = if n == exact.len() { "1.E-06" } else { "1.E-04" };
+            let made = file(name, fine, |o| {
+                let mut made = Vec::new();
+                for (part, files) in m.parts.iter().zip(&shapes) {
+                    match files {
+                        Some(f) => curved(o, &part.name, part.color, f, &mut made)?,
+                        None => flat(o, part, &mut made),
+                    }
+                }
+                Ok((made, says))
+            });
+            if let Ok(d) = made {
+                return (d, exact);
+            }
+        }
+    }
+    (step(&m.parts, name), vec![false; m.parts.len()])
+}
+
+fn flat(o: &mut Out, part: &Part, made: &mut Made) {
+    let all = shells(part);
+    let (outer, voids): (Vec<Shell>, Vec<Shell>) = all.into_iter().partition(|s| s.volume() >= 0.0);
+    // Each hollow goes in the smallest solid around it.
+    let mut inside: Vec<Vec<Shell>> = outer.iter().map(|_| Vec::new()).collect();
+    for h in voids {
+        let (lo, hi) = h.bounds();
+        let around = (0..outer.len())
+            .filter(|&i| {
+                let (a, b) = outer[i].bounds();
+                (0..3).all(|k| a[k] <= lo[k] && hi[k] <= b[k])
+            })
+            .min_by(|&i, &j| outer[i].volume().total_cmp(&outer[j].volume()));
+        if let Some(i) = around {
+            inside[i].push(h.flipped());
+        }
+    }
+    let many = outer.len() > 1;
+    for (k, (s, holes)) in outer.iter().zip(inside).enumerate() {
+        let label = if many {
+            format!("{} {}", text(&part.name), k + 1)
+        } else {
+            text(&part.name)
+        };
+        let sh = shell(o, s);
+        let solid = if holes.is_empty() {
+            o.add(format!("MANIFOLD_SOLID_BREP('{label}',#{sh})"))
+        } else {
+            let hs: Vec<usize> = holes
+                .iter()
+                .map(|h| {
+                    let c = shell(o, h);
+                    o.add(format!("ORIENTED_CLOSED_SHELL('',*,#{c},.F.)"))
+                })
+                .collect();
+            o.add(format!("BREP_WITH_VOIDS('{label}',#{sh},({}))", refs(&hs)))
+        };
+        made.push((solid, part.color));
+    }
 }
 
 /// An exact shape with the name and colour it goes into the file with.
@@ -436,55 +488,65 @@ pub struct Exact<'a> {
 /// The same file for exact shapes: cylinders stay cylinders and curves curves.
 #[cfg(feature = "exact")]
 pub fn exact(parts: &[Exact], name: &str) -> Result<Vec<u8>, String> {
-    use crate::brep::part21::File;
-    let says = "Faces are exact: curved surfaces are true curves";
-    file(name, says, "1.E-06", |o| {
+    file(name, "1.E-06", |o| {
         let mut made = Vec::new();
-        for part in parts {
-            let files = part.shape.step_files()?;
-            for (k, data) in files.iter().enumerate() {
-                // The engine writes each solid as a file of its own. Only the
-                // solid is taken from it, and numbered on from here.
-                let f = File::parse(data, &std::sync::atomic::AtomicBool::new(false))?;
-                let kinds = ["MANIFOLD_SOLID_BREP", "BREP_WITH_VOIDS"];
-                let [solid] = kinds.map(|k| f.all(k)).concat()[..] else {
-                    return Err(format!("\"{}\" did not become one solid", part.name));
-                };
-                let all = f.closure(&[solid])?;
-                let to = all.iter().zip(o.n as u64 + 1..).map(|(i, n)| (*i, n));
-                let to: HashMap<u64, u64> = to.collect();
-                for i in &all {
-                    let mut line = Vec::new();
-                    f.copy(*i, &to, &mut line);
-                    let mut line = String::from_utf8_lossy(&line).into_owned();
-                    if *i == solid {
-                        let label = if files.len() > 1 {
-                            format!("{} {}", text(part.name), k + 1)
-                        } else {
-                            text(part.name)
-                        };
-                        // The name is its first value; the engine leaves it empty.
-                        let (a, b) = (line.find('\''), line.find(','));
-                        let (Some(a), Some(b)) = (a, b) else {
-                            return Err("the engine wrote a solid without a name".into());
-                        };
-                        line.replace_range(a..b, &format!("'{label}'"));
-                    }
-                    o.add(line.trim());
-                }
-                made.push((to[&solid] as usize, part.color));
-            }
+        for p in parts {
+            curved(o, p.name, p.color, &p.shape.step_files()?, &mut made)?;
         }
-        Ok(made)
+        Ok((made, TRUE.into()))
     })
 }
 
-/// A file around the solids that `solids` writes, given their colours.
+/// An exact shape as the engine wrote it, each solid in a file of its own.
+#[cfg(feature = "exact")]
+fn curved(
+    o: &mut Out,
+    name: &str,
+    color: [u8; 3],
+    files: &[Vec<u8>],
+    made: &mut Made,
+) -> Result<(), String> {
+    use crate::brep::part21::File;
+    for (k, data) in files.iter().enumerate() {
+        // The engine writes each solid as a file of its own. Only the
+        // solid is taken from it, and numbered on from here.
+        let f = File::parse(data, &std::sync::atomic::AtomicBool::new(false))?;
+        let kinds = ["MANIFOLD_SOLID_BREP", "BREP_WITH_VOIDS"];
+        let [solid] = kinds.map(|k| f.all(k)).concat()[..] else {
+            return Err(format!("\"{}\" did not become one solid", name));
+        };
+        let all = f.closure(&[solid])?;
+        let to = all.iter().zip(o.n as u64 + 1..).map(|(i, n)| (*i, n));
+        let to: HashMap<u64, u64> = to.collect();
+        for i in &all {
+            let mut line = Vec::new();
+            f.copy(*i, &to, &mut line);
+            let mut line = String::from_utf8_lossy(&line).into_owned();
+            if *i == solid {
+                let label = if files.len() > 1 {
+                    format!("{} {}", text(name), k + 1)
+                } else {
+                    text(name)
+                };
+                // The name is its first value; the engine leaves it empty.
+                let (a, b) = (line.find('\''), line.find(','));
+                let (Some(a), Some(b)) = (a, b) else {
+                    return Err("the engine wrote a solid without a name".into());
+                };
+                line.replace_range(a..b, &format!("'{label}'"));
+            }
+            o.add(line.trim());
+        }
+        made.push((to[&solid] as usize, color));
+    }
+    Ok(())
+}
+
+/// A file around the solids that `solids` writes, and what it says of them.
 fn file(
     name: &str,
-    says: &str,
     fine: &str,
-    solids: impl FnOnce(&mut Out) -> Result<Vec<(usize, [u8; 3])>, String>,
+    solids: impl FnOnce(&mut Out) -> Result<(Made, String), String>,
 ) -> Result<Vec<u8>, String> {
     let name = text(name);
     let mut o = Out {
@@ -521,7 +583,7 @@ fn file(
     let x = o.add("DIRECTION('',(1.,0.,0.))");
     let world = o.add(format!("AXIS2_PLACEMENT_3D('',#{zero},#{z},#{x})"));
     let mut styles = Vec::new();
-    let made = solids(&mut o)?;
+    let (made, says) = solids(&mut o)?;
     for (solid, color) in &made {
         let [r, g, b] = color.map(|c| real(c as f64 / 255.0));
         let c = o.add(format!("COLOUR_RGB('',{r},{g},{b})"));

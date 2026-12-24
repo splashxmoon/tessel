@@ -486,21 +486,22 @@ impl Stored {
         Stored { data, place }
     }
 
+    /// The same shape, moved to a place inside `outer`.
+    pub(crate) fn within(&self, outer: &Place) -> Stored {
+        Stored {
+            data: self.data.clone(),
+            place: self.place.within(outer),
+        }
+    }
+
     pub fn open(&self) -> Result<Shape, String> {
         let mut data = self.data.as_slice();
         let solids = engine("opening the shape", || Solid::read_brep(&mut data))?;
         let p = &self.place;
-        // Turned, mirrored and sized alike in every direction, or not at all.
         let col = |c: usize| DVec3::new(p.lin[0][c], p.lin[1][c], p.lin[2][c]);
         let (x, y, mut z) = (col(0), col(1), col(2));
         let k = x.length();
-        let even = [y.length(), z.length()]
-            .iter()
-            .all(|l| (l / k - 1.0).abs() < 1e-6)
-            && [x.dot(y), y.dot(z), z.dot(x)]
-                .iter()
-                .all(|d| d.abs() < 1e-6 * k * k);
-        if !(k > 0.0 && even) {
+        if !p.even() {
             return Err("it is stretched, which an exact shape can't be".into());
         }
         let mirrored = p.mirrors();

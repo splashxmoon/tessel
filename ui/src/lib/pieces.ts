@@ -33,7 +33,7 @@ export type Chain = { base: Span & { text: string; fn: string | null; args: Arg[
 export type Placed = { id: number; part: number; within: number | null; cut: boolean; min: V3; max: V3; volume: number; lin: [V3, V3, V3]; at: V3 };
 
 export const NAMES: Record<string, string> = {
-  box: "Box", rounded_box: "Rounded box", soft_box: "Soft box", cylinder: "Cylinder", cone: "Cone", tube: "Tube", sphere: "Sphere", torus: "Ring", wedge: "Wedge", pyramid: "Pyramid", spring: "Spring",
+  box: "Box", import_part: "CAD part", rounded_box: "Rounded box", soft_box: "Soft box", cylinder: "Cylinder", cone: "Cone", tube: "Tube", sphere: "Sphere", torus: "Ring", wedge: "Wedge", pyramid: "Pyramid", spring: "Spring",
   screw_thread: "Thread", gyroid: "Lattice", hull: "Hull", union: "Group", loft: "Loft", circle: "Round bar", rect: "Bar", rounded_rect: "Bar", polygon: "Profile", svg: "Logo", text: "Text", gear: "Gear", naca: "Wing",
 };
 /** What each function's numbers mean, for the fields. */

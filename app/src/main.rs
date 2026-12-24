@@ -47,20 +47,23 @@ async fn pick_save(app: AppHandle, name: String) -> Result<Option<PathBuf>, Stri
     .await
 }
 
+const CAD: &[&str] = &["step", "stp", "stl", "3mf"];
+
 #[tauri::command]
 async fn pick_open(app: AppHandle, kind: String) -> Result<Option<PathBuf>, String> {
     away(move || {
+        let (name, ends): (&str, &[&str]) = match kind.as_str() {
+            "dxf" => ("Drawing", &["dxf"]),
+            "cad" => ("STEP, STL or 3MF", CAD),
+            _ => (
+                "Tessel model or CAD file",
+                &["rhai", "step", "stp", "stl", "3mf"],
+            ),
+        };
         let p = app
             .dialog()
             .file()
-            .add_filter(
-                if kind == "dxf" {
-                    "Drawing"
-                } else {
-                    "Tessel model"
-                },
-                &[&kind],
-            )
+            .add_filter(name, ends)
             .blocking_pick_file();
         Ok(p.and_then(|p| p.into_path().ok()))
     })

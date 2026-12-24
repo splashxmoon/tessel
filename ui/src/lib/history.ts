@@ -29,7 +29,7 @@ const WORDS = new Set("let const fn if else for in while loop do until return br
 const JOINTS = new Set("fix hinge slider cylindrical ball weld planar joint_limits joint_friction joint_spring drive motor servo push push_on twist_on contact start_speed launch gravity mass_of loose no_contact gears belt rack".split(" "));
 const CHECKS = new Set(["check", "print", "not_printed", "made_of", "turns", "redo", "drop_part", "rename_part"]);
 /** Calls whose first word is a part's name, or whose words are only words. */
-const PLAIN = new Set(["param", "count", "text", "svg", "print", "check", "ref_plane", "ref_axis", "bearing", "screw_hole", "configurations"]);
+const PLAIN = new Set(["import_part", "param", "count", "text", "svg", "print", "check", "ref_plane", "ref_axis", "bearing", "screw_hole", "configurations"]);
 /** What changes a list or a solid where it stands. */
 const TOUCH = new Set(["push", "insert", "append", "remove", "pop", "shift", "truncate", "clear", "retain", "drain", "sort", "reverse"]);
 
