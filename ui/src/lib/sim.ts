@@ -9,13 +9,20 @@ export const TESTS = [
   { id: "motion", label: "Motion", about: "How its parts move, and what each motor must give" },
   { id: "flow", label: "Airflow", about: "How hard air or water pushes on it" },
   { id: "engine", label: "Engine", about: "What a jet engine or ducted fan gives, from the shape of its parts" },
-  { id: "stress", label: "Stress", about: "Whether it holds, and how far it bends" },
+  { id: "stress", label: "Stress", about: "Whether it holds, gets hot, rings or folds" },
 ] as const;
 export type TestId = (typeof TESTS)[number]["id"];
 export const isTest = (mode: string): mode is TestId => TESTS.some((t) => t.id === mode);
 
 /** The tests the core runs one way: started, stopped and told of alike. Not all have a place of their own above. */
-export type SimId = "motion" | "engine";
+export type SimId = "motion" | "engine" | "heat" | "shake" | "buckle";
+/** What one is doing while it runs, and the tab it shows in. */
+export const SIMS: Record<SimId, { what: string; tab: TestId }> = {
+  motion: { what: "Working out the movement", tab: "motion" }, engine: { what: "Working out the engine", tab: "engine" },
+  heat: { what: "Working out the heat", tab: "stress" }, shake: { what: "Finding how it shakes", tab: "stress" }, buckle: { what: "Checking if it folds", tab: "stress" },
+};
+/** The first one at work. */
+export const atWork = (sims: Record<SimId, SimPoll>): SimId | undefined => (Object.keys(SIMS) as SimId[]).find((k) => sims[k]?.running);
 /** How one stands. Its report is long, so it is fetched once for every `rev`. */
 export type SimPoll = { running: boolean; progress: number; error: string | null; rev: number; done: boolean; /** Whether the answer is about the model on show. */ fits: boolean; ask: unknown };
 
@@ -45,7 +52,7 @@ export const moved = (mm: number) => (Math.abs(mm) < 0.01 && mm !== 0 ? `${figur
 /** As the core reads them: Rust enums, so a lone name or a name with its values. */
 export type Hold = "Floor" | { Box: { lo: Vec3; hi: Vec3 } };
 export type Load = { Force: { at: Vec3; newtons: Vec3; spread_mm: number } } | { Weight: { g: number } };
-export type StressAsk = { part: string; material: string; holds: Hold[]; loads: Load[]; wind: boolean; /** Seconds into the movement: what the part bears then. */ moment?: number; detail: string };
+export type StressAsk = { part: string; material: string; holds: Hold[]; loads: Load[]; wind: boolean; /** Seconds into the movement: what the part bears then. */ moment?: number; /** Add what the last heat run does. */ heat?: boolean; detail: string };
 export type StressReport = {
   max_move_mm: number; max_move_at: Vec3; max_stress_mpa: number; max_stress_at: Vec3; safety: number;
   load_n: Vec3; held_n: Vec3; grid: Vec3; cell_mm: number; steps: number; settled: boolean; seconds: number; notes: string[];
@@ -63,8 +70,8 @@ export type HoldPick = { id: number; lo: Vec3; hi: Vec3 };
 /** A push on a face: which way it goes is kept as a choice, so the face's own direction stays. */
 export type Way = "in" | "out" | "+x" | "-x" | "+y" | "-y" | "+z" | "-z";
 export type PushPick = { id: number; at: Vec3; n: Vec3; newtons: number; way: Way; spread: number };
-export type StressSetup = { part: string; material: string; floor: boolean; holds: HoldPick[]; pushes: PushPick[]; weight: boolean; wind: boolean; /** Taken from the movement at this many seconds, or not. */ moment: number | null; detail: string };
-export const STRESS: StressSetup = { part: "", material: "", floor: false, holds: [], pushes: [], weight: false, wind: false, moment: null, detail: "normal" };
+export type StressSetup = { part: string; material: string; floor: boolean; holds: HoldPick[]; pushes: PushPick[]; weight: boolean; wind: boolean; heat: boolean; /** Taken from the movement at this many seconds, or not. */ moment: number | null; detail: string };
+export const STRESS: StressSetup = { part: "", material: "", floor: false, holds: [], pushes: [], weight: false, wind: false, heat: false, moment: null, detail: "normal" };
 
 /** The box round a face, which is what the solver holds. */
 export function holdOf(id: number, s: Pick<Spot, "pts">): HoldPick {
@@ -87,7 +94,7 @@ export function direction(p: PushPick): Vec3 {
 /** What the core is asked, from what was picked. */
 export function askOf(s: StressSetup): StressAsk {
   return {
-    part: s.part, material: s.material, wind: s.wind, detail: s.detail, ...(s.moment === null ? {} : { moment: s.moment }),
+    part: s.part, material: s.material, wind: s.wind, detail: s.detail, ...(s.moment === null ? {} : { moment: s.moment }), ...(s.heat ? { heat: true } : {}),
     holds: [...(s.floor ? ["Floor" as const] : []), ...s.holds.map(({ lo, hi }) => ({ Box: { lo, hi } }))],
     loads: [...s.pushes.map((p) => ({ Force: { at: p.at, newtons: direction(p).map((v) => +(v * p.newtons).toFixed(6)) as Vec3, spread_mm: p.spread } })), ...(s.weight && s.moment === null ? [{ Weight: { g: 1 } }] : [])],
   };
@@ -95,7 +102,51 @@ export function askOf(s: StressSetup): StressAsk {
 /** What is still missing before a check can run, or null. */
 export const missing = (s: StressSetup) =>
   // A part of a machine is held by the parts round it, and what they do to it is in the loads.
-  s.moment !== null ? (s.part ? null : "Choose which part to take out of the movement.") : !s.floor && !s.holds.length ? "Choose where the part is held first." : !s.pushes.length && !s.weight && !s.wind ? "Choose what pushes on it." : null;
+  s.moment !== null ? (s.part ? null : "Choose which part to take out of the movement.") : !s.floor && !s.holds.length ? "Choose where the part is held first." : !s.pushes.length && !s.weight && !s.wind && !s.heat ? "Choose what pushes on it." : null;
+
+/** What the Stress tab looks at: each has a sum of its own, on the same part. */
+export type Look = "load" | "heat" | "shake" | "buckle";
+export const LOOKS: { value: Look; label: string }[] = [{ value: "load", label: "Load" }, { value: "heat", label: "Heat" }, { value: "shake", label: "Vibration" }, { value: "buckle", label: "Folding" }];
+
+/** Vibration: a part that turns, so that the speeds to avoid are found too. */
+export type Turns = { axis: "x" | "y" | "z"; rpm: number; nudges: number };
+const along = (a: Turns["axis"]): Vec3 => [+(a === "x"), +(a === "y"), +(a === "z")];
+export const shakeAsk = (s: StressSetup, turns: Turns | null, centre: Vec3) => ({ ...askOf({ ...s, wind: false }), ...(turns ? { turning: { axis: along(turns.axis), centre_mm: centre, rpm: turns.rpm, ...(turns.nudges > 2 ? { nudges: turns.nudges } : {}) } } : {}) });
+/** What is still missing before one of them can run, or null. */
+export const lacking = (look: Look, s: StressSetup, h: HeatSetup): string | null => {
+  if (look === "load") return missing(s);
+  if (look === "heat") return !h.watts && !h.spots.length ? "Choose what warms it first." : h.air === "none" && !h.dull && !h.spots.some((x) => x.kind === "kept") ? "Choose where the heat can leave." : null;
+  if (look === "buckle") return !s.floor && !s.holds.length ? "Choose where the part is held first." : missing({ ...s, wind: false });
+  return s.moment !== null && !s.part ? "Choose which part to take out of the movement." : null;
+};
+
+/** A face that heat goes in through, or that is kept at a temperature. */
+export type HeatSpot = HoldPick & { area: number; kind: "watts" | "kept"; value: number };
+/** Heat made in the part, what cools it, and for how long. */
+export type HeatSetup = { watts: number; spots: HeatSpot[]; air: "still" | "fan" | "water" | "none"; around: number; dull: boolean; minutes: number | null };
+export const HEAT: HeatSetup = { watts: 0, spots: [], air: "still", around: 25, dull: false, minutes: null };
+/** How much heat what runs along it takes away, W for each m² and degree. Middling figures: real ones are easily a third off. */
+export const FILMS = { still: 8, fan: 50, water: 1000, none: 0 };
+export function heatAsk(s: StressSetup, h: HeatSetup) {
+  // Just over the face, so that rounding leaves none of it out.
+  const on = (x: HeatSpot) => ({ Box: { lo: x.lo.map((v) => v - 0.02), hi: x.hi.map((v) => v + 0.02) } });
+  return {
+    part: s.part, material: s.material, detail: s.detail, watts: h.watts, start_c: h.around, ...(h.minutes === null ? {} : { seconds: h.minutes * 60 }),
+    surfaces: [
+      ...h.spots.map((x) => (x.kind === "kept" ? { Fixed: { on: on(x), celsius: x.value } } : { Flux: { on: on(x), w_m2: (x.value / x.area) * 1e6 } })),
+      ...(h.air === "none" ? [] : [{ Film: { on: "All", w_m2k: FILMS[h.air], celsius: h.around } }]),
+      ...(h.dull ? [{ Radiate: { on: "All", emissivity: 0.9, celsius: h.around } }] : []),
+    ],
+  };
+}
+
+/** The heat a run was meant to put in, W, while what is chosen is still what it was asked. */
+export function heatMeant(ask: unknown, h: HeatSetup): number | undefined {
+  const a = ask as { watts?: number; surfaces?: { Flux?: { w_m2: number } }[] } | null, warm = h.spots.filter((x) => x.kind === "watts");
+  const was = (a?.surfaces ?? []).flatMap((x) => (x.Flux ? [x.Flux.w_m2] : []));
+  const same = a?.watts === h.watts && was.length === warm.length && warm.every((x, i) => Math.abs((x.value / x.area) * 1e6 / was[i] - 1) < 1e-6);
+  return same ? h.watts + warm.reduce((n, x) => n + x.value, 0) : undefined;
+}
 
 /** What the safety factor means. The same steps as the core tells an agent. */
 export function safetyWords(safety: number): { level: "bad" | "warn" | "good"; title: string; about: string } {

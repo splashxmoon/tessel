@@ -704,7 +704,7 @@ impl App {
             }
             return Ok(out);
         }
-        if simulate::KINDS.contains(&name) {
+        if simulate::KINDS.contains(&name.split('.').next().unwrap_or(name)) {
             return self.lab.bin(name);
         }
         match name {

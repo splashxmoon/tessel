@@ -1,3 +1,4 @@
+import { atWork, SIMS } from "@/lib/sim";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { DropdownMenu, type DropdownMenuItem } from "@/components/ui/dropdown-menu";
 import { IconButton } from "@/components/ui/icon-button";
@@ -116,7 +117,8 @@ export function LiveBar({ poll, name, items, onStop }: { poll: Poll; name: strin
   const [began] = useState(Date.now), [, tick] = useState(0);
   useEffect(() => { const t = setInterval(() => tick((n) => n + 1), 1000); return () => clearInterval(t); }, []);
   const c = poll.chat, step = items.findLast((i) => i.kind === "step" && i.state === "running");
-  const test = poll.flow.running ? { what: "Running the wind tunnel", at: poll.flow.progress } : poll.stress.running ? { what: "Checking the stress", at: poll.stress.progress } : poll.sims.motion.running ? { what: "Working out the movement", at: poll.sims.motion.progress } : poll.sims.engine.running ? { what: "Working out the engine", at: poll.sims.engine.progress } : null, drawing = c.kind === "draft";
+  const busy = atWork(poll.sims);
+  const test = poll.flow.running ? { what: "Running the wind tunnel", at: poll.flow.progress } : poll.stress.running ? { what: "Checking the stress", at: poll.stress.progress } : busy ? { what: SIMS[busy].what, at: poll.sims[busy].progress } : null, drawing = c.kind === "draft";
   const what = test ? test.what : c.live ? "Building" : drawing ? "Drawing" : step ? step.name! : c.status || "Working";
   const line = test ? `${Math.round(test.at * 100)}%` : c.live ? c.live.line : drawing ? c.sketching.trimEnd().split("\n").at(-1) : step?.summary;
   return (

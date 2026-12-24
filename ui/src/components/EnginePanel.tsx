@@ -60,7 +60,7 @@ function EngineResult({ r, limits, away }: { r: EngineReport; limits: string[]; 
   return (
     <Section id="engine-result" title="Result">
       {noThrust ? <Withheld what="Thrust" why={noThrust} /> : <div className="pull"><b>{said(r.thrust_n)}</b><p>of thrust: the push it gives{r.rpm !== null && !no("rpm") && `, at ${Math.round(r.rpm).toLocaleString("en")} turns a minute`}.</p></div>}
-      {r.warnings.map((w) => <Notice key={w} level="warn">{w}</Notice>)}
+      {r.warnings.map((w) => <Notice key={w} level="warn">{w[0].toUpperCase() + w.slice(1)}{/[.!?]$/.test(w) ? "" : "."}</Notice>)}
       {/* How it did against real engines goes with the figures, not under a fold. */}
       {limits.slice(0, away ? 2 : 1).map((l) => <Notice key={l} level="warn">{l}</Notice>)}
       <dl className="facts">
@@ -175,7 +175,7 @@ function Rows({ r }: { r: EngineReport }) {
             <div><dt>Tip speed</dt><dd>Mach {x.tip_mach.toFixed(2)}</dd></div>
             <div><dt>Efficiency</dt><dd>{figure(x.efficiency * 100)}%</dd></div>
           </dl>
-          {x.warnings.map((w) => <Notice key={w} level="warn">{w}</Notice>)}
+          {x.warnings.map((w) => <Notice key={w} level="warn">{w[0].toUpperCase() + w.slice(1)}</Notice>)}
         </div>
       ))}
     </>

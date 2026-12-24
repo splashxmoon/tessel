@@ -62,3 +62,24 @@ test("a part taken out of the movement needs no holds and brings its weight alon
   assert.equal(S.askOf({ ...s, part: "rod" }).moment, 0.25);
   assert.ok(!("moment" in S.askOf(S.STRESS)));
 });
+
+test("heat goes in through a face by its size, and says when that is what was asked", () => {
+  const spot = { ...S.holdOf(1, face), area: 200, kind: "watts" as const, value: 10 }, h = { ...S.HEAT, spots: [spot, { ...spot, id: 2, kind: "kept" as const, value: 30 }] };
+  const ask = S.heatAsk(S.STRESS, h) as { surfaces: Record<string, { w_m2: number; celsius: number }>[]; seconds?: number };
+  assert.equal(ask.surfaces[0].Flux.w_m2, 50000);
+  assert.equal(ask.surfaces[1].Fixed.celsius, 30);
+  assert.deepEqual([ask.surfaces.length, ask.seconds], [3, undefined]);
+  assert.equal(S.heatMeant(ask, h), 10);
+  assert.equal(S.heatMeant(ask, { ...h, spots: [{ ...spot, value: 20 }] }), undefined);
+  assert.match(S.lacking("heat", S.STRESS, S.HEAT)!, /warms/);
+  assert.match(S.lacking("heat", S.STRESS, { ...S.HEAT, watts: 5, air: "none" })!, /leave/);
+});
+
+test("vibration needs no load, folding needs a hold and a push", () => {
+  assert.equal(S.lacking("shake", S.STRESS, S.HEAT), null);
+  assert.match(S.lacking("buckle", { ...S.STRESS, moment: 0.1, part: "rod" }, S.HEAT)!, /held/);
+  assert.match(S.lacking("buckle", { ...S.STRESS, floor: true, wind: true }, S.HEAT)!, /pushes/);
+  const ask = S.shakeAsk({ ...S.STRESS, wind: true }, { axis: "y", rpm: 900, nudges: 5 }, [1, 2, 3]);
+  assert.equal(ask.wind, false);
+  assert.deepEqual(ask.turning, { axis: [0, 1, 0], centre_mm: [1, 2, 3], rpm: 900, nudges: 5 });
+});

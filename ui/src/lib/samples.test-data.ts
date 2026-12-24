@@ -34,4 +34,4 @@ export const engine: Extract<EngineState, EngineAnswer> = {
 export const modes = { hz: [212, 640, 1310], notes: [], withheld: [], seconds: 4 };
 export const campbell = { rpm: [0, 6000, 12000], hz: [[212, 640], [220, 645], [241, 655]], crossings: [{ mode: 0, order: 1, rpm: 13100, hz: 218 }], notes: [], withheld: [], seconds: 9 };
 export const buckling = { factor: 0.62, notes: [], withheld: [], seconds: 5 };
-export const heat = { max_c: 86.4, min_c: 21, in_w: 5, out_w: 4.98, history: [[0, 20, 20, 20], [60, 20.4, 40, 70], [300, 21, 52, 86.4]] as [number, number, number, number][], settled: true, seconds: 3, notes: [], withheld: [] };
+export const heat = { max_c: 86.4, max_at: [0, 0, 5] as [number, number, number], parts: [0], what: "sink", material: "6061", after_s: 300, min_c: 21, in_w: 5, out_w: 4.98, history: [[0, 20, 20, 20], [60, 20.4, 40, 70], [300, 21, 52, 86.4]] as [number, number, number, number][], settled: true, seconds: 3, notes: [], withheld: [] };

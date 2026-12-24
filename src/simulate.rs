@@ -232,10 +232,10 @@ impl Lab {
 
     /// Bulk numbers for the 3D view, little-endian. "motion": how many
     /// moments and parts, then the times, then x y z and a quaternion for
-    /// each part at each moment. "heat", and "shake/2" for the third shape:
+    /// each part at each moment. "heat", and "shake.2" for the third shape:
     /// a grid as the stress check packs it.
     pub fn bin(&self, name: &str) -> Result<Vec<u8>, String> {
-        let (kind, nth) = name.split_once('/').unwrap_or((name, "0"));
+        let (kind, nth) = name.split_once('.').unwrap_or((name, "0"));
         let kept = lock(&self.at(kind)?.state).kept.clone();
         let mut out = Vec::new();
         match kept.ok_or("That test has not run yet.")? {
@@ -587,7 +587,13 @@ fn warm_up(m: &Arc<Model>, ask: HeatAsk, printing: &str) -> Result<Job, String> 
         detail: ask.detail,
         ..Default::default()
     };
-    let job = stressdata::job(m, &which, printing)?;
+    let mut job = stressdata::job(m, &which, printing)?;
+    if job.parts.len() > 1 {
+        job.notes = vec![format!(
+            "The {} parts were taken as one solid piece, so heat crosses from one to the next as if there were no joint. Real joints hold some of it back.",
+            job.parts.len()
+        )];
+    }
     let mut sources = ask.sources;
     if ask.watts != 0.0 {
         let (lo, hi) = job.mesh.bounds();
@@ -1334,7 +1340,7 @@ mod tests {
         assert!((hz / book - 1.0).abs() < 0.05, "{hz} for {book}");
         assert!(said.contains("Speeds to avoid"), "{said}");
         assert_eq!(r["most"].as_array().unwrap().len(), 2);
-        assert!(lab.bin("shake/1").is_ok() && lab.bin("shake/2").is_err());
+        assert!(lab.bin("shake.1").is_ok() && lab.bin("shake.2").is_err());
 
         // Past where it runs away with itself nothing is told as a number.
         let fast = json!({"detail": "quick", "holds": ["Floor"], "count": 1,

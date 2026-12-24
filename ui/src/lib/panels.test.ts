@@ -11,7 +11,7 @@ import { Player } from "./motion.ts";
 import * as sample from "./samples.test-data.ts";
 
 // The panels are drawn to text, but some of what they import looks for a window as it loads.
-Object.assign(globalThis, { window: globalThis });
+Object.assign(globalThis, { window: globalThis, location: { hash: "" } });
 const root = fileURLToPath(new URL("../..", import.meta.url));
 const vite = await createServer({ root, configFile: `${root}/vite.config.ts`, server: { middlewareMode: true, hmr: false, ws: false, watch: null }, appType: "custom", logLevel: "error", optimizeDeps: { noDiscovery: true } });
 after(() => vite.close());
