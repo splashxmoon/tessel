@@ -1032,19 +1032,20 @@ pub fn add(e: &mut Engine) {
         },
     );
     e.register_fn("mirror_x", |s: Sketch| {
-        sketch(s.0.mirror(Vec2::new(1.0, 0.0)))
+        alike(&s, s.0.mirror(Vec2::new(1.0, 0.0)))
     });
     e.register_fn("mirror_y", |s: Sketch| {
-        sketch(s.0.mirror(Vec2::new(0.0, 1.0)))
+        alike(&s, s.0.mirror(Vec2::new(0.0, 1.0)))
     });
     e.register_fn("scale", |s: Sketch, k: Dynamic| -> Res<Sketch> {
         let k = pos(&k, "scale")?;
-        Ok(sketch(s.0.scale(Vec2::new(k, k))))
+        Ok(alike(&s, s.0.scale(Vec2::new(k, k))))
     });
     e.register_fn(
         "scale",
         |s: Sketch, x: Dynamic, y: Dynamic| -> Res<Sketch> {
-            Ok(sketch(
+            Ok(alike(
+                &s,
                 s.0.scale(Vec2::new(pos(&x, "scale")?, pos(&y, "scale")?)),
             ))
         },
@@ -1057,9 +1058,10 @@ pub fn add(e: &mut Engine) {
             let all = (0..n).flat_map(|i| f(&s.0, i as f64).to_polygons());
             // Holes run the other way round, so overlapping copies are joined one by one.
             if s.0.to_polygons().len() == 1 {
-                return Ok(sketch(CrossSection::from_polygons_fill(all.collect())));
+                return Ok(alike(s, CrossSection::from_polygons_fill(all.collect())));
             }
-            Ok(sketch(
+            Ok(alike(
+                s,
                 (1..n).fold(f(&s.0, 0.0), |a, i| a.union(&f(&s.0, i as f64))),
             ))
         };

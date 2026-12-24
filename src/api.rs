@@ -388,6 +388,8 @@ impl App {
                 let m = self.model()?;
                 Ok(json!(inspect::facts(&m)))
             }
+            // Everything about a sketch, asked by the window it is drawn in.
+            "sketch" => script::drawn::call(a),
             "bake" => {
                 let src: String = arg(a, "script")?;
                 let p = Param {

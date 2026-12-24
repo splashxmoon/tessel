@@ -17,6 +17,7 @@ pub mod mesh;
 pub mod print;
 pub mod raster;
 pub mod script;
+pub mod sketch;
 pub mod skills;
 pub mod slicer;
 pub mod step;

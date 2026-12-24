@@ -17,6 +17,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+#[path = "sketch/lang.rs"]
+pub mod drawn;
 #[path = "kit.rs"]
 mod kit;
 
@@ -116,7 +118,8 @@ fn sizing(v: Vec3) -> Turn {
     [[v.x, 0.0, 0.0], [0.0, v.y, 0.0], [0.0, 0.0, v.z]]
 }
 #[derive(Clone)]
-pub struct Sketch(Arc<CrossSection>);
+/// An outline, and for a drawn one where it lies.
+pub struct Sketch(Arc<CrossSection>, Option<Arc<drawn::Drawn>>);
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Param {
@@ -197,7 +200,11 @@ fn solid(m: Manifold) -> Res<Solid> {
     Ok(Solid(Arc::new(m), Arc::default()))
 }
 fn sketch(c: CrossSection) -> Sketch {
-    Sketch(Arc::new(c))
+    Sketch(Arc::new(c), None)
+}
+/// A changed outline that still lies where the first one did.
+fn alike(s: &Sketch, c: CrossSection) -> Sketch {
+    Sketch(Arc::new(c), s.1.clone())
 }
 fn boxed(x: f64, y: f64, z: f64) -> Manifold {
     Manifold::cube(Vec3::new(x, y, z), false).translate(Vec3::new(-x / 2.0, -y / 2.0, 0.0))
@@ -230,13 +237,26 @@ fn extrude(s: &Sketch, h: f64, twist: f64, top: f64) -> Res<Solid> {
     } else {
         (twist.abs() / 6.0).ceil().min(2000.0) as i32
     };
-    solid(Manifold::extrude(
+    let up = Manifold::extrude(
         &s.0.to_polygons(),
-        h,
+        h.abs(),
         steps,
         twist,
         Vec2::new(top, top),
-    ))
+    );
+    // Below zero it goes the other way, into the face it was drawn on.
+    let up = if h < 0.0 {
+        up.translate(Vec3::new(0.0, 0.0, h))
+    } else {
+        up
+    };
+    drawn::stood(s, solid(up)?)
+}
+fn tall(h: &Dynamic) -> Res<f64> {
+    match num(h)? {
+        0.0 => err("extrude height must not be zero"),
+        h => Ok(h),
+    }
 }
 /// Joins, hulls or otherwise makes one solid of a list.
 fn gather(list: Array, f: impl Fn(&[Manifold]) -> Manifold) -> Res<Solid> {
@@ -648,7 +668,7 @@ fn loft(list: Vec<(f64, Sketch)>) -> Res<Solid> {
             OpType::Add,
         );
     }
-    solid(out)
+    drawn::stood(&list[0].1, solid(out)?)
 }
 /// One storey of a loft.
 fn slab(low: &[Vec3], a: &[Vec2], high: &[Vec3], b: &[Vec2]) -> Res<Solid> {
@@ -1381,6 +1401,7 @@ fn engine(state: Arc<Mutex<State>>, set: HashMap<String, f64>, cancel: Arc<Atomi
     );
     shaping(&mut e);
     kit::add(&mut e);
+    drawn::add(&mut e);
     e.register_fn("loft", |sketches: Array, heights: Array| -> Res<Solid> {
         if sketches.len() != heights.len() {
             return err("loft() needs one height for each sketch");
@@ -1549,33 +1570,30 @@ fn engine(state: Arc<Mutex<State>>, set: HashMap<String, f64>, cancel: Arc<Atomi
     e.register_fn("gear", |m: Dynamic, teeth: Dynamic| {
         gear(pos(&m, "gear module")?, whole(&teeth)?)
     });
-    e.register_fn("+", |a: Sketch, b: Sketch| sketch(a.0.union(&b.0)));
-    e.register_fn("-", |a: Sketch, b: Sketch| sketch(a.0.difference(&b.0)));
-    e.register_fn("&", |a: Sketch, b: Sketch| sketch(a.0.intersection(&b.0)));
+    e.register_fn("+", |a: Sketch, b: Sketch| alike(&a, a.0.union(&b.0)));
+    e.register_fn("-", |a: Sketch, b: Sketch| alike(&a, a.0.difference(&b.0)));
+    e.register_fn("&", |a: Sketch, b: Sketch| {
+        alike(&a, a.0.intersection(&b.0))
+    });
     e.register_fn("move", |s: Sketch, x: Dynamic, y: Dynamic| -> Res<Sketch> {
-        Ok(sketch(s.0.translate(Vec2::new(num(&x)?, num(&y)?))))
+        Ok(alike(&s, s.0.translate(Vec2::new(num(&x)?, num(&y)?))))
     });
     e.register_fn("rotate", |s: Sketch, a: Dynamic| -> Res<Sketch> {
-        Ok(sketch(s.0.rotate(num(&a)?)))
+        Ok(alike(&s, s.0.rotate(num(&a)?)))
     });
     e.register_fn("offset", |s: Sketch, d: Dynamic| -> Res<Sketch> {
-        Ok(sketch(s.0.offset_with_params(num(&d)?, 1, 2.0, 64)))
+        Ok(alike(&s, s.0.offset_with_params(num(&d)?, 1, 2.0, 64)))
     });
     e.register_fn("fillet", |s: Sketch, r: Dynamic| {
         fillet(&s, pos(&r, "fillet radius")?)
     });
     e.register_fn("extrude", |s: Sketch, h: Dynamic| {
-        extrude(&s, pos(&h, "extrude height")?, 0.0, 1.0)
+        extrude(&s, tall(&h)?, 0.0, 1.0)
     });
     e.register_fn(
         "extrude",
         |s: Sketch, h: Dynamic, twist: Dynamic, top: Dynamic| {
-            extrude(
-                &s,
-                pos(&h, "extrude height")?,
-                num(&twist)?,
-                num(&top)?.max(0.0),
-            )
+            extrude(&s, tall(&h)?, num(&twist)?, num(&top)?.max(0.0))
         },
     );
     e.register_fn("revolve", |s: Sketch| spin(&s, 360.0));
@@ -1612,7 +1630,7 @@ fn fillet(s: &Sketch, r: f64) -> Res<Sketch> {
             short(2.0 * r)
         ));
     }
-    Ok(sketch(o(&o(&inner, 2.0 * r), -r)))
+    Ok(alike(s, o(&o(&inner, 2.0 * r), -r)))
 }
 
 /// The place of the nth part of that name, counting from 1. An empty part is
@@ -1760,7 +1778,10 @@ fn spin(s: &Sketch, angle: f64) -> Res<Solid> {
         return err("revolve() spins the part of a sketch at x > 0; this one has none");
     }
     let r = s.0.bounds().max.x;
-    solid(Manifold::revolve(&s.0.to_polygons(), facets(r), angle))
+    drawn::spun(
+        s,
+        solid(Manifold::revolve(&s.0.to_polygons(), facets(r), angle))?,
+    )
 }
 
 /// Every way the language guide writes a function, such as `box(x, y, z)`.
