@@ -110,6 +110,7 @@ fn tone(window: tauri::WebviewWindow, dark: bool) {
 const KEYCHAIN: &str = "Tessel printer access code";
 
 fn main() {
+    tessel::import::worker();
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .setup(|app| {

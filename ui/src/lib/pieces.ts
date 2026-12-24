@@ -32,7 +32,7 @@ export type Chain = { base: Span & { text: string; fn: string | null; args: Arg[
 /** Where a marked piece is in the model; `lin` turns directions in the script into the model's, then `at` moves them. */
 export type Placed = { id: number; part: number; within: number | null; cut: boolean; min: V3; max: V3; volume: number; lin: [V3, V3, V3]; at: V3 };
 
-const NAMES: Record<string, string> = {
+export const NAMES: Record<string, string> = {
   box: "Box", rounded_box: "Rounded box", soft_box: "Soft box", cylinder: "Cylinder", cone: "Cone", tube: "Tube", sphere: "Sphere", torus: "Ring", wedge: "Wedge", pyramid: "Pyramid", spring: "Spring",
   screw_thread: "Thread", gyroid: "Lattice", hull: "Hull", union: "Group", loft: "Loft", circle: "Round bar", rect: "Bar", rounded_rect: "Bar", polygon: "Profile", svg: "Logo", text: "Text", gear: "Gear", naca: "Wing",
 };
@@ -43,13 +43,15 @@ export const SIGNS: Record<string, string[]> = {
   screw_thread: ["Diameter", "Pitch", "Length"], gyroid: ["Width", "Depth", "Height", "Cell", "Wall"], circle: ["Radius"], rect: ["Width", "Height"], rounded_rect: ["Width", "Height", "Corners"], text: ["Words", "Size"], gear: ["Module", "Teeth"], naca: ["Profile", "Chord"], svg: ["Path", "Width"],
   ".move": ["X", "Y", "Z"], ".rotate": ["X", "Y", "Z"], ".scale": ["X", "Y", "Z"], ".extrude": ["Height", "Twist", "Top"], ".revolve": ["Angle"], ".offset": ["By"], ".fillet": ["Radius"], ".shell": ["Wall", "Open at", "Facing"], ".repeat": ["Copies", "X", "Y", "Z"], ".around": ["Copies"],
   ".round_edges": ["Edges", "Radius"], ".bevel_edges": ["Edges", "Size"], ".push_face": ["At", "Facing", "By"], ".hole": ["At", "Facing", "Diameter", "Depth"], ".counterbore": ["At", "Facing", "Diameter", "Depth", "Wide", "Wide depth"], ".countersink": ["At", "Facing", "Diameter", "Depth", "Wide"], ".keep_side": ["At", "Facing"],
+  ".mirror": ["At", "Facing"], ".along": ["Path", "Copies", "Skip"], ".move_face": ["At", "Facing", "By"], ".draft": ["Faces", "Hinge", "Pull", "Angle"], ".rib": ["Line", "Way", "Thick"], ".screw_hole": ["At", "Facing", "Screw", "Kind", "Depth"], ".at": ["At", "Facing"],
+  mate: ["Mate", "Part", "At", "Facing", "To part", "At", "Facing", "Value"], bearing: ["Size"], ref_plane: ["Name", "At", "Facing"], ref_axis: ["Name", "At", "Along"],
 };
 export const STEPS: Record<string, string> = {
   move: "Move", rotate: "Turn", scale: "Scale", mirror_x: "Mirror across X", mirror_y: "Mirror across Y", mirror_z: "Mirror across Z", shell: "Shell", on_bed: "Drop to the bed", repeat: "Pattern in a row", around: "Pattern around", extrude: "Extrude", revolve: "Spin", sweep: "Sweep", offset: "Offset", fillet: "Round corners",
-  round_edges: "Round edges", bevel_edges: "Bevel edges", push_face: "Press or pull", hole: "Hole", counterbore: "Counterbore", countersink: "Countersink", keep_side: "Slice", add: "Join", cut: "Cut", intersect: "Overlap",
+  round_edges: "Round edges", bevel_edges: "Bevel edges", push_face: "Press or pull", hole: "Hole", counterbore: "Counterbore", countersink: "Countersink", keep_side: "Slice", mirror: "Mirror", along: "Pattern along a path", move_face: "Move a face", draft: "Draft", rib: "Rib", screw_hole: "Screw hole", at: "Place", add: "Join", cut: "Cut", intersect: "Overlap",
 };
 /** Calls that never give a solid, or whose own statement is not a piece. */
-const NOT = new Set(["param", "count", "part", "not_printed", "check", "redo", "drop_part", "made", "print", "sin", "cos", "tan", "sind", "cosd", "tand", "min", "max", "abs", "sqrt", "floor", "ceil", "round", "atan", "atan2", "asin", "acos", "debug", "range"]);
+const NOT = new Set(["row", "ring", "ref_plane", "ref_axis", "mate", "configurations", "param", "count", "part", "not_printed", "check", "redo", "drop_part", "made", "print", "sin", "cos", "tan", "sind", "cosd", "tand", "min", "max", "abs", "sqrt", "floor", "ceil", "round", "atan", "atan2", "asin", "acos", "debug", "range"]);
 
 const word = /[A-Za-z_]\w*/y;
 const at = (re: RegExp, s: string, i: number) => { re.lastIndex = i; return re.exec(s)?.[0] ?? null; };
@@ -266,6 +268,18 @@ const angles = (m: M3): V3 => [Math.atan2(m[2][1], m[2][2]) / RAD, Math.asin(Mat
 export const toScript = (p: Placed, v: V3): V3 => apply(inverse(p.lin), [v[0] - p.at[0], v[1] - p.at[1], v[2] - p.at[2]]);
 /** A direction in the model, there. */
 export const turnScript = (p: Placed, v: V3): V3 => apply(inverse(p.lin), v);
+
+/** A part that mates placed: what is seen and picked in the model, told where the part was made. */
+export type Stood = Pick<Placed, "lin" | "at">;
+export type Within = { p: (v: V3) => V3; n: (v: V3) => V3; turn: (r: V3) => V3; /** The part as it stands, written out. */ stood: (expr: string) => string };
+export function within(s: Stood | null | undefined): Within | null {
+  if (!s || (straight(s.lin) && s.at.every((v) => Math.abs(v) < 1e-9))) return null;
+  const back = inverse(s.lin), clean = (v: V3, k: number) => v.map((x) => Math.round(x * k) / k + 0) as V3;
+  return {
+    p: (v) => clean(apply(back, [v[0] - s.at[0], v[1] - s.at[1], v[2] - s.at[2]]), 1e4), n: (v) => clean(apply(back, v), 1e6), turn: (r) => clean(angles(times(back, times(about(r), s.lin))), 1e4),
+    stood: (e) => moved(straight(s.lin) ? e : `${whole(e)}.rotate(${angles(s.lin).map((v) => +v.toFixed(4) + 0).join(", ")})`, clean(s.at, 1e4)),
+  };
+}
 
 /** Moved, turned or scaled in the model, written into the piece where it stands in the script. */
 export function carried(src: string, m: Span, p: Placed, how: { move: V3 } | { turn: V3 } | { scale: number | V3 }): string {

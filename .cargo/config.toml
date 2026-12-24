@@ -1,0 +1,4 @@
+[env]
+# The exact feature's engine is built from source that dev/exact.sh fetches and
+# checks. Without that script this stops the build before anything is downloaded.
+CADRUM_SOURCE_URL = "file:///use-dev/exact.sh-to-build-the-exact-feature.tar.gz"

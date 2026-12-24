@@ -385,7 +385,7 @@ impl App {
                 let src: String = arg(a, "script")?;
                 let set: HashMap<String, f64> = arg(a, "set").unwrap_or_default();
                 let stop = renew(&self.build_stop);
-                let m = script::build(&src, &set, stop.clone())?;
+                let m = script::build_upto(&src, upto(a), &set, stop.clone())?;
                 if stop.load(Ordering::Relaxed) {
                     return Err("superseded".into());
                 }
@@ -398,7 +398,7 @@ impl App {
             "try" => {
                 let src: String = arg(a, "script")?;
                 let stop = renew(&self.try_stop);
-                let m = script::build(&src, &HashMap::new(), stop.clone())?;
+                let m = script::build_upto(&src, upto(a), &HashMap::new(), stop.clone())?;
                 if stop.load(Ordering::Relaxed) {
                     return Err("superseded".into());
                 }
@@ -411,7 +411,7 @@ impl App {
                 let src: String = arg(a, "script")?;
                 let set: HashMap<String, f64> = arg(a, "set").unwrap_or_default();
                 let stop = renew(&self.pieces_stop);
-                let list = script::pieces(&src, &set, stop.clone())?;
+                let list = script::pieces_upto(&src, upto(a), &set, stop.clone())?;
                 if stop.load(Ordering::Relaxed) {
                     return Err("superseded".into());
                 }
@@ -433,6 +433,17 @@ impl App {
                 let m = self.model()?;
                 Ok(json!(inspect::facts(&m)))
             }
+            // How far parts keep from each other: every pair closer than
+            // "least", or just the two in "pair".
+            "clearance" => {
+                let m = self.model()?;
+                let pair: Option<[usize; 2]> = arg(a, "pair")?;
+                Ok(json!(inspect::clearance(&m, arg(a, "least")?, pair)?))
+            }
+            // Everything about a sketch, asked by the window it is drawn in.
+            "sketch" => script::drawn::call(a),
+            // Views, corners and tables for the drawing window.
+            "drawing" => crate::drawing::call(&*self.model()?, a),
             "bake" => {
                 let src: String = arg(a, "script")?;
                 let p = Param {
@@ -446,19 +457,23 @@ impl App {
             }
             "check" => {
                 let m = self.model()?;
-                Ok(json!(print::check(
+                let mut c = print::check(
                     &m,
                     machine(&arg::<String>(a, "machine")?),
-                    material(&arg::<String>(a, "material")?)
-                )))
+                    material(&arg::<String>(a, "material")?),
+                );
+                rolled(&m, &mut c);
+                Ok(json!(c))
             }
             "plate" => {
                 let p = Arc::new(self.plate(a)?);
-                let c = Arc::new(print::check_plate(
+                let mut c = print::check_plate(
                     &p,
                     material(&arg::<String>(a, "material")?),
                     &arg::<slicer::Settings>(a, "settings")?,
-                ));
+                );
+                rolled(&*self.model()?, &mut c);
+                let c = Arc::new(c);
                 let v = plate_json(&p, &c);
                 *lock(&self.plate) = Some((p, c));
                 Ok(v)
@@ -733,6 +748,16 @@ impl App {
                 let m = lock(&self.tried).clone().ok_or("Nothing is being tried.")?;
                 out.extend((m.parts.len() as u32).to_le_bytes());
                 m.parts.iter().for_each(|p| put(&mut out, &p.mesh));
+            }
+            // How thick the wall is at every triangle, in the order of "mesh":
+            // per part its triangle count, then mm
+            "thickness" => {
+                let all = inspect::thickness(&*self.model()?);
+                out.extend((all.len() as u32).to_le_bytes());
+                for l in all {
+                    out.extend((l.len() as u32).to_le_bytes());
+                    floats(&mut out, l);
+                }
             }
             // The marked pieces, in the order the "pieces" call listed them.
             "pieces" => {
@@ -1543,8 +1568,34 @@ fn model_json(m: &Model) -> Value {
     json!({
         "parts": m.parts.iter().map(|p| json!({"name": p.name, "color": p.color, "aid": p.aid, "triangles": p.mesh.tris.len()})).collect::<Vec<_>>(),
         "params": m.params.iter().map(|p| json!({"name": p.name, "value": p.value, "min": p.min, "max": p.max, "whole": p.whole})).collect::<Vec<_>>(),
+        "extra": m.extra, "explode": inspect::exploded(m),
         "log": m.log, "min": lo, "max": hi, "volume": m.solid.volume(),
     })
+}
+
+/// Printing half a model is worth a word.
+fn rolled(m: &Model, c: &mut Check) {
+    if let Some(why) = &m.extra.rolled {
+        c.issues.insert(
+            0,
+            print::Issue {
+                level: "warn",
+                title: "Rolled back".into(),
+                detail: format!(
+                    "T{}. Roll forward in Design to work with all of it.",
+                    why.trim_start_matches("Rolled back: t")
+                ),
+                piece: None,
+                mark: None,
+                fixes: Vec::new(),
+            },
+        );
+    }
+}
+
+/// How far a rolled-back script is to be built, in bytes.
+fn upto(a: &Value) -> Option<usize> {
+    a["upto"].as_u64().map(|n| n as usize)
 }
 
 fn plate_json(p: &Plate, c: &Check) -> Value {

@@ -1,14 +1,17 @@
 /** Faces and edges a person can point at, and what can be said about them. */
 export type V3 = [number, number, number];
 export type Spot = {
-  key: string; kind: "face" | "edge"; part: number;
-  /** A point on it, and the way it looks (a face) or runs (an edge). */
+  /** A plane or an axis of the script counts as a flat face or an edge of no part (-1). */
+  key: string; kind: "face" | "edge" | "corner"; part: number;
+  /** A point on it, and the way it looks (a face) or runs (an edge); up for a corner. */
   p: V3; n: V3;
   /** Triangle corners of a face, or the two ends of each piece of an edge. */
   pts: Float32Array;
   flat: boolean;
 };
 export type Circle = { mid: V3; r: number; axis: V3; whole: boolean };
+
+export { facts } from "./measure.ts";
 
 const sub = (a: V3, b: V3): V3 => [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
 const cross = (a: V3, b: V3): V3 => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
@@ -47,12 +50,14 @@ export function circle(pts: Float32Array): Circle | null {
   return { mid, r, axis: w.map((x) => x * k) as V3, whole: !ends.length };
 }
 
+/** How many pieces of an edge meet at a point. */
+function ends(pts: Float32Array, p: V3): number { let n = 0; for (let i = 0; i < pts.length; i += 3) if (Math.abs(pts[i] - p[0]) + Math.abs(pts[i + 1] - p[1]) + Math.abs(pts[i + 2] - p[2]) < 1e-3) n++; return n; }
 /** Points worth catching when measuring. */
-export function catches(edges: Float32Array, chains: Uint32Array): { p: V3; kind: "corner" | "middle" | "centre" }[] {
+export function catches(edges: Float32Array, chains: Uint32Array): { p: V3; kind: "corner" | "middle" | "centre"; /** Only where a curve was cut into straight pieces. */ rim?: boolean }[] {
   const by = new Map<number, number[]>();
   chains.forEach((c, i) => { const l = by.get(c); if (l) l.push(i); else by.set(c, [i]); });
-  const out: { p: V3; kind: "corner" | "middle" | "centre" }[] = [], seen = new Set<string>();
-  const put = (p: V3, kind: "corner" | "middle" | "centre") => { const k = kind + p.map((v) => Math.round(v * 100) + 0).join(); if (!seen.has(k)) { seen.add(k); out.push({ p, kind }); } };
+  const out: { p: V3; kind: "corner" | "middle" | "centre"; rim?: boolean }[] = [], seen = new Map<string, number>();
+  const put = (p: V3, kind: "corner" | "middle" | "centre", rim = false) => { const k = kind + p.map((v) => Math.round(v * 100) + 0).join(), i = seen.get(k); if (i === undefined) { seen.set(k, out.length); out.push(rim ? { p, kind, rim } : { p, kind }); } else if (!rim) delete out[i].rim; };
   for (const l of by.values()) {
     const pts = new Float32Array(l.length * 6);
     l.forEach((i, j) => pts.set(edges.subarray(i * 6, i * 6 + 6), j * 6));
@@ -60,29 +65,32 @@ export function catches(edges: Float32Array, chains: Uint32Array): { p: V3; kind
     if (c) put(c.mid, "centre");
     for (let i = 0; i < pts.length / 3; i += 2) {
       const a = get(pts, i), b = get(pts, i + 1);
-      if (c && c.whole) { put(a, "corner"); continue; }
-      put(a, "corner"); put(b, "corner");
+      if (c && c.whole) { put(a, "corner", true); continue; }
+      // Along an arc only its two ends are corners.
+      put(a, "corner", !!c && ends(pts, a) > 1); put(b, "corner", !!c && ends(pts, b) > 1);
       if (!c) put([(a[0] + b[0]) / 2, (a[1] + b[1]) / 2, (a[2] + b[2]) / 2], "middle");
     }
   }
   return out;
 }
 
-/** What to say about the chosen faces and edges. */
-export function facts(l: Spot[]): { label: string; value: number; unit: "mm" | "mm²" | "°" }[] {
-  const out: { label: string; value: number; unit: "mm" | "mm²" | "°" }[] = [];
-  if (l.length === 1) {
-    const s = l[0];
-    if (s.kind === "face") return [{ label: "Area", value: area(s.pts), unit: "mm²" }];
-    const c = circle(s.pts);
-    return [{ label: "Length", value: run(s.pts), unit: "mm" }, ...(c ? [{ label: "Diameter", value: c.r * 2, unit: "mm" as const }] : [])];
-  }
-  if (l.every((s) => s.kind === "edge")) out.push({ label: "Length", value: l.reduce((n, s) => n + run(s.pts), 0), unit: "mm" });
-  else if (l.every((s) => s.kind === "face")) out.push({ label: "Area", value: l.reduce((n, s) => n + area(s.pts), 0), unit: "mm²" });
-  if (l.length === 2 && l.every((s) => s.kind === "face" && s.flat)) {
-    const [a, b] = l, c = Math.max(-1, Math.min(1, dot(a.n, b.n)));
-    if (Math.abs(c) > 0.9999) out.push({ label: "Apart", value: Math.abs(dot(sub(b.p, a.p), a.n)), unit: "mm" });
-    else out.push({ label: "Angle", value: 180 - (Math.acos(c) * 180) / Math.PI, unit: "°" });
-  }
-  return out;
+/** The points of an edge in the order they follow each other, with those that lie on a line left out. From the end nearest `from`. */
+export function strung(pts: Float32Array, from: V3, off = 0.03): V3[] {
+  const at = new Map<string, { p: V3; to: string[] }>(), key = (p: V3) => p.map((v) => Math.round(v * 1000) + 0).join();
+  const node = (p: V3) => { const k = key(p); if (!at.has(k)) at.set(k, { p, to: [] }); return k; };
+  for (let i = 0; i + 1 < pts.length / 3; i += 2) { const a = node(get(pts, i)), b = node(get(pts, i + 1)); if (a !== b) { at.get(a)!.to.push(b); at.get(b)!.to.push(a); } }
+  const ends = [...at].filter(([, n]) => n.to.length === 1), near = (l: [string, { p: V3 }][]) => l.reduce((x, y) => (len(sub(y[1].p, from)) < len(sub(x[1].p, from)) ? y : x))[0];
+  if (!at.size) return [];
+  let k: string | undefined = near(ends.length ? ends : [...at]);
+  const out: V3[] = [], first = k, had = new Set<string>();
+  while (k && !had.has(k)) { had.add(k); const n: { p: V3; to: string[] } = at.get(k)!; out.push(n.p); k = n.to.find((t) => !had.has(t)); }
+  if (!ends.length && at.get(first)!.to.length > 1) out.push(at.get(first)!.p);
+  return thinned(out, off);
+}
+function thinned(l: V3[], off: number): V3[] {
+  if (l.length < 3) return l;
+  const a = l[0], b = l.at(-1)!, ab = sub(b, a), ll = dot(ab, ab);
+  let far = 0, at = 0;
+  for (let i = 1; i < l.length - 1; i++) { const p = sub(l[i], a), t = ll ? Math.max(0, Math.min(1, dot(p, ab) / ll)) : 0, d = len(sub(p, [ab[0] * t, ab[1] * t, ab[2] * t])); if (d > far) { far = d; at = i; } }
+  return far <= off ? [a, b] : [...thinned(l.slice(0, at + 1), off).slice(0, -1), ...thinned(l.slice(at), off)];
 }

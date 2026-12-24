@@ -9,6 +9,9 @@ use manifold_rust::types::{Error, MeshGL64, OpType};
 use std::collections::HashMap;
 use std::f64::consts::PI;
 
+#[path = "reshape.rs"]
+pub mod reshape;
+
 const CREASE: f64 = 0.82; // cos 35°
 /// How far a cutter stands clear of the surface it cuts.
 const CLEAR: f64 = 0.01;

@@ -4,6 +4,7 @@ import { test } from "node:test";
 import { COMMANDS, Engine, LTYPES, type Doc } from "./commands.ts";
 import * as G from "./geom.ts";
 import type { Ent } from "./geom.ts";
+import { fakeModel } from "./fake.test.ts";
 import { RIBBON } from "./ribbon.ts";
 
 type Of<T extends Ent["t"]> = Extract<Ent, { t: T }>;
@@ -12,6 +13,7 @@ const near = (a: number, b: number, d = 1e-6) => Math.abs(a - b) < d, at = (p: G
 const said = (e: Engine, w: RegExp) => e.log.some((l) => w.test(l.text));
 // A plate with a hole, two lines that would meet, and a symbol with a blank to fill in.
 const PLATE = "REC 0,0 40,20\nC 20,10 5", LINES = "L 60,0 100,0 ;\nL 60,10 60,40 ;", TAG = "ATTDEF\nNUMBER\nWhich number\n7\n0,50 3\nC 0,45 2\nB\nTag\nALL ; 0,45";
+const FROM_TOP = "DRAFTSTD ASME T\nVIEWBASE T 0,0", W80 = "DLI 0,0 80,0 40,-10", signs = (e: Engine, k: string) => all(e, "sym").filter((x) => x.kind === k);
 /** set up, what is typed, and whether it worked; "still" for commands that leave the drawing alone. */
 const CASES: Record<string, [string, string, (e: Engine, was: Doc) => unknown, "still"?]> = {
   LINE: ["", "L 0,0 10,0 @5<90 C", (e) => all(e, "line").length === 3],
@@ -132,8 +134,31 @@ const CASES: Record<string, [string, string, (e: Engine, was: Doc) => unknown, "
   ORTHO: ["", "ORTHO", (e) => e.modes.ortho, "still"], OSNAP: ["", "OSNAP", (e) => !e.modes.osnap, "still"], GRID: ["", "GRID", (e) => !e.modes.grid, "still"], SNAP: ["", "SN", (e) => e.modes.snap, "still"], POLAR: ["", "POLAR", (e) => !e.modes.polar, "still"],
   DSETTINGS: ["", "DS Clear Endpoint ;", (e) => Object.values(e.snaps).filter(Boolean).length === 1, "still"], POLARANG: ["", "POLARANG 30", (e) => e.polarStep === 30, "still"], PICKSTYLE: ["", "PICKSTYLE", (e) => !e.groups, "still"],
   UNITS: ["L 0,0 254,0 ;", "UN Inches Decimals 3 1 Y", (e) => e.doc.units.unit === "in" && near(G.length(last(e)), 10)], PTYPE: ["", "PTYPE 3 5", (e) => e.doc.ptype === 3 && e.doc.psize === 5],
+  VIEWBASE: ["", "VIEWBASE SE 0,0", (e) => all(e, "insert").length === 4 && e.doc.blocks["*V1"].view?.title === "Front"],
+  VIEWPROJ: [FROM_TOP, "VIEWPROJ V1 0,-120 ;", (e) => e.doc.blocks["*V2"].view?.title === "Front"],
+  VIEWSECTION: [FROM_TOP, "VIEWSECTION V1 F -45,0 45,0 0,-90", (e) => e.doc.blocks["*V2"].ents.some((x) => x.t === "hatch")],
+  VIEWDETAIL: [FROM_TOP, "VIEWDETAIL V1 25,15 12 4 200,0", (e) => e.doc.blocks["*V2"].view?.scale === 4],
+  VIEWBREAK: [FROM_TOP, "VIEWBREAK V1 -10,0 14,0", (e) => { const b = e.doc.blocks["*V1"].view!.box; return b[2] - b[0] < 65; }],
+  VIEWEDIT: ["VIEWBASE F 0,0", "VIEWEDIT V1 H N ;", (e) => !e.doc.blocks["*V1"].ents.some((x) => x.layer === "Hidden")],
+  VIEWUPDATE: [FROM_TOP, "VIEWUPDATE", (e) => said(e, /as it is now/), "still"],
+  DRAFTSTD: ["", "DRAFTSTD ASME T", (e) => e.doc.std?.rules === "asme" && e.doc.std.angle === 3],
+  GENTOL: ["", "GENTOL\nISO 2768-m", (e) => e.doc.std?.general === "ISO 2768-m"],
+  DIMTOL: [W80, "DIMTOL 40,-10 ; A 0.2 -0.1", (e) => { const t = all(e, "dim")[0].tol; return t?.up === 0.2 && t.low === -0.1; }],
+  TOLERANCE: [PLATE, "TOL 25,10 60,30\nposition ⌀0.1 (M) A B C", (e) => signs(e, "frame")[0].text === "⌖|⌀0.1Ⓜ|A|B|C"],
+  DATUM: [PLATE, "DATUM\nA\n0,0 0,-15", (e) => signs(e, "datum")[0].text === "A"],
+  DATUMTARGET: [PLATE, "DATUMTARGET 10,5 -20,20\nA1\n⌀6", (e) => signs(e, "target")[0].text === "⌀6|A1"],
+  FINISH: [PLATE, "FINISH 10,20 10,30\nRa 1.6|milled", (e) => signs(e, "finish")[0].text === "Ra 1.6|milled|removed" && !signs(e, "finish")[0].rot],
+  WELD: [PLATE, "WELD 40,0 60,20\nfillet 6 50-100|around", (e) => signs(e, "weld")[0].pts.length === 1],
+  TOLCHECK: [`${PLATE}\nDATUM\nA\n0,0 0,-15`, "TOLCHECK", (e) => said(e, /Datum A is marked but no frame/), "still"],
+  STACKUP: ["DLI 0,0 80,0 40,-10\nDLI 0,0 30,0 15,-20\nDIMTOL ALL ; E 0.1", "STACKUP 40,-10 S 15,-20 ; 100,0", (e) => { const r = all(e, "table")[0].rows; return r.at(-2)![3] === "49.8" && r.at(-2)![4] === "50.2" && said(e, /Nominal 50/); }],
+  DIMSET: ["", "DIMSET B 0,0 20,0 50,0 ; 25,-10", (e) => all(e, "dim").map((d) => G.measure(d)).join() === "20,50"],
+  DIMHOLE: [FROM_TOP, "DIMHOLE 29,15 60,45", (e) => all(e, "leader")[0].text === "2X ⌀8 THRU"],
+  HOLETABLE: [FROM_TOP, "HOLETABLE V1 ; 200,0", (e) => all(e, "table")[0].rows.length === 4],
+  PARTSLIST: [FROM_TOP, "PARTSLIST 200,100", (e) => all(e, "table")[0].rows.length === 4 && e.doc.parts?.length === 2],
+  BALLOON: [FROM_TOP, "BALLOON -16,18 -50,60 ;", (e) => signs(e, "balloon")[0].text === "2"],
+  REVISION: ["LO N", "REVISION\nA\nFirst issue\nRJ", (e) => e.doc.sheets[0].revs?.[0].text === "First issue" && e.doc.sheets[0].title.Revision === "A"],
 };
-const board = () => { const e = new Engine(); e.shell = { zoom: (h) => e.print(`zoomed ${typeof h === "string" ? h : JSON.stringify(h)}`), solid: (k, _l, v) => `made ${k} ${v}`, action: undefined }; return e; };
+const board = () => { const e = new Engine(); e.model = fakeModel({ which: "before" }); e.shell = { zoom: (h) => e.print(`zoomed ${typeof h === "string" ? h : JSON.stringify(h)}`), solid: (k, _l, v) => `made ${k} ${v}`, action: undefined }; return e; };
 
 for (const [name, [first, typed, good, still]] of Object.entries(CASES)) test(`${name}: ${COMMANDS[name]?.[0]}`, () => {
   const e = board(); e.script(first); assert.equal(e.ask, null, `setup asks: ${e.ask?.msg}`); assert.ok(!e.log.some((l) => l.kind === "bad"), e.log.find((l) => l.kind === "bad")?.text);

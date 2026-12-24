@@ -1,0 +1,22 @@
+Tessel can be built with exact geometry (the "exact" feature). Such a build uses
+and contains:
+
+Open CASCADE Technology 8.0.2, Copyright (c) OPEN CASCADE SAS
+  https://dev.opencascade.org
+  This library and its use are covered by the GNU Lesser General Public License
+  version 2.1 (opencascade/LICENSE_LGPL_21.txt) with the Open CASCADE exception
+  version 1.0 (opencascade/OCCT_LGPL_EXCEPTION.txt). It comes without warranty.
+
+cadrum 0.9.3
+  https://crates.io/crates/cadrum
+  MIT licence (cadrum/LICENSE). It changes Open CASCADE Technology in a few
+  places before building it; the changes are the files in "patches" and the
+  build script in its package.
+
+You may change Open CASCADE Technology and use the changed library in Tessel,
+and may reverse engineer Tessel to debug such changes. Tessel's source comes
+with dev/exact.sh, which fetches the library's source at the version used and
+builds both. To use a
+changed library, pack its source as a .tar.gz and run
+  OCCT_ROOT=<a new folder> CADRUM_SOURCE_URL=file://<the archive> \
+    cargo build --release -p tessel-app --features exact

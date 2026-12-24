@@ -3,6 +3,7 @@ import { App } from "./App";
 import "./styles.css";
 import "./print.css";
 import "./design.css";
+import "./history.css";
 import "./chats.css";
 
 // Development only: #hold keeps the page "loading" for a while, for pictures.

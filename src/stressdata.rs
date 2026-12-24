@@ -390,14 +390,20 @@ mod tests {
             "{}",
             r.max_move_mm
         );
+        // The hold also stops the bar from thinning, which eases the stress
+        // right beside it: the highest is within a thickness of the hold, and
+        // there it is what the bar's formula gives at that place.
+        let x = r.max_stress_at[0] as f64;
+        assert!((-50.0..-40.0).contains(&x), "{x}");
+        let there = 6.0 * (50.0 - x) / 100.0;
         assert!(
-            (r.max_stress_mpa / 6.0 - 1.0).abs() < 0.12,
-            "{}",
+            (r.max_stress_mpa / there - 1.0).abs() < 0.02,
+            "{} against {there}",
             r.max_stress_mpa
         );
         assert!(withheld(&r, &j.mesh).is_empty());
         let s = describe(&r, &j, &[]);
-        assert!(s.starts_with("Safety factor against yield 4.9"), "{s}");
+        assert!(s.starts_with("Safety factor against yield 5."), "{s}");
         assert!(s.contains("in PLA") && s.contains("30.0 MPa"), "{s}");
     }
 
