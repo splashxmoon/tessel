@@ -3469,6 +3469,7 @@ dependencies = [
  "flate2",
  "manifold-rust",
  "png",
+ "quick-xml",
  "rayon",
  "rhai",
  "ring",

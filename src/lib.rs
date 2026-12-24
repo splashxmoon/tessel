@@ -11,6 +11,7 @@ pub mod engineering;
 pub mod export;
 pub mod faces;
 pub mod flowdata;
+pub mod import;
 pub mod inspect;
 pub mod live;
 pub mod mesh;
