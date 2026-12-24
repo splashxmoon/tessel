@@ -138,3 +138,14 @@ test("every edit of the examples' parts still splits into the same statements", 
     }
   }
 });
+
+test("a body still being made in a rolled-back model is changed by a step", () => {
+  const src = "let body = box(9, 9, 9);\nbody -= sphere(2);\n", names = ["body…"], t = E.locate(src, names, 0);
+  assert.ok(t.ok);
+  assert.equal(E.rewrite(src, t.target, { expr: `${t.target.expr}.round_edges("top", 1)` }), 'let body = box(9, 9, 9);\nbody -= sphere(2);\nbody = body.round_edges("top", 1);\n');
+  const s2 = "let body = box(9, 9, 9) - sphere(2);\n", u = E.locate(s2, names, 0);
+  assert.ok(u.ok);
+  assert.equal(E.rewrite(s2, u.target, { expr: E.moved(u.target.expr, [1, 0, 0]) }), "let body = (box(9, 9, 9) - sphere(2)).move(1, 0, 0);\n");
+  const two = E.locate("let l = [box(1,1,1), box(2,2,2)];\n", ["l…", "l…"], 1);
+  assert.ok(!two.ok && /one of several/.test(two.why));
+});

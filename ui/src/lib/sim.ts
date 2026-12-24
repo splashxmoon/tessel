@@ -1,0 +1,109 @@
+/** What the Simulate tab's panels share: which tests there are, figures that
+ *  are held back, and how numbers are put into words. No drawing here, so all
+ *  of it runs under the tests. */
+import type { Vec3 } from "./api";
+import { area, type Spot } from "./spots.ts";
+
+/** The tests on show. A panel joins this list when its solver is in the core. */
+export const TESTS = [
+  { id: "flow", label: "Airflow", about: "How hard air or water pushes on it" },
+  { id: "stress", label: "Stress", about: "Whether it holds, and how far it bends" },
+] as const;
+export type TestId = (typeof TESTS)[number]["id"];
+export const isTest = (mode: string): mode is TestId => TESTS.some((t) => t.id === mode);
+
+/** Why a figure is held back, or null when it may be shown. The core sends "name: why". */
+export function heldBack(list: string[] | null | undefined, ...names: string[]): string | null {
+  for (const w of list ?? []) {
+    const at = w.indexOf(": ");
+    if (at > 0 && names.includes(w.slice(0, at))) return w.slice(at + 2);
+  }
+  return null;
+}
+
+/** A number with about three figures, for any size of number, with a real minus sign. */
+export function figure(n: number): string {
+  const a = Math.abs(n);
+  if (!Number.isFinite(n)) return "–";
+  if (a === 0) return "0";
+  if (a < 0.0005) return n.toExponential(1).replace("-", "−");
+  const s = a >= 10000 ? Math.round(n).toLocaleString("en") : a >= 100 ? n.toFixed(0) : a >= 10 ? n.toFixed(1) : a >= 1 ? n.toFixed(2) : n.toFixed(a >= 0.1 ? 3 : 4);
+  return s.replace("-", "−");
+}
+/** A movement in mm, or in thousandths of one when it is that small. */
+export const moved = (mm: number) => (Math.abs(mm) < 0.01 && mm !== 0 ? `${figure(mm * 1000)} µm` : `${figure(mm)} mm`);
+
+// ---- Stress ----
+
+/** As the core reads them: Rust enums, so a lone name or a name with its values. */
+export type Hold = "Floor" | { Box: { lo: Vec3; hi: Vec3 } };
+export type Load = { Force: { at: Vec3; newtons: Vec3; spread_mm: number } } | { Weight: { g: number } };
+export type StressAsk = { part: string; material: string; holds: Hold[]; loads: Load[]; wind: boolean; detail: string };
+export type StressReport = {
+  max_move_mm: number; max_move_at: Vec3; max_stress_mpa: number; max_stress_at: Vec3; safety: number;
+  load_n: Vec3; held_n: Vec3; grid: Vec3; cell_mm: number; steps: number; settled: boolean; seconds: number; notes: string[];
+};
+export type StressState = {
+  /** The number of the model on show in the core, and whether the check is about its shape. */
+  model: number; fits: boolean;
+  running: boolean; progress: number; field: number; report: StressReport | null; withheld: string[]; error: string | null;
+  settings: StressAsk | null; what: string; parts: number[]; notes: string[];
+  material: { name: string; strength_mpa: number; across_layers: number; stiffness_mpa: number } | null;
+};
+
+/** A face the part is held by. */
+export type HoldPick = { id: number; lo: Vec3; hi: Vec3 };
+/** A push on a face: which way it goes is kept as a choice, so the face's own direction stays. */
+export type Way = "in" | "out" | "+x" | "-x" | "+y" | "-y" | "+z" | "-z";
+export type PushPick = { id: number; at: Vec3; n: Vec3; newtons: number; way: Way; spread: number };
+export type StressSetup = { part: string; material: string; floor: boolean; holds: HoldPick[]; pushes: PushPick[]; weight: boolean; wind: boolean; detail: string };
+export const STRESS: StressSetup = { part: "", material: "", floor: false, holds: [], pushes: [], weight: false, wind: false, detail: "normal" };
+
+/** The box round a face, which is what the solver holds. */
+export function holdOf(id: number, s: Pick<Spot, "pts">): HoldPick {
+  const lo: Vec3 = [Infinity, Infinity, Infinity], hi: Vec3 = [-Infinity, -Infinity, -Infinity];
+  for (let i = 0; i < s.pts.length; i++) { const k = i % 3; lo[k] = Math.min(lo[k], s.pts[i]); hi[k] = Math.max(hi[k], s.pts[i]); }
+  return { id, lo, hi };
+}
+/** A push where the face was clicked, over a patch no larger than the face or a tenth of the model. */
+export function pushOf(id: number, s: Pick<Spot, "pts" | "p" | "n">, size: number): PushPick {
+  const r = Math.min(Math.sqrt(area(s.pts) / Math.PI), size / 10);
+  return { id, at: s.p, n: s.n, newtons: 10, way: "in", spread: Math.max(0.5, Math.round(r * 2) / 2) };
+}
+export function direction(p: PushPick): Vec3 {
+  if (p.way === "in") return p.n.map((v) => -v + 0) as Vec3;
+  if (p.way === "out") return p.n;
+  const d: Vec3 = [0, 0, 0];
+  d["xyz".indexOf(p.way[1])] = p.way[0] === "-" ? -1 : 1;
+  return d;
+}
+/** What the core is asked, from what was picked. */
+export function askOf(s: StressSetup): StressAsk {
+  return {
+    part: s.part, material: s.material, wind: s.wind, detail: s.detail,
+    holds: [...(s.floor ? ["Floor" as const] : []), ...s.holds.map(({ lo, hi }) => ({ Box: { lo, hi } }))],
+    loads: [...s.pushes.map((p) => ({ Force: { at: p.at, newtons: direction(p).map((v) => +(v * p.newtons).toFixed(6)) as Vec3, spread_mm: p.spread } })), ...(s.weight ? [{ Weight: { g: 1 } }] : [])],
+  };
+}
+/** What is still missing before a check can run, or null. */
+export const missing = (s: StressSetup) =>
+  !s.floor && !s.holds.length ? "Choose where the part is held first." : !s.pushes.length && !s.weight && !s.wind ? "Choose what pushes on it." : null;
+
+/** What the safety factor means. The same steps as the core tells an agent. */
+export function safetyWords(safety: number): { level: "bad" | "warn" | "good"; title: string; about: string } {
+  if (safety < 1) return { level: "bad", title: "It gives way", about: "The material is worked past its strength. Make it thicker, shorten the reach or use something stronger." };
+  if (safety < 1.5) return { level: "warn", title: "Too close", about: "It holds on paper, with next to nothing to spare." };
+  if (safety < 3) return { level: "good", title: "It holds", about: "With some to spare for a steady, well known load. Shocks and repeated loads need more." };
+  return { level: "good", title: "It holds easily", about: "With plenty to spare. It could be thinner or lighter." };
+}
+export const safetyText = (s: number) => (s >= 100 ? "Over 100" : s >= 10 ? s.toFixed(0) : s.toFixed(s < 1 ? 2 : 1));
+
+/** How many times larger than real a bend is drawn, so that it can be seen: a
+ *  tenth of the part's size at `k` = 1, and never smaller than it is. */
+export function exaggerate(size: number, most: number, k: number): number {
+  if (!(most > 0) || k <= 0) return k <= 0 ? 0 : 1;
+  const x = Math.max(1, (0.1 * size * k) / most);
+  if (x < 1.5) return 1;
+  const p = 10 ** Math.floor(Math.log10(x));
+  return [5, 2, 1].map((m) => m * p).find((v) => v <= x * 1.0001)!;
+}

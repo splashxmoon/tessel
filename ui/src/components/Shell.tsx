@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Dialog } from "@/components/ui/dialog";
 import { Kbd } from "@/components/ui/kbd";
+import { change, KEYS as OWN, keyOf, load, store, type Changed } from "@/lib/keys";
 import { Icons } from "./icons";
 
 /** The edge of a panel: drag it, use the arrow keys, or double-click for the usual width. */
@@ -69,17 +70,32 @@ export function Palette({ open, onClose, actions }: { open: boolean; onClose: ()
 }
 
 const KEYS: [string, [string, string][]][] = [
-  ["Anywhere", [["⌘K", "Search everything"], ["⌘1 to ⌘4", "Draft, Design, Print, Airflow"], ["⌘B", "Show or hide the agent"], ["⌥⌘B", "Show or hide the side panel"], ["⌘.", "Only the model"], ["⌘J", "Write to the agent"], ["⌘S", "Save"], ["⌘O", "Open"], ["⌘Z", "Undo"], ["⇧⌘Z", "Redo"]]],
-  ["The model", [["F", "Fit in view"], ["1, 2, 3", "Front, right, top"], ["4, 5, 6", "Back, left, below"], ["M", "Measure"], ["D", "Show overall sizes"], ["X", "Look inside"], ["O", "Perspective on or off"], ["H", "Hide the chosen part"], ["⇧H", "Show all parts"], ["Double-click", "Fit a part, or everything from empty space"], ["⌥1 to ⌥9", "Saved views"], ["Two fingers", "Turn the view on a trackpad"], ["⇧ two fingers", "Slide the view"], ["Pinch", "Zoom"], ["Drag the cube", "Turn the view"]]],
-  ["Parts", [["⇧-click", "Choose more than one"], ["⌘A", "Choose all"], ["G, R, S", "Move, turn, scale handles"], ["Numbers while dragging", "An exact distance, angle or %, Return keeps it, Esc puts it back"], ["Arrows", "Nudge 1 mm, ⇧ for 10"], ["Page up, down", "Nudge up and down"], ["⌘D", "Duplicate"], ["⌫", "Delete"], ["⇧F10", "Menu for the chosen part"], ["Esc", "Choose nothing"]]],
-  ["Design tools", [["/", "Type a command"], ["Return", "Finish a tool, or repeat the last one"], ["⌘Z", "Put the tool away"], ["P", "Press or pull a face"], ["E", "Choose edges"], ["C", "Choose pieces of a part"], ["V", "The next piece under the pointer"], ["Esc", "One step back"]]],
+  ["Anywhere", [["⌘K", "Search everything"], ["⌘1 to ⌘4", "Draft, Design, Print, Simulate"], ["⌘B", "Show or hide the agent"], ["⌥⌘B", "Show or hide the side panel"], ["⌘.", "Only the model"], ["⌘J", "Write to the agent"], ["⌘S", "Save"], ["⌘O", "Open"], ["⌘Z", "Undo"], ["⇧⌘Z", "Redo"]]],
+  ["The model", [["Double-click", "Fit a part, or everything from empty space"], ["⌥1 to ⌥9", "Saved views"], ["Two fingers", "Turn the view on a trackpad"], ["⇧ two fingers", "Slide the view"], ["Pinch", "Zoom"], ["Drag the cube", "Turn the view"]]],
+  ["Parts", [["⇧-click", "Choose more than one"], ["⌘A", "Choose all"], ["Numbers while dragging", "An exact distance, angle or %, Return keeps it, Esc puts it back"], ["Arrows", "Nudge 1 mm, ⇧ for 10"], ["Page up, down", "Nudge up and down"], ["⌘D", "Duplicate"], ["⌫", "Delete"], ["⇧F10", "Menu for the chosen part"], ["Esc", "Choose nothing"]]],
+  ["Design tools", [["/", "Type a command"], ["Return", "Finish a tool, or repeat the last one"], ["⌘Z", "Put the tool away"], ["⇧ and drag", "A box around things: from the left all inside, from the right what it touches"], ["⌥-click", "What is behind"], ["Esc", "One step back"]]],
   ["The script", [["⌘/", "Comment lines out"], ["Tab", "Indent"], ["Esc", "Leave the editor"]]],
   ["Drawing", [["Space, Return", "Enter, or repeat the last command"], ["F3", "Catch corners and centres"], ["F8", "Right angles only"], ["⌘0", "Zoom to everything"], ["⌥ and drag", "Move the sheet"]]],
 ];
 export function Shortcuts({ open, onOpenChange }: { open: boolean; onOpenChange: (o: boolean) => void }) {
+  const [own, setOwn] = useState<Changed>(load), [on, setOn] = useState<string | null>(null), [why, setWhy] = useState<string | null>(null);
+  useEffect(() => { if (!open) { setOn(null); setWhy(null); } }, [open]);
+  const put = (o: Changed) => { store(o); setOwn(o); };
   return (
-    <Dialog open={open} onOpenChange={onOpenChange} title="Keyboard shortcuts" size="lg">
-      <div className="keys">{KEYS.map(([t, rows]) => <section key={t}><h3>{t}</h3><dl>{rows.map(([k, l]) => <div key={k}><dt>{l}</dt><dd><kbd>{k}</kbd></dd></div>)}</dl></section>)}</div>
+    <Dialog open={open} onOpenChange={onOpenChange} title="Keyboard shortcuts" size="lg" description="Click a key with a border to give it another."
+      footer={Object.keys(own).length ? <button className="link quiet" onClick={() => { put({}); setWhy(null); }}>Usual keys</button> : undefined}>
+      {why && <p className="note" data-bad role="alert">{why}</p>}
+      <div className="keys">{KEYS.map(([t, rows]) => <section key={t}><h3>{t}</h3><dl>
+        {OWN.filter((k) => k.group === t).map((k) => <div key={k.id}><dt>{k.label}</dt><dd><button className="key-own" data-changed={own[k.id] ? "" : undefined} aria-label={`${k.label}: ${keyOf(k.id, own).toUpperCase()}. Change it`}
+          onClick={() => { setOn(on === k.id ? null : k.id); setWhy(null); }} onBlur={() => setOn(null)}
+          onKeyDown={(e) => {
+            if (on !== k.id || e.metaKey || e.ctrlKey || e.altKey || e.key === "Tab" || e.key === "Shift") return;
+            e.preventDefault(); e.stopPropagation(); setOn(null);
+            if (e.key === "Escape") return;
+            const r = change(k.id, e.key, own);
+            if ("why" in r) setWhy(r.why); else { put(r.own); setWhy(null); }
+          }}>{on === k.id ? "Press a key" : keyOf(k.id, own).toUpperCase()}</button></dd></div>)}
+        {rows.map(([k, l]) => <div key={k}><dt>{l}</dt><dd><kbd>{k}</kbd></dd></div>)}</dl></section>)}</div>
     </Dialog>
   );
 }

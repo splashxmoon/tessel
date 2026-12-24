@@ -9,6 +9,7 @@ import { TextField } from "@/components/ui/text-field";
 import { Tooltip } from "@/components/ui/tooltip";
 import type { ModelInfo, Vec3 } from "@/lib/api";
 import * as E from "@/lib/edits";
+import { within } from "@/lib/pieces";
 import type { Handle, Unit, Viewport } from "@/lib/viewport";
 import { cap } from "./DesignPanel";
 import { Icons } from "./icons";
@@ -53,13 +54,17 @@ export function useParts(c: Ctx) {
   };
   const target = (i: number) => { const f = E.locate(c.script, names, i); return f.ok ? f.target : null; };
 
-  const move = (list: number[], d: Vec3) => each(list, (t) => E.moved(t.expr, d), `Moved ${what(list)}`);
+  // Mates took a part from where it was made; its own line of the script speaks of that place.
+  const from = (i: number) => within(c.model?.extra.free.find((f) => f.part === names[i]));
+  const made = (i: number): Vec3 => { const w = from(i), b = w && c.view?.boxOf(i, (x, y, z) => w.p([x, y, z])); return b?.mid ?? mid(i); };
+  const move = (list: number[], d: Vec3) => each(list, (t, i) => E.moved(t.expr, from(i)?.n(d) ?? d), `Moved ${what(list)}`);
   /** Small steps from the keyboard; a run of them is one version. */
-  const nudge = (list: number[], d: Vec3) => each(list, (t) => E.moved(t.expr, d), `Nudged ${what(list)}`);
-  const turn = (i: number, r: Vec3) => each([i], (t) => E.turned(t.expr, r, mid(i)), `Turned ${what([i])}`);
+  const nudge = (list: number[], d: Vec3) => each(list, (t, i) => E.moved(t.expr, from(i)?.n(d) ?? d), `Nudged ${what(list)}`);
+  const turn = (i: number, r: Vec3) => each([i], (t) => E.turned(t.expr, from(i)?.turn(r) ?? r, made(i)), `Turned ${what([i])}`);
   const scale = (i: number, k: Vec3) => {
     const same = Math.abs(k[0] - k[1]) < 1e-6 && Math.abs(k[1] - k[2]) < 1e-6;
-    each([i], (t) => E.scaled(t.expr, same ? k[0] : k, mid(i)), `Scaled ${what([i])}`);
+    if (!same && from(i)) return c.say("Mates turned this part, so scale it the same in every direction, or change its sizes.", true);
+    each([i], (t) => E.scaled(t.expr, same ? k[0] : k, made(i)), `Scaled ${what([i])}`);
   };
   const recolour = (list: number[], color: string) => {
     if (busy()) return;
@@ -88,7 +93,7 @@ export function useParts(c: Ctx) {
       const b = c.view?.boxOf(i), w = b ? b.hi[0] - b.lo[0] : 20;
       const base = names[i] === "Model" || names[i] === "Result" ? "model" : names[i];
       const name = E.fresh(how === "copy" ? `${base} copy` : `${base} mirrored`, taken);
-      const out = E.duplicate(src, names, i, (e) => (how === "copy" ? E.moved(e, [Math.ceil(w + 5), 0, 0]) : E.mirrored(e, how)), name);
+      const out = E.duplicate(src, names, i, (e) => { const at = from(i)?.stood(e) ?? e; return how === "copy" ? E.moved(at, [Math.ceil(w + 5), 0, 0]) : E.mirrored(at, how); }, name);
       if (out === null) { const f = E.locate(src, names, i); return c.say(f.ok ? "That part cannot be copied." : f.why, true); }
       src = out;
       taken.push(name);
@@ -131,8 +136,9 @@ export function useParts(c: Ctx) {
         { label: "Front to back, across Y", onSelect: () => copies(list, 1) },
         { label: "Top to bottom, across Z", onSelect: () => copies(list, 2) },
       ] },
-      { label: "Arrange", icon: Icons.align, disabled: off || !editable, submenu: ["MOVE", "ROTATE", "SCALE", "ARRAY", "ARRAYPOLAR", "ALIGN", ...(one ? [] : ["DISTRIBUTE"]), "DROP"].map(tool) },
-      { label: "Change its shape", icon: Icons.round, disabled: off || !editable, submenu: ["PRESSPULL", "FILLET", "CHAMFER", "HOLE", "SHELL", "SLICE"].map(tool) },
+      { label: "Arrange", icon: Icons.align, disabled: off || !editable, submenu: ["MOVE", "ROTATE", "SCALE", "MIRROR", "ARRAY", "ARRAYPOLAR", "ARRAYPATH", "ALIGN", ...(one ? [] : ["DISTRIBUTE"]), "DROP"].map(tool) },
+      { label: "Change its shape", icon: Icons.round, disabled: off || !editable, submenu: ["PRESSPULL", "FILLET", "CHAMFER", "HOLE", "SHELL", "DRAFT", "RIB", "SLICE"].map(tool) },
+      ...(names.length > 1 ? [{ label: "Mate", icon: Icons.mate, shortcut: "J", disabled: off, onSelect: () => c.start("MATE") }] : []),
       { label: "Combine", icon: Icons.join, disabled: off || list.length < 2, description: list.length < 2 ? "⇧-click to choose more" : undefined, submenu: [
         { label: "Join them", icon: Icons.join, onSelect: () => combine(list, "join") },
         { label: `Cut the others from ${list.length ? said(list[0]) : ""}`, icon: Icons.subtract, onSelect: () => combine(list, "cut") },

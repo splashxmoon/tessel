@@ -20,6 +20,10 @@ rustls = { version = "0.23", default-features = false, features = ["ring", "std"
 ring = "0.17"
 socket2 = { version = "0.6", features = ["all"] }
 flate2 = "1.1"
+# The wind tunnel on the graphics chip (cfd/gpu.rs): Metal on a Mac, Vulkan or
+# Direct3D elsewhere.
+wgpu = { version = "30", default-features = false, features = ["std", "wgsl", "metal", "vulkan", "dx12"] }
+pollster = "0.4"
 # Reading 3MF (import.rs)
 quick-xml = "0.42"
 ttf-parser = { version = "0.25", default-features = false, features = ["std"] }

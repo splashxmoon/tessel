@@ -1,0 +1,40 @@
+/* The Simulate tab, beyond what Airflow already had: picks, withheld figures and verdicts. */
+.withheld { padding: var(--s-4) var(--s-5); border-radius: var(--r-3); background: var(--soft); }
+.withheld b { font-weight: 600; }
+.withheld p { color: var(--aui-muted); font-size: var(--t-2); }
+.pull b[data-level="bad"] { color: var(--bad); }
+.pull b[data-level="warn"] { color: var(--warn); }
+.pull b[data-level="good"] { color: var(--good); }
+.pull b[data-level] { font-size: 22px; }
+.pull p strong { color: var(--aui-ink); font-weight: 600; }
+.pick { display: flex; align-items: center; gap: var(--s-4); min-height: 28px; }
+.pick > span { flex: 1; min-width: 0; font-variant-numeric: tabular-nums; }
+.pick small { display: block; color: var(--aui-muted); font-size: var(--t-1); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pick > i { flex: none; width: 10px; height: 10px; border-radius: 3px; background: var(--axis-z); }
+.pick > i[data-kind="push"] { border-radius: 50%; background: var(--accent); }
+.push { display: flex; flex-direction: column; gap: var(--s-4); padding-bottom: var(--s-5); border-bottom: 1px solid var(--aui-border); }
+.push .slider + .note { margin-top: -4px; }
+.push:last-child { padding-bottom: 0; border-bottom: 0; }
+.push > b { font-weight: 600; }
+/* Playing a movement: the slider with what bumped marked under it. */
+.play { display: flex; align-items: center; gap: var(--s-4); font-variant-numeric: tabular-nums; }
+.play output { margin-left: auto; font-weight: 600; }
+.play span { color: var(--aui-muted); }
+.scrub { display: flex; flex-direction: column; }
+.scrub input { width: 100%; height: 16px; margin: 0; appearance: none; background: none; }
+.scrub input::-webkit-slider-runnable-track { height: 5px; border-radius: 3px; background: var(--aui-border-strong); }
+.scrub input::-webkit-slider-thumb { appearance: none; width: 16px; height: 16px; margin-top: -5.5px; border-radius: 50%; background: var(--accent); }
+.scrub input:focus-visible { outline: 2px solid var(--aui-focus); outline-offset: 2px; border-radius: var(--r-2); }
+.scrub-hits { position: relative; height: 6px; margin: 0 8px; }
+.scrub-hits i { position: absolute; top: 0; height: 6px; min-width: 3px; margin-left: -1.5px; border-radius: 2px; background: var(--bad); }
+.hit { display: flex; justify-content: space-between; gap: var(--s-4); padding: var(--s-3) var(--s-4); border: 0; border-radius: var(--r-2); background: none; color: inherit; font: inherit; text-align: left; }
+.hit:hover { background: var(--soft); }
+.hit:focus-visible { outline: 2px solid var(--aui-focus); outline-offset: -2px; }
+.hit small { color: var(--aui-muted); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.chart-now { stroke: var(--aui-ink); stroke-width: 1.2; }
+.chart .station { fill: var(--line); opacity: .85; }
+.stations { margin: 0; padding: 0; list-style: none; counter-reset: st; display: flex; flex-direction: column; gap: var(--s-2); }
+.stations li { counter-increment: st; display: flex; gap: var(--s-4); }
+.stations li::before { content: counter(st); width: 14px; color: var(--aui-muted); font-variant-numeric: tabular-nums; }
+.stations span { flex: 1; min-width: 0; }
+.stations small { color: var(--aui-muted); font-variant-numeric: tabular-nums; white-space: nowrap; }

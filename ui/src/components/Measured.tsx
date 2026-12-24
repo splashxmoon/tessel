@@ -17,7 +17,7 @@ export function kinds(all: Round[]): { hole: boolean; d: number; long: number; n
 /** What the core measures on the finished shape: weight and balance, how parts sit together, every round hole. */
 export function Measured({ model, density, unit, sel, onPick }: { model: ModelInfo; density: number; unit: Unit; sel: number[]; onPick: (i: number, add: boolean) => void }) {
   const [f, setF] = useState<Facts | null>(null);
-  const [all, setAll] = useState(false);
+  const [all, setAll] = useState(false), [each, setEach] = useState(false);
   useEffect(() => {
     let on = true;
     // Once a slider has come to rest.
@@ -31,14 +31,17 @@ export function Measured({ model, density, unit, sel, onPick }: { model: ModelIn
   const rounds = one ? kinds(one.rounds) : [], shown = all ? rounds : rounds.slice(0, 5);
   const mid = one?.centre ?? f.centre;
   const n = (v: number) => (unit === "in" ? v / 25.4 : v).toFixed(unit === "in" ? 3 : 1).replace(/^-(0\.0+)$/, "$1");
+  const grams = (x: Facts["parts"][number]) => (x.volume_mm3 / 1000) * (x.density ?? density), total = f.parts.reduce((s, x) => s + grams(x), 0);
   return (
     <>
       <dl className="facts">
         {f.parts.length > 1 && one && <div><dt>{one.name}, solid{one.material ? ` ${one.material}` : ""}</dt><dd>{(one.volume_mm3 / 1000 * (one.density ?? density)).toFixed(1)} g</dd></div>}
         <div><dt title="Where it balances">Centre of mass</dt><dd>{mid.map(n).join(", ")}</dd></div>
+        {f.parts.length > 1 && !one && <div><dt><button className="link quiet" aria-expanded={each} onClick={() => setEach(!each)}>{each ? "Hide each part" : "Each part"}</button></dt><dd>{total.toFixed(1)} g in all</dd></div>}
         {f.parts.filter((x) => x.loose.length > 1).map((x) => <div key={x.name}><dt>{x.name}</dt><dd data-warn>{x.loose.length} loose pieces</dd></div>)}
         {shown.map((k) => <div key={`${k.hole}${k.d}${k.long}`}><dt>{k.n > 1 ? `${k.n} × ` : ""}{k.hole ? "Hole" : "Round"} ⌀{length(k.d, unit)}</dt><dd>{length(k.long, unit)} long</dd></div>)}
       </dl>
+      {each && !one && f.parts.length > 1 && <div className="masses"><table><thead><tr><th scope="col">Part</th><th scope="col">Weight</th><th scope="col">Centre of mass</th></tr></thead><tbody>{f.parts.map((x, i) => <tr key={i}><th scope="row"><button className="link quiet" onClick={() => onPick(i, false)} title={x.material ? `Solid ${x.material}` : undefined}>{x.name}</button></th><td>{grams(x).toFixed(1)} g</td><td>{x.centre.map(n).join(", ")}</td></tr>)}</tbody></table></div>}
       {rounds.length > 5 && <button className="link quiet" onClick={() => setAll(!all)}>{all ? "Fewer" : `All ${rounds.length} holes and rounds`}</button>}
       {f.parts.length > 1 && (f.clashes.length > 0 || f.gaps.length > 0) && (
         <ul className="fits" aria-label="How the parts fit">

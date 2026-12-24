@@ -5,8 +5,9 @@ import { IconButton } from "@/components/ui/icon-button";
 import { SegmentedControl } from "@/components/ui/segmented-control";
 import { Select } from "@/components/ui/select";
 import { Tooltip } from "@/components/ui/tooltip";
-import { bin, call, type ModelInfo } from "@/lib/api";
+import { bin, bytes, call, type ModelInfo } from "@/lib/api";
 import { length } from "@/lib/overlay";
+import { closest, type Fact } from "@/lib/measure";
 import * as P from "@/lib/pieces";
 import { facts, type Spot, type V3 } from "@/lib/spots";
 import * as T from "@/lib/tools";
@@ -17,7 +18,8 @@ import { RibbonBar } from "./RibbonBar";
 import { fromUnit, toUnit } from "./Parts";
 
 type Host = {
-  script: string; model: ModelInfo | null; rev: number; sel: number[]; hidden: number[]; locked: boolean; on: boolean; view: Viewport | null; unit: Unit; snap: boolean; handle: Handle;
+  /** The script as far as it is built, and what comes after it in a rolled-back model. */
+  script: string; rest: string; model: ModelInfo | null; rev: number; sel: number[]; hidden: number[]; locked: boolean; on: boolean; view: Viewport | null; unit: Unit; snap: boolean; handle: Handle;
   change: (src: string, label: string, pick?: string[]) => void;
   /** Shows what a script would make without keeping it; tells whether it could. */
   trial: (src: string, done: (error: string | null) => void) => void;
@@ -26,8 +28,10 @@ type Host = {
   setSel: (l: number[]) => void; say: (t: string, bad?: boolean) => void;
   /** Commands that belong to the window: views, files, undo. */
   act: (id: string) => void;
+  /** Parts are pulled apart for looking: tools other than a mate put them back first. */
+  apart: boolean; together: () => void;
 };
-const AIMS: [Exclude<Aim, "place">, string, string, string][] = [["part", "Parts", "pointer", "Whole parts"], ["piece", "Pieces", "pieces", "The pieces a part is made of, cuts too"], ["face", "Faces", "face", "One face"], ["edge", "Edges", "edge", "One edge and all it runs on into"]];
+const AIMS: [Exclude<Aim, "place">, string, string, string][] = [["part", "Parts", "pointer", "Whole parts"], ["piece", "Pieces", "pieces", "The pieces a part is made of, cuts too"], ["face", "Faces", "face", "One face"], ["edge", "Edges", "edge", "One edge and all it runs on into"], ["corner", "Corners", "corner", "One corner, to measure from or build on"]];
 
 /** The Design tab's tools, and what is chosen for them. */
 export function useTools(h: Host) {
@@ -51,7 +55,8 @@ export function useTools(h: Host) {
   const busy = () => { if (h.locked) h.say("The agent is working on the model. Change it when it is done, or stop it first.", true); return h.locked; };
 
   // What a click in the view chooses, for the tool in hand.
-  const mode: Aim = !tool ? aim : tool.need === "face" || tool.need === "edge" ? tool.need : tool.need === "place" ? "place" : chosen ? "piece" : "part";
+  const on = !!(chosen || h.sel.length || names.length === 1), also = tool && on ? tool.also?.(values) ?? null : null;
+  const mode: Aim = !tool ? aim : also ? also : tool.need === "face" || tool.need === "edge" || tool.need === "corner" ? tool.need : tool.need === "place" ? "place" : chosen ? "piece" : "part";
   useEffect(() => { h.view?.setAim(h.on ? mode : "part"); }, [h.view, mode, h.on]);
   useEffect(() => { h.view?.showSpots(h.on ? spots : []); }, [h.view, spots, h.on]);
   // A new model has new faces: what was picked on the old one is gone.
@@ -67,7 +72,7 @@ export function useTools(h: Host) {
     const src = h.script, all = P.marks(src);
     void (async () => {
       try {
-        const list = await call<P.Placed[]>("pieces", { script: P.marked(src, all) }), data = await bin("pieces");
+        const list = await call<P.Placed[]>("pieces", { script: P.marked(src, all) + h.rest, ...(h.rest && { upto: bytes(P.marked(src, all)) }) }), data = await bin("pieces");
         if (!on) return;
         asked.current = src;
         h.view?.setPieces(data, list.map((p) => p.part));
@@ -78,7 +83,9 @@ export function useTools(h: Host) {
   }, [need, h.rev, h.script]); // eslint-disable-line
   useEffect(() => { h.view?.showPiece(h.on && chosen ? chosen.i : -1, !!chosen?.placed.cut); }, [h.view, chosen, h.on]);
 
-  const setAim = (a: Exclude<Aim, "place">) => { setAimState(a); setSpots([]); setBit(null); if (a !== "part") h.setSel([]); };
+  const setAim = (a: Exclude<Aim, "place">) => { setAimState(a); setBit(null);
+    // A face stays in hand while its partner to measure to is an edge or a corner.
+    if (![a, aim].every((x) => x === "face" || x === "edge" || x === "corner")) setSpots([]); if (a !== "part") h.setSel([]); };
   const pickPiece = (i: number) => { const p = placed[i]; setBit(p ? { id: p.id, nth: placed.slice(0, i).filter((q) => q.id === p.id).length } : null); };
   const onPiece = (list: number[]) => {
     const old = chosen ? list.indexOf(chosen.i) : -1;
@@ -90,21 +97,36 @@ export function useTools(h: Host) {
   const cycle = () => { const l = hits.current; if (l.length > 1 && chosen) pickPiece(l[(l.indexOf(chosen.i) + 1) % l.length]); };
   const onSpot = (s: Spot | null, add: boolean) => {
     if (!s) return void (tool || add || setSpots([]));
-    // A tool on edges or faces collects them; clicking one again lets it go.
-    const many = add || (!!tool && tool.id !== "SHELL");
-    setSpots((l) => (l.some((x) => x.key === s.key) ? l.filter((x) => x.key !== s.key) : many ? [...l.filter((x) => x.kind === s.kind), s] : [s]));
+    // A tool on edges or faces collects them; clicking one again lets it go. To measure, a face goes with an edge or a corner.
+    const many = add || (!!tool && tool.id !== "SHELL"), most = also ? 1 : tool?.most ?? 1000;
+    setSpots((l) => (l.some((x) => x.key === s.key) ? l.filter((x) => x.key !== s.key) : many ? [...l.filter((x) => !tool || x.kind === s.kind), s].slice(-most) : [s]));
+  };
+  /** What a box drawn over the view holds. */
+  const onBox = (parts: number[], found: Spot[], add: boolean) => {
+    if (mode === "part" || mode === "piece") { if (mode === "piece" && !tool) setAim("part"); return h.setSel(add || tool?.need === "parts" ? [...new Set([...h.sel, ...parts])] : parts); }
+    if (also || tool?.most || tool?.id === "SHELL") return;
+    setSpots((l) => (add || tool ? [...l, ...found.filter((s) => !l.some((x) => x.key === s.key))] : found));
+    if (found.length >= 400) h.say("That is a lot at once. The first 400 are chosen.");
   };
 
-  const ctx = (): T.Ctx => {
-    const m = h.model, box = m && names.length ? { lo: m.min, hi: m.max, mid: m.min.map((v, k) => (v + m.max[k]) / 2) as V3 } : null;
-    return { src: h.script, names, sel: h.sel, spots, at, piece: chosen, all: box, boxOf: (i) => h.view?.boxOf(i) ?? null };
+  /** Where mates took each part from: tools write points as the part was made. */
+  const stood = useMemo(() => names.map((n) => P.within(h.model?.extra.free.find((f) => f.part === n))), [names, h.model]);
+  const ctx = (t: T.Tool | null = tool, v: T.Values = values): T.Ctx => {
+    const m = h.model, box = m && names.length ? { lo: m.min, hi: m.max, mid: m.min.map((x, k) => (x + m.max[k]) / 2) as V3 } : null;
+    const base = chosen ? chosen.placed.part : h.sel[0] ?? 0, frame = (part: number) => (t?.stands ? null : stood[t?.also?.(v) ? base : part] ?? null);
+    const told = (s: Spot): Spot => { const w = frame(s.part); if (!w || (chosen && t?.also)) return s; const pts = new Float32Array(s.pts.length); for (let i = 0; i < pts.length; i += 3) pts.set(w.p([s.pts[i], s.pts[i + 1], s.pts[i + 2]]), i); return { ...s, p: w.p(s.p), n: w.n(s.n), pts }; };
+    const w = at && v.how !== "new" ? stood[at.part] : null;
+    return { src: h.script, names, sel: h.sel, spots: spots.map(told), looks: spots.map((s) => s.n), at: at && w ? { ...at, p: w.p(at.p), n: w.n(at.n) } : at, piece: chosen, all: box, boxOf: (i) => h.view?.boxOf(i) ?? null,
+      made: (i) => { const w = stood[i], b = w && h.view?.boxOf(i, (x, y, z) => w.p([x, y, z])); return w && b ? { box: b, in: w } : null; } };
   };
   const missing = (t: T.Tool, v: T.Values = values): string | null =>
+    t.ask ? t.ask(ctx(t, v), v)
     // Joined to or cut from a part: which one, when there is more than one.
-    t.need === "place" && v.how && v.how !== "new" && !(at && at.part >= 0) && !h.sel.length && names.length > 1 ? (v.how === "cut" ? "Click the part to cut it from" : "Click the part to join it to")
+      : t.need === "place" && v.how && v.how !== "new" && !(at && at.part >= 0) && !h.sel.length && names.length > 1 ? (v.how === "cut" ? "Click the part to cut it from" : "Click the part to join it to")
       : t.need === "face" && t.id !== "SHELL" && !spots.length ? "Click a face" : t.need === "edge" && !spots.length ? "Click one or more edges"
       : t.id === "SHELL" && !spots.length && !h.sel.length && names.length > 1 ? "Click a face to leave open" : t.need === "part" && !h.sel.length && !chosen && names.length > 1 ? "Choose a part"
-        : t.need === "parts" && h.sel.length < 2 ? "Choose two or more parts" : null;
+        : t.need === "parts" && h.sel.length < 2 ? "Choose two or more parts"
+          : t.also?.(v) && !spots.length ? (t.id === "MIRROR" ? "Click the face or plane to mirror across" : t.also(v) === "edge" ? "Click the edge to follow" : "Click a round face, such as a hole, to go around") : null;
 
   // Every change of a value or a pick shows at once, and is only kept with Enter.
   useEffect(() => {
@@ -120,13 +142,13 @@ export function useTools(h: Host) {
     return () => clearTimeout(t);
   }, [id, values, spots, at, h.sel, chosen, h.script]); // eslint-disable-line
 
-  const close = (kept = false) => { if (tried.current && !kept) h.restore(); tried.current = false; held.current = null; setId(null); setSpots([]); setAt(null); setState(null); };
+  const close = (kept = false) => { if (tried.current && !kept) h.restore(); tried.current = false; held.current = null; from.current = null; setId(null); setSpots([]); setAt(null); setState(null); };
   const commit = (t: T.Tool, v: T.Values) => {
     if (busy()) return;
     const why = missing(t, v);
     if (why) return h.say(`${why}.`, true);
     try {
-      const r = t.run(ctx(), v);
+      const r = t.run(ctx(t, v), v);
       last.current = { id: t.id, values: v };
       close(true);
       h.change(r.src, r.label, r.pick);
@@ -138,12 +160,15 @@ export function useTools(h: Host) {
     const t = T.toolOf(name);
     if (!t) return h.act(name);
     if (busy() || !h.model) return;
+    if (h.apart && t.id !== "MATE") h.together();
     if (tried.current) { h.restore(); tried.current = false; }
     const v = { ...T.defaults(t), ...recallValues(t), ...given };
     // With nothing to set, it is done at once, or waits until enough is chosen.
     if (!t.fields.length && !missing(t, v)) { setId(null); return commit(t, v); }
-    const kind = t.need === "face" || t.need === "edge" ? t.need : null, fits = kind ? spots.every((s) => s.kind === kind) : false;
-    if (!fits) setSpots([]);
+    const kind = t.need === "face" || t.need === "edge" || t.need === "corner" ? t.need : null, fits = kind ? spots.every((s) => s.kind === kind) : false;
+    if (!fits) setSpots([]); else if (t.most && spots.length > t.most) setSpots(spots.slice(-t.most));
+    // Two faces of one part in hand cannot be mated: the first is what it starts from.
+    if (fits && t.id === "MATE" && spots.length === 2 && spots[0].part === spots[1].part) setSpots(spots.slice(0, 1));
     if (t.need !== "place") setAt(null);
     if (t.group === "Shape" || t.need === "place") setBit(null);
     setState(null);
@@ -190,22 +215,33 @@ export function useTools(h: Host) {
   const removePiece = () => { if (chosen) write(P.without(h.script, chosen.mark), `Deleted ${chosen.mark.label.toLowerCase()}`, false); };
 
   // The arrow that pulls a face, or the handles on a piece.
-  const face = tool?.id === "PRESSPULL" ? spots.at(-1) : null, d = Number(values.d ?? 0);
+  const round = tool?.id === "FILLET" || tool?.id === "CHAMFER", face = tool?.id === "PRESSPULL" || round ? spots.at(-1) : null, d = Number((round ? values.r : values.d) ?? 0);
+  const out = useMemo(() => (face && h.view ? (round ? h.view.wayOf(face) : face.n) : null), [face, round, h.view]);
+  const carried = tool?.id === "MOVEFACE" ? spots.at(-1) ?? null : null, by = JSON.stringify(carried ? [values.x, values.y, values.z].map(Number) : 0);
   useEffect(() => {
     const v = h.view;
     if (!v || !h.on || h.locked) return;
-    if (face) { if (held.current === null) v.setPull(face.p.map((x, k) => x + face.n[k] * d) as V3, face.n, h.snap); }
+    if (h.apart && !tool) return v.setHandles(null, null, h.snap);
+    if (face && out) { if (held.current === null) v.setPull(face.p.map((x, k) => x + out[k] * d) as V3, out, h.snap && !round); }
+    else if (carried) { if (!from.current) v.setHandles("move", carried.p.map((x, k) => x + (JSON.parse(by) as V3)[k]) as V3, h.snap); }
     else if (tool) v.setHandles(null, null, h.snap);
     else if (chosen) v.setHandles(h.handle, chosen.placed.min.map((x, k) => (x + chosen.placed.max[k]) / 2) as V3, h.snap);
     else if (aim !== "part") v.setHandles(null, null, h.snap);
-  }, [h.view, h.on, h.locked, h.rev, h.snap, h.handle, face, d, chosen, tool, aim, grip]); // eslint-disable-line
+  }, [h.view, h.on, h.locked, h.rev, h.snap, h.handle, h.apart, face, out, by, d, chosen, tool, aim, grip]); // eslint-disable-line
+  const from = useRef<V3 | null>(null);
   /** A handle was dragged. False when it is not one of ours. */
   const onHandle = (kind: Handle, v: V3, done: boolean): boolean => {
     if (kind === "pull") {
       held.current ??= d;
-      const to = Math.round((held.current + v[2]) * 100) / 100;
+      const to = Math.round((held.current + v[2]) * (round ? 10 : 100)) / (round ? 10 : 100);
       if (done) { held.current = null; regrip((n) => n + 1); }
-      setValues((o) => ({ ...o, d: to }));
+      setValues((o) => ({ ...o, ...(round ? { r: Math.max(0.1, to) } : { d: to }) }));
+      return true;
+    }
+    if (carried) {
+      const f = (from.current ??= JSON.parse(by) as V3), to = f.map((x, k) => Math.round((x + v[k]) * 100) / 100);
+      if (done) { from.current = null; regrip((n) => n + 1); }
+      setValues((o) => ({ ...o, x: to[0], y: to[1], z: to[2] }));
       return true;
     }
     if (!chosen) return false;
@@ -227,13 +263,13 @@ export function useTools(h: Host) {
   const tell = (): string | null => {
     const line = (i: number) => h.script.slice(0, i).split("\n").length, p3 = (v: V3) => `[${v.map((n) => +n.toFixed(2)).join(", ")}]`;
     if (chosen) return `the piece \`${P.textOf(h.script, chosen.mark).replace(/\s+/g, " ").slice(0, 300)}\` on line ${line(chosen.mark.start)} of the script${chosen.placed.cut ? ", which is cut away" : ""}, in part "${names[chosen.placed.part]}"; it stands from ${p3(chosen.placed.min)} to ${p3(chosen.placed.max)}`;
-    if (spots.length) return spots.map((s) => `${s.kind === "face" ? `the ${s.flat ? "flat" : "curved"} face looking to ${p3(s.n)}` : "the edge"} at ${p3(s.p)} of part "${names[s.part]}" (${facts([s]).map((f) => `${f.label.toLowerCase()} ${+f.value.toFixed(2)} ${f.unit}`).join(", ")})`).join("; ");
+    if (spots.length) return spots.map((s) => `${s.kind === "face" ? `the ${s.flat ? "flat" : "curved"} face looking to ${p3(s.n)}` : `the ${s.kind}`} at ${p3(s.p)} of ${s.part < 0 ? `the reference "${s.key.slice(1)}"` : `part "${names[s.part]}"`} (${facts([s]).map((f) => `${f.label.toLowerCase()} ${+f.value.toFixed(2)} ${f.unit}`).join(", ")})`).join("; ");
     if (h.sel.length) return h.sel.map((i) => { const b = h.view?.boxOf(i); return `the part "${names[i]}"${b ? `, from ${p3(b.lo)} to ${p3(b.hi)}` : ""}`; }).join("; ");
     return null;
   };
-  const label = chosen ? chosen.mark.label : spots.length ? `${spots.length > 1 ? `${spots.length} ` : ""}${spots[0].kind}${spots.length > 1 ? "s" : ""}` : h.sel.length === 1 ? names[h.sel[0]] : h.sel.length ? `${h.sel.length} parts` : null;
+  const label = chosen ? chosen.mark.label : spots.length ? (spots.length > 1 ? `${spots.length} ${spots.every((s) => s.kind === spots[0].kind) ? `${spots[0].kind}s` : "things"}` : spots[0].kind) : h.sel.length === 1 ? names[h.sel[0]] : h.sel.length ? `${h.sel.length} parts` : null;
 
-  return { aim, setAim, tool, values, setValues, spots, at, setAt, state, missing, start, apply, close, typed, repeat, escape, onSpot, onPiece, onHandle, cycle, carry, chosen, marks, placed, pickPiece, pick: (m: P.Mark | null) => { setBit(m && { id: m.id, nth: 0 }); if (m) { h.setSel([]); hits.current = []; } }, pieceItems, removePiece, write, setWanted, tell, label, names,
+  return { aim, setAim, tool, values, setValues, spots, at, setAt, state, missing, start, apply, close, typed, repeat, escape, onSpot, onBox, setSpots, onPiece, onHandle, cycle, carry, chosen, marks, placed, pickPiece, pick: (m: P.Mark | null) => { setBit(m && { id: m.id, nth: 0 }); if (m) { h.setSel([]); hits.current = []; } }, pieceItems, removePiece, write, setWanted, tell, label, names, stood,
     /** Tools, pieces, faces and edges have handles of their own. */
     owns: !!tool || aim !== "part" || !!chosen };
 }
@@ -244,14 +280,15 @@ const plainly = (e: string) => cap(e.replace(/^Runtime error: /, "").replace(/ \
 // ---- The ribbon ----
 
 export function Ribbon({ t, locked }: { t: Tools; locked: boolean }) {
-  const groups: T.Group[] = ["Create", "Shape", "Combine", "Arrange"];
+  const groups: T.Group[] = ["Create", "Shape", "Combine", "Arrange"], near = (g: T.Group) => T.TOOLS.filter((x) => x.group === g && !x.more), far = (g: T.Group) => T.TOOLS.filter((x) => x.group === g && x.more);
   return (
-    <RibbonBar label="Tools" counts={[AIMS.length, ...groups.map((g) => T.TOOLS.filter((x) => x.group === g).length)]}>
-      <div role="group" aria-label="Choose"><div>{AIMS.map(([a, name, icon, about]) => <Tooltip key={a} content={`Choose ${name.toLowerCase()}: ${about.toLowerCase()}`} shortcut={{ part: undefined, piece: "C", face: undefined, edge: "E" }[a]}><IconButton icon={Icons[icon as "cube"]} label={`Choose ${name.toLowerCase()}`} size="sm" pressed={!t.tool && t.aim === a} disabled={locked} onClick={() => { if (t.tool) t.close(); t.setAim(a); }} /></Tooltip>)}</div><span>Choose</span></div>
+    <RibbonBar label="Tools" counts={[AIMS.length, ...groups.map((g) => near(g).length + (g === "Create" ? 1 : 0) + (far(g).length ? 1 : 0))]}>
+      <div role="group" aria-label="Choose"><div>{AIMS.map(([a, name, icon, about]) => <Tooltip key={a} content={`Choose ${name.toLowerCase()}: ${about.toLowerCase()}`} shortcut={{ part: undefined, piece: "C", face: "A", edge: "E", corner: "K" }[a]}><IconButton icon={Icons[icon as "cube"]} label={`Choose ${name.toLowerCase()}`} size="sm" pressed={!t.tool && t.aim === a} disabled={locked} onClick={() => { if (t.tool) t.close(); t.setAim(a); }} /></Tooltip>)}</div><span>Choose</span></div>
       {groups.map((g) => (
-        <div key={g} role="group" aria-label={g}><div>{T.TOOLS.filter((x) => x.group === g).map((x) => (
+        <div key={g} role="group" aria-label={g}><div>{g === "Create" && <Tooltip content="Sketch: draw on a plane or a flat face" shortcut="SK"><IconButton icon={Icons.pen} label="Sketch" size="sm" disabled={locked} onClick={() => t.start("SKETCH")} /></Tooltip>}{near(g).map((x) => (
           <Tooltip key={x.id} content={`${x.label}: ${x.about.charAt(0).toLowerCase()}${x.about.slice(1)}`} shortcut={x.short[0] ?? x.id}><IconButton icon={Icons[x.icon as "cube"]} label={x.label} size="sm" pressed={t.tool?.id === x.id} disabled={locked} onClick={() => (t.tool?.id === x.id ? t.close() : t.start(x.id))} /></Tooltip>
-        ))}</div><span>{g}</span></div>
+        ))}{far(g).length > 0 && <DropdownMenu aria-label={`More tools to ${g.toLowerCase()}`} width={250} items={far(g).map((x) => ({ label: x.label, description: x.about, icon: Icons[x.icon as "cube"], onSelect: () => t.start(x.id) }))}
+          trigger={({ toggle, triggerProps }) => <Tooltip content={far(g).map((x) => x.label).join(", ")}><IconButton icon={Icons.more} label={`More tools to ${g.toLowerCase()}`} size="sm" pressed={!!t.tool?.more && t.tool.group === g} disabled={locked} {...triggerProps} onClick={toggle} /></Tooltip>} />}</div><span>{g}</span></div>
       ))}
     </RibbonBar>
   );
@@ -288,7 +325,7 @@ export function ToolBar({ t, unit }: { t: Tools; unit: Unit }) {
   const show = x.show?.(t.values) ?? x.fields.map((f) => f.key), list = show.map((k) => x.fields.find((f) => f.key === k)!).filter(Boolean), why = t.missing(x);
   const firstNumber = list.find((f) => f.kind !== "choice")?.key;
   const set = (k: string, v: number | string) => t.setValues((o) => ({ ...o, [k]: v }));
-  const note = why ?? (t.state && !t.state.ok ? t.state.text : x.need === "place" ? (t.at ? "Click elsewhere to move it" : "Click where it goes, or press Enter") : x.need === "edge" ? `${t.spots.length} edge${t.spots.length === 1 ? "" : "s"}. Click more, or one again to let it go` : x.id === "PRESSPULL" ? "Drag the arrow, or type how far" : x.id === "HOLE" ? `${t.spots.length} hole${t.spots.length === 1 ? "" : "s"}. Click more places for more` : x.about);
+  const note = why ?? (t.state && !t.state.ok ? t.state.text : x.need === "place" ? (t.at ? "Click elsewhere to move it" : "Click where it goes, or press Enter") : x.id === "FILLET" || x.id === "CHAMFER" ? `${t.spots.length} edge${t.spots.length === 1 ? "" : "s"}. Click more, or drag the arrow` : x.id === "PRESSPULL" || x.id === "MOVEFACE" ? "Drag the arrows, or type how far" : x.id === "HOLE" && t.values.many !== "one" ? "Numbers under Leave out count from the hole you clicked" : x.id === "HOLE" ? `${t.spots.length} hole${t.spots.length === 1 ? "" : "s"}. Click more places for more` : x.about);
   return (
     <div className="float tool-bar" role="dialog" aria-label={x.label} onKeyDown={(e) => {
       if (e.key === "Escape") { e.stopPropagation(); t.close(); }
@@ -302,14 +339,14 @@ export function ToolBar({ t, unit }: { t: Tools; unit: Unit }) {
           f.options.length > 4
             ? <Select key={f.key} aria-label={f.label} size="sm" value={String(t.values[f.key])} options={f.options.map(([value, label]) => ({ value, label }))} onChange={(v) => set(f.key, v)} />
             : <SegmentedControl key={f.key} aria-label={f.label} size="sm" value={String(t.values[f.key])} onChange={(v) => set(f.key, v)} options={f.options.map(([value, label]) => ({ value, label }))} />
-        ) : <Value key={`${x.id}${f.key}`} f={f} value={t.values[f.key]} unit={unit} first={f.key === firstNumber && x.need !== "face" && x.need !== "edge"} onSet={(v) => set(f.key, v)} onEnter={t.apply} />)}
+        ) : <Value key={`${x.id}${f.key}`} f={f} value={t.values[f.key]} unit={unit} first={f.key === firstNumber && x.need !== "face" && x.need !== "edge" && x.need !== "corner"} onSet={(v) => set(f.key, v)} onEnter={t.apply} />)}
       </div>
     </div>
   );
 }
 
 /** What is chosen when it is a face, an edge or a piece, and what can be done with it. */
-export function ChosenBar({ t, unit, handle, setHandle, onAsk, drag }: { t: Tools; unit: Unit; handle: Handle; setHandle: (h: Handle) => void; onAsk: () => void; drag: V3 | null }) {
+export function ChosenBar({ t, unit, handle, setHandle, onAsk, drag, view, onCut }: { t: Tools; unit: Unit; handle: Handle; setHandle: (h: Handle) => void; onAsk: () => void; drag: V3 | null; view: Viewport | null; /** Cuts the view open at the chosen face. */ onCut: () => void }) {
   if (t.chosen) {
     const { mark, placed } = t.chosen, many = t.placed.filter((p) => p.id === mark.id).length, k = handle === "pull" ? "move" : handle;
     const mid = placed.min.map((v, i) => (v + placed.max[i]) / 2);
@@ -324,14 +361,39 @@ export function ChosenBar({ t, unit, handle, setHandle, onAsk, drag }: { t: Tool
       </div>
     );
   }
-  const s = t.spots, face = s[0].kind === "face", say = (f: ReturnType<typeof facts>[number]) => (f.unit === "°" ? `${f.value.toFixed(1)}°` : f.unit === "mm²" ? (unit === "in" ? `${(f.value / 645.16).toFixed(3)} in²` : `${f.value.toFixed(1)} mm²`) : length(f.value, unit));
+  return <SpotBar t={t} unit={unit} onAsk={onAsk} view={view} onCut={onCut} />;
+}
+
+const DO: Record<Spot["kind"], [string[], string[]]> = { face: [["PRESSPULL", "HOLE"], ["SHELL", "MOVEFACE", "DRAFT", "MATE", "PLANE"]], edge: [["FILLET", "CHAMFER"], ["AXIS"]], corner: [[], ["RIB"]] };
+/** Faces, edges and corners in hand: what they measure, what each one is, and what to do with them. */
+function SpotBar({ t, unit, onAsk, view, onCut }: { t: Tools; unit: Unit; onAsk: () => void; view: Viewport | null; onCut: () => void }) {
+  const [open, setOpen] = useState(false), s = t.spots, two = s.length === 2, kind = s.every((x) => x.kind === s[0].kind) ? s[0].kind : null, refs = s.some((x) => x.part < 0);
+  const told = useMemo(() => facts(s), [s]);
+  useEffect(() => { if (!view) return; const c = two ? closest(s[0], s[1]) : null; view.showGap(c && c.d > 0.005 ? [c.from, c.to] : null); return () => view.showGap(null); }, [s, two, view]);
+  useEffect(() => () => view?.lightSpot(null), [view]);
+  const say = (f: Fact) => `${f.about ? "about " : ""}${f.unit === "°" ? `${f.value.toFixed(1)}°` : f.unit === "mm²" ? (unit === "in" ? `${(f.value / 645.16).toFixed(3)} in²` : `${f.value.toFixed(1)} mm²`) : length(f.value, unit)}`;
+  const go = (id: string) => { const x = T.toolOf(id)!; return { label: x.label, icon: Icons[x.icon as "cube"], onSelect: () => t.start(id) }; };
+  const flat = kind === "face" && s.at(-1)!.flat ? s.at(-1)! : null, names = { face: "Faces", edge: "Edges", corner: "Corners" };
+  const what = (x: Spot) => (x.part < 0 ? x.key.slice(1) : x.kind === "face" ? (x.flat ? "Flat face" : "Curved face") : x.kind === "edge" ? "Edge" : "Corner");
+  const more: DropdownMenuItem[] = [
+    ...(kind && !refs ? DO[kind][1].map(go) : flat ? [go("MATE")] : []),
+    ...(kind === "face" && !refs ? [{ label: "Choose its edges", icon: Icons.edge, divider: true, onSelect: () => { const l = s.flatMap((x) => view?.edgesOf(x) ?? []); t.setAim("edge"); t.setSpots(l); } }] : []),
+    ...(flat ? [{ label: "Look straight at it", icon: Icons.eye, divider: refs, onSelect: () => view?.view(flat.n) }, { label: "Cut the view here", icon: Icons.cut, onSelect: onCut }] : []),
+    { label: "Choose nothing", divider: true, shortcut: "Esc", onSelect: () => t.setSpots([]) },
+  ];
   return (
-    <div className="float part-bar" role="toolbar" aria-label={face ? "Chosen face" : "Chosen edge"}>
-      <div className="part-bar-top"><dl className="spot-facts">{facts(s).map((f) => <div key={f.label}><dt>{f.label}</dt><dd>{say(f)}</dd></div>)}</dl>
-        {(face ? ["PRESSPULL", "HOLE", "SHELL"] : ["FILLET", "CHAMFER"]).map((id) => { const x = T.toolOf(id)!; return <Button key={id} size="sm" variant="secondary" icon={Icons[x.icon as "cube"]} onClick={() => t.start(id)}>{x.label}</Button>; })}
+    <div className="float part-bar" role="toolbar" aria-label={s.length === 1 ? `Chosen ${s[0].kind}` : "Chosen"}>
+      <div className="part-bar-top"><dl className="spot-facts">{told.length ? told.map((f) => <div key={f.label}><dt>{f.label}</dt><dd>{say(f)}</dd></div>) : s.length === 1 ? s[0].p.map((v, k) => <div key={k}><dt>{"XYZ"[k]}</dt><dd>{length(v, unit)}</dd></div>) : <div><dt>Chosen</dt><dd>{s.length} {kind ? names[kind].toLowerCase() : "things"}</dd></div>}</dl>
+        {kind && !refs && DO[kind][0].map((id) => { const x = T.toolOf(id)!; return <Button key={id} size="sm" variant="secondary" icon={Icons[x.icon as "cube"]} onClick={() => t.start(id)}>{x.label}</Button>; })}
         <Tooltip content="Ask the agent about it"><IconButton icon={Icons.spark} label="Ask the agent about it" size="sm" onClick={onAsk} /></Tooltip>
+        <DropdownMenu aria-label="More to do" side="top" align="end" width={220} items={more} trigger={({ toggle, triggerProps }) => <IconButton icon={Icons.more} label="More to do" size="sm" {...triggerProps} onClick={toggle} />} />
       </div>
-      {s.length === 1 && <p className="part-bar-note">⇧‑click another {s[0].kind} to {face ? "see how far apart they are" : "choose both"}.</p>}
+      {s.length === 1 ? <p className="part-bar-note">⇧‑click another to measure between them, or ⇧‑drag a box around many.</p>
+        : <button className="picks-head" aria-expanded={open} onClick={() => setOpen(!open)}><i>{Icons.down}</i>{s.length} chosen{s.length === 2 && t.names.length > 1 && s[0].part !== s[1].part && s.every((x) => x.part >= 0) ? `, on ${t.names[s[0].part]} and ${t.names[s[1].part]}` : ""}</button>}
+      {open && s.length > 1 && <ul className="picks" aria-label="What is chosen" onPointerLeave={() => view?.lightSpot(null)}>{s.slice(0, 200).map((x, i) => (
+        <li key={x.key} onPointerEnter={() => view?.lightSpot(x)}><i>{Icons[x.kind]}</i><span>{what(x)}</span><small>{[t.names.length > 1 && x.part >= 0 ? t.names[x.part] : "", s.length <= 40 && x.part >= 0 ? facts([x]).filter((f) => f.label !== "Radius").slice(0, 2).map(say).join(", ") : ""].filter(Boolean).join(" · ")}</small>
+          <IconButton icon={Icons.close} label={`Let go of ${what(x).toLowerCase()} ${i + 1}`} size="sm" onClick={() => { view?.lightSpot(null); t.setSpots((l) => l.filter((y) => y.key !== x.key)); }} /></li>
+      ))}</ul>}
     </div>
   );
 }

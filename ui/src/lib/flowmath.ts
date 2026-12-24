@@ -258,6 +258,9 @@ export function colourAt(stops: [number, V3][], t: number): V3 {
 export const cssRamp = (stops: [number, V3][]) =>
   `linear-gradient(90deg, ${stops.map(([t, c]) => `rgb(${c.map((v) => Math.round(v * 255)).join(" ")}) ${t * 100}%`).join(", ")})`;
 /** And for a shader: `vec3 name(float t)`. */
+/** One scale of a legend: its name, the colours, and figures at places from 0 to 1 along them. */
+export const legendRow = (name: string, unit: string, stops: [number, V3][], marks: [number, string][], note = "") =>
+  `<div class="flow-key"><p><b>${name}</b><span>${unit}</span></p><i style="background:${cssRamp(stops)}"></i><ol>${marks.map(([at, text]) => `<li style="left:${at * 100}%">${text}</li>`).join("")}</ol>${note && `<small>${note}</small>`}</div>`;
 export function glslRamp(name: string, stops: [number, V3][]): string {
   const v = (c: V3) => `vec3(${c.map((x) => x.toFixed(3)).join(", ")})`;
   let s = `vec3 ${name}(float t) { t = clamp(t, 0.0, 1.0);`;
