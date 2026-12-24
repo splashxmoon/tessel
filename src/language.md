@@ -4,6 +4,12 @@ PARAMETERS (each becomes a slider)
   param("width", 40.0, 10.0, 120.0)     name, default, min, max -> decimal
   count("holes", 4, 1, 12)              the same, a whole number
 
+  let half = width / 2;                 a size worked out from others; it follows them
+  configurations("small", #{ "small": #{ "width": 40.0, "height": "width / 2" }, "large": #{ "width": 90.0 } });
+                                        sets of values for one part, above the first param(). The first word says which is in
+                                        use; a value in quotes is an equation of other sizes (_ for a space), + - * / ^ min max
+                                        round sqrt sin cos. What a set leaves out keeps its own default
+
 SOLIDS (centred in x and y, sitting on z = 0; sphere and torus are centred on the origin). r is a RADIUS here; every hole below takes a DIAMETER.
   box(x, y, z)          rounded_box(x, y, z, r)  upright edges rounded     soft_box(x, y, z, r)  all edges rounded
   cylinder(r, h)        cone(r_bottom, r_top, h)       tube(r_outer, r_inner, h)
@@ -35,6 +41,26 @@ SKETCHES (flat outlines in x, y, centred on the origin)
   loft([sketch, ...], [z, ...])   blends from one outline to the next; each sketch without holes: subtract a second loft to hollow it
   revolve spins around the vertical axis: sketch x is the radius, sketch y becomes z.
 
+DRAWN SKETCHES (held together by rules; the app opens and edits these by hand, so write them as a plain list)
+  let plate = sketch("top", [
+    line("base", [0, 0], [40, 0]), line("side", [40, 0], [40, 20]), line("back", [40, 20], [0, 0]), circle("hole", [28, 7], 3),
+    coincident("base.end", "side.start"), coincident("side.end", "back.start"), coincident("back.end", "base.start"),
+    fixed("base.start"), horizontal("base"), vertical("side"), length("base", width), length("side", width / 2), radius("hole", 3),
+  ]);
+  part("plate", plate.extrude(5));
+  Where it lies: sketch([...]) in x, y; "top" (x, y), "front" (x, z) or "right" (y, z), also "bottom", "back", "left"; or on a face,
+  sketch([x, y, z], [nx, ny, nz], [...]). .extrude(h) goes the way the plane faces, h < 0 into it; .revolve() spins about its y.
+  Geometry, each with its own name; places are only a start, the rules settle them:
+  point("p", [x, y])   line("a", [x, y], [x, y])   circle("c", [x, y], r)   arc("r", centre, start, end)  runs anticlockwise
+  ellipse("e", centre, tip, other_half_width)   spline("s", [[x, y], ...])  last point = first closes it   guide(line(...))  never an outline
+  Points of them: "a.start", "a.end", "c.centre", "e.tip", "s.p1", "s.p2"; also "origin", "x_axis" and "y_axis"
+  Rules: coincident(p, q)  horizontal(a) or (p, q)  vertical  parallel(a, b)  perpendicular(a, b)  tangent(a, b)  equal(a, b)
+  concentric(a, b)  midpoint(p, a)  symmetric(p, q, line)  collinear(a, b)  fixed(a)  on(p, curve)
+  offset(b, a, d)  shifted(copy, a, dx, dy)  turned(copy, a, centre, deg)
+  Sizes, any number or formula: length("a", v)  distance(p, q, v) or (p, "a", v)  distance_x  distance_y  angle("a", "b", v)  radius  diameter
+  Without a value it only measures. .at([x, y]) after it says where the number is drawn. .free is how many ways are left to move.
+  Closed areas are found by themselves, one inside another is a hole. An open outline or rules that cannot all hold stop the build and are named.
+
 COMBINING AND PLACING SOLIDS (each returns a new solid)
   a + b joins, a - b cuts, a & b keeps the overlap. + and - bind tighter than &, so write (a & b) + c
   .move(x, y, z)  .rotate(x, y, z)  about the ORIGIN, x first, then y, then z: rotate before you move. cylinder(r, h).rotate(0, 90, 0) runs
@@ -46,6 +72,9 @@ COMBINING AND PLACING SOLIDS (each returns a new solid)
   .on_bed()             centre it and drop it onto z = 0
   .repeat(n, dx, dy, dz)   .grid(nx, ny, dx, dy)  centred   .around(n)   n copies spaced around the z axis
                         Repeat one cutter and subtract once; subtracting in a loop is slow
+  .around(n, p, axis)   around any axis through p      .along([p, ...], n)   n copies spread evenly along a line of points
+                        A last list leaves copies out, counted from 1: .repeat(6, 10, 0, 0, [3, 4])   .around(8, [2])
+  .mirror(p, n)         mirrored across the plane through p that faces n
   .width .depth .height .volume .min_x .max_x .min_y .max_y .min_z .max_z
 
 WORKING ON A FACE OR AN EDGE (p = [x, y, z], a point on it where it is now; n = [nx, ny, nz], the way the face looks)
@@ -55,6 +84,12 @@ WORKING ON A FACE OR AN EDGE (p = [x, y, z], a point on it where it is now; n = 
   .push_face(p, n, d)         pull a face out by d, or press it in when d < 0; a round hole or a cylinder changes its radius
   .hole(p, n, diameter)       right through; .hole(p, n, diameter, depth) stops
   .counterbore(p, n, diameter, depth, wide, deep)   .countersink(p, n, diameter, depth, wide)   depth 0 goes right through
+  .hole, .counterbore, .countersink and .screw_hole also take a list of points, all drilled at once:
+      row(p, [dx, dy, dz], n)   ring(p, centre, axis, n)  p and its copies around the axis; a last list [2, 5] leaves some out
+  .move_face(p, n, [dx, dy, dz])   move a flat face any way, its neighbours stretch along; a round hole or boss moves whole
+  .draft([[p, n], ...], at, pull, deg)   lean faces for a mould: they turn about where they meet the plane through at,
+                              narrowing along pull; deg < 0 widens. Before holes and roundings
+  .rib([p, q], way, thick)    a web from the line p to q, going the way given until it meets the part
   .engrave("text", p, n, size, depth)   letters cut into a face, upright and the right way round; depth < 0 raises them
   .keep_side(p, n)            cut flat at p and keep the side n looks to
   These find the nearest face or edge, so write the point with the same sizes the shape uses: [0, -y / 2, z] stays right when y changes.
@@ -98,6 +133,17 @@ AIR (noses point to -x, the air goes to +x)
   nose("ogive", length, r)   or "von karman", "haack", "elliptic", "cone": tip up        naca_duct(length, width, depth)   an inlet to cut
                         into a flat top at z = 0, lip at x = 0
 
+PLANES, AXES AND MATES
+  let mid = ref_plane("Middle", p, n);   ref_axis("Bore", p, d)   drawn in the view, never printed. mid.p and mid.n are its point
+                              and direction: .keep_side(mid.p, mid.n)   .mirror(mid.p, mid.n)
+  mate(kind, "pin", p, n, "plate", q, m)   brings the first part to the second. p and q are points on their faces and n and m the way
+                              those look, both as the parts were made, before any mate. The nearest face is found, so mates follow
+                              sizes. A round face is picked on its wall. Parts no mate names first stay where they are
+      "coincident" flat faces lie on each other   "flush" they lie in one plane, looking the same way   "concentric" one axis
+      "distance" ends with mm, "angle" with 0 to 180 degrees, 0 being face to face   "tangent" "parallel" "perpendicular"
+  Mates place parts once, when the model is built; joints (under MOTION) then move them from there. Write joints for the placed parts.
+  Prefer mates to numbers worked out by hand when one part sits on or in another.
+
 PARTS, CHECKS AND MESSAGES
   part("lid", solid)   part("lid", solid, "#e08a3c")   print("text")
   not_printed("motor")        parts of that name are only there to see and to check fits: bought hardware, stand-ins. Left out of prints
@@ -108,6 +154,38 @@ PARTS, CHECKS AND MESSAGES
   made("leg", 2)              the second part named "leg" so far; redo("leg", 2, solid) puts another solid in its place (add a colour
                               to change that too), drop_part("leg", 2) takes it out,
                               rename_part("leg", 2, "back leg") names it. The number can be left out for the first
+
+MOTION (parts by name, places as built; the Simulate tab and the agent's motion run play it. Without any of this nothing moves)
+  Joints: name, the part it hangs on, the part that moves, a point, an axis. "ground" is the world; fix("base") holds a part still.
+  hinge("crank", "base", "wheel", [x, y, z], [0, 0, 1])   slider("bore", "base", "piston", [x, y, z], [1, 0, 0])
+  cylindrical("bolt", "base", "bolt", [x, y, z], [0, 0, 1])   turns and slides
+  ball("tip", "ground", "top", [x, y, z])   weld("stay", "a", "b", [x, y, z])
+  Joints count from 0 as built, degrees or mm, right-handed about the axis; speeds are rpm or mm/s, efforts N m or N.
+  gear_pair("j1", "j2", teeth1, teeth2)   two hinges in opposite turns; teeth2 < 0 for a ring gear. belt_pair("j1", "j2", d1, d2)
+  rack_pair("hinge", "slider", pitch_radius)   screw_pair("j", lead)   a cylindrical joint advancing lead mm a turn
+      For planet gears, hinge the sun, the ring and every planet to the carrier. "j:slide" means the sliding of a cylindrical joint
+  motor_speed("j", speed)   motor_speed("j", speed, ramp_s)   motor_speed("j", speed, ramp_s, most_torque)
+  motor_torque("j", nm)   motor_curve("j", [[0, 0.5], [3000, 0]])   [speed, torque] points, slowest first
+  joint_limits("j", lo, hi)   joint_friction("j", nm)   joint_spring("j", stiffness, rest, damping)   N m/rad and N m s/rad with rest in
+      degrees, or N/mm and N s/mm with it in mm
+  spring_between("a", [x, y, z], "b", [x, y, z], n_per_mm, free_length, damping)   push_on("a", [x, y, z], [fx, fy, fz])  N
+  twist_on("a", [tx, ty, tz])  N m      contact("a", "b", friction)   contact("a", "b", friction, bounce)   only these pairs push each other;
+      every other pair that runs together is reported as a hit
+  start_speed("j", speed)   launch("a", [mm/s in x, y, z], [rpm about x, y, z])   gravity([x, y, z])  m/s2, else 9.81 down
+  motion_time(seconds)   motion_time(seconds, frames_per_second)   else 2 s at 100      motion_step(ms)   only to check or steady a run
+  Give moving parts made_of(...): their weight comes from it.
+  MOTION EXAMPLE: a crank and piston
+  let r = 20.0; let rod = 60.0;
+  part("crank", hull([cylinder(6, 4), cylinder(6, 4).move(r, 0, 0)]));
+  part("rod", hull([cylinder(5, 4), cylinder(5, 4).move(rod, 0, 0)]).move(r, 0, 4.2));
+  part("piston", box(20, 16, 4).move(r + rod, 0, 8.4));
+  for p in ["crank", "rod", "piston"] { made_of(p, "6061"); }
+  hinge("shaft", "ground", "crank", [0, 0, 0], [0, 0, 1]);
+  hinge("big end", "crank", "rod", [r, 0, 4], [0, 0, 1]);
+  hinge("small end", "rod", "piston", [r + rod, 0, 8], [0, 0, 1]);
+  slider("bore", "ground", "piston", [r + rod, 0, 8], [1, 0, 0]);
+  motor_speed("shaft", 300, 0.1);
+  motion_time(1);
 
 LANGUAGE (Rhai)
   let x = 1.0;   x += 2.0;   if a > b { } else { }   for i in 0..6 { }   fn rib(h) { box(2, 20, h) }

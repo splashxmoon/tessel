@@ -104,7 +104,7 @@ export function DraftView({ engine, ghost, dark, inset, onSave, onOpen, onNew, o
     const a = engine.ask, now = c.aim?.p ?? c.raw, line = (p: P, q: P) => { g.beginPath(); g.moveTo(...p); g.lineTo(...q); g.stroke(); }, square = (q: P, hot: boolean) => { const x = Math.round(q[0]) - 3.5, y = Math.round(q[1]) - 3.5, near = c.on && !c.drag && G.dist(q, c.px) < 7; g.fillStyle = hot ? accent : near ? (c.dark ? "#ffc7b3" : "#ff9d7c") : c.dark ? "#1f62dc" : blue; g.fillRect(x, y, 7, 7); g.strokeStyle = c.dark ? "#dce8ff" : "#fff"; g.lineWidth = 1; g.strokeRect(x, y, 7, 7); };
     if (onSheet()) engine.doc.sheets[engine.tab]?.ports.forEach((p, i) => { const on = i === engine.port, b = portBox(on && c.held ? c.held : p), q = screen([b[0], b[3]]), z = screen([b[2], b[1]]); g.strokeStyle = on ? "#2468d8" : "rgba(60,70,95,.4)"; g.lineWidth = on ? 1.5 : 1; g.setLineDash(on ? [] : [4, 4]); g.strokeRect(q[0], q[1], z[0] - q[0], z[1] - q[1]); g.setLineDash([]); if (on) for (const x of [q, z, [q[0], z[1]], [z[0], q[1]]] as P[]) square(x, false); });
     let gone: Shape[] = []; if (a?.gone && c.on && !c.drag) try { gone = a.gone(now); } catch { /* nothing to cut */ }
-    if (c.hover && !gone.length && !engine.sel.has(c.hover.id) && engine.get(c.hover.id)) put(g, engine, c.hover, v, { dark: c.dark, color: blue, ...(c.hover.t === "hatch" ? { alpha: 0.6 } : { wide: 1.6, alpha: 0.75 }) });
+    if (c.hover && !onSheet() && !gone.length && !engine.sel.has(c.hover.id) && engine.get(c.hover.id)) put(g, engine, c.hover, v, { dark: c.dark, color: blue, ...(c.hover.t === "hatch" ? { alpha: 0.6 } : { wide: 1.6, alpha: 0.75 }) });
     if (a && c.on) {
       const like = { id: -1, layer: engine.doc.layer, color: null, ltype: null, lw: null };
       for (const x of gone) put(g, engine, { ...like, ...x } as Ent, v, { dark: c.dark, color: c.dark ? "#ff6b61" : "#d8342a", wide: 1.8 });
@@ -214,7 +214,7 @@ export function DraftView({ engine, ghost, dark, inset, onSave, onOpen, onNew, o
   /** Double-click opens what is most often wanted for that kind of object. */
   const twice = () => {
     if (onSheet() || (engine.ask && engine.name !== "GRIP")) return; const e = engine.at(c.raw, reach()); if (!e) return; if (engine.ask) engine.cancel();
-    const n = e.t === "text" || e.t === "leader" || e.t === "dim" ? "TEXTEDIT" : e.t === "pline" ? "PEDIT" : e.t === "hatch" ? "HATCHEDIT" : e.t === "insert" ? (e.attrs ? "ATTEDIT" : "BEDIT") : ""; if (!n) return;
+    const n = e.t === "text" || e.t === "leader" || e.t === "dim" || e.t === "sym" ? "TEXTEDIT" : e.t === "pline" ? "PEDIT" : e.t === "hatch" ? "HATCHEDIT" : e.t === "insert" ? (engine.doc.blocks[e.name]?.view ? "VIEWEDIT" : e.attrs ? "ATTEDIT" : "BEDIT") : ""; if (!n) return;
     engine.sel.clear(); engine.start(n); const a = engine.ask as Engine["ask"]; if (a?.k === "pick") engine.click(c.raw, e); else if (a?.k === "select") { engine.click(c.raw, e); engine.enter(); }
   };
 

@@ -6,6 +6,7 @@ use tessel::api::{App, Secrets};
 use tiny_http::{Header, Response, Server};
 
 fn main() {
+    tessel::import::worker();
     let dir = std::path::PathBuf::from(std::env::args().nth(1).unwrap_or("out/dev".into()));
     let out = dir.clone();
     let kept: &'static Mutex<HashMap<String, String>> = Box::leak(Box::default());

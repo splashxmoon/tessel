@@ -799,17 +799,20 @@ pub fn add(e: &mut Engine) {
         solid(screw_cut(n, kind, pos(&depth, "depth")?, 1.0)?)
     });
     let place = |s: Solid, p: Array, n: Array, name: &str, kind: &str, depth: f64| -> Res<Solid> {
-        let (p, n) = (point(&p)?, point(&n)?);
-        told(faces::on_face(&s.0, p, n))?;
+        let (all, n) = (points(p)?, point(&n)?);
         let b = s.0.bounding_box();
-        let through = size(b.max - b.min) + size(p - (b.min + b.max) * 0.5) + 1.0;
-        let depth = match depth {
-            d if d > 0.0 => d,
-            _ if kind == "insert" => insert_depth(name)?,
-            _ => through,
-        };
-        let cut = faces::stand(&screw_cut(name, kind, depth, 1.0)?, p, n);
-        s.keeps(s.0.boolean(&cut, OpType::Subtract))
+        let mut cuts = Vec::new();
+        for p in all {
+            told(faces::on_face(&s.0, p, n))?;
+            let through = size(b.max - b.min) + size(p - (b.min + b.max) * 0.5) + 1.0;
+            let depth = match depth {
+                d if d > 0.0 => d,
+                _ if kind == "insert" => insert_depth(name)?,
+                _ => through,
+            };
+            cuts.push(faces::stand(&screw_cut(name, kind, depth, 1.0)?, p, n));
+        }
+        s.keeps(s.0.boolean(&join(&cuts), OpType::Subtract))
     };
     e.register_fn(
         "screw_hole",
@@ -1032,19 +1035,20 @@ pub fn add(e: &mut Engine) {
         },
     );
     e.register_fn("mirror_x", |s: Sketch| {
-        sketch(s.0.mirror(Vec2::new(1.0, 0.0)))
+        alike(&s, s.0.mirror(Vec2::new(1.0, 0.0)))
     });
     e.register_fn("mirror_y", |s: Sketch| {
-        sketch(s.0.mirror(Vec2::new(0.0, 1.0)))
+        alike(&s, s.0.mirror(Vec2::new(0.0, 1.0)))
     });
     e.register_fn("scale", |s: Sketch, k: Dynamic| -> Res<Sketch> {
         let k = pos(&k, "scale")?;
-        Ok(sketch(s.0.scale(Vec2::new(k, k))))
+        Ok(alike(&s, s.0.scale(Vec2::new(k, k))))
     });
     e.register_fn(
         "scale",
         |s: Sketch, x: Dynamic, y: Dynamic| -> Res<Sketch> {
-            Ok(sketch(
+            Ok(alike(
+                &s,
                 s.0.scale(Vec2::new(pos(&x, "scale")?, pos(&y, "scale")?)),
             ))
         },
@@ -1057,9 +1061,10 @@ pub fn add(e: &mut Engine) {
             let all = (0..n).flat_map(|i| f(&s.0, i as f64).to_polygons());
             // Holes run the other way round, so overlapping copies are joined one by one.
             if s.0.to_polygons().len() == 1 {
-                return Ok(sketch(CrossSection::from_polygons_fill(all.collect())));
+                return Ok(alike(s, CrossSection::from_polygons_fill(all.collect())));
             }
-            Ok(sketch(
+            Ok(alike(
+                s,
                 (1..n).fold(f(&s.0, 0.0), |a, i| a.union(&f(&s.0, i as f64))),
             ))
         };

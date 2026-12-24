@@ -1,0 +1,45 @@
+/* The sketch window. The board, the ribbon, the command box and the panel look as they do in Draft. */
+.app[data-sketch] > :is(.stage, .ribbon, .tools, .side) { display: none; }
+.sketch { display: contents; }
+
+.sketch-size { position: absolute; top: 0; left: 0; z-index: 2; }
+.sketch-size input { width: 128px; height: 28px; text-align: center; border: 0; border-radius: var(--r-1); background: var(--aui-surface); box-shadow: 0 0 0 2px var(--aui-focus), var(--lift); outline: none; font-variant-numeric: tabular-nums; user-select: text; }
+
+.sketch-state { display: flex; gap: var(--s-4); padding: var(--s-4) var(--s-5); border-radius: var(--r-3); background: var(--soft); font-size: var(--t-2); }
+.sketch-state strong { display: block; font-size: var(--t-3); font-weight: 600; }
+.sketch-state i { flex: none; width: 18px; height: 20px; display: grid; place-items: center; }
+.sketch-state i svg { width: 16px; height: 16px; }
+.sketch-state b { width: 9px; height: 9px; border-radius: 50%; border: 2px solid var(--axis-z); }
+.sketch-state[data-state="good"] { background: var(--good-soft); }
+.sketch-state[data-state="good"] i { color: var(--good); }
+.sketch-state[data-state="bad"] { background: var(--bad-soft); }
+.sketch-state[data-state="bad"] i { color: var(--bad); }
+
+.sketch-list { display: flex; flex-direction: column; gap: 1px; margin: -4px -6px 0; }
+.sketch-list li { display: flex; align-items: center; gap: var(--s-1); min-height: 32px; border-radius: var(--r-2); padding-right: var(--s-1); }
+.sketch-list li:hover { background: var(--hover); }
+.sketch-list li[data-on] { background: var(--soft); }
+.sketch-list li[data-bad] { color: var(--bad); }
+.sketch-list li > .ui-icb { opacity: 0; }
+.sketch-list li:is(:hover, :focus-within, [data-on]) > .ui-icb { opacity: 1; }
+.sketch-list .num { width: 84px; flex: none; text-align: right; border: 0; background: var(--soft); border-radius: var(--r-1); padding: var(--s-1) var(--s-4); color: var(--aui-ink); font-variant-numeric: tabular-nums; user-select: text; }
+.sketch-list li[data-on] .num { background: var(--aui-surface); }
+.sketch-list .num[data-measures] { color: var(--aui-muted); font-style: italic; }
+.sketch-row { flex: 1; min-width: 0; display: flex; align-items: center; gap: var(--s-3); border: 0; background: none; padding: var(--s-1) var(--s-3); text-align: left; border-radius: var(--r-2); color: inherit; }
+.sketch-row i { flex: none; display: grid; color: var(--aui-muted); }
+.sketch-list li[data-bad] .sketch-row i { color: inherit; }
+.sketch-row i svg { width: 15px; height: 15px; }
+.sketch-row span { min-width: 0; line-height: 15px; }
+.sketch-row small { display: block; font-size: var(--t-1); color: var(--aui-muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.sketch-list :is(button, input):focus-visible { outline: 2px solid var(--aui-focus); outline-offset: -2px; }
+.sketch-make .ui-select, .sketch-make dd > div { max-width: 160px; }
+.sketch-ends { display: flex; justify-content: flex-end; gap: var(--s-4); }
+
+.sketch-start { display: grid; gap: var(--s-2); }
+.sketch-start button { width: 100%; display: flex; align-items: center; gap: var(--s-5); border: 0; border-radius: var(--r-3); background: var(--soft); padding: var(--s-4) var(--s-5); text-align: left; }
+.sketch-start button:hover:not(:disabled) { background: var(--press); }
+.sketch-start button:disabled { opacity: 0.6; }
+.sketch-start button:focus-visible { outline: 2px solid var(--aui-focus); outline-offset: -2px; }
+.sketch-start small { display: block; color: var(--aui-muted); font-size: var(--t-2); }
+.sketch-start[data-old] { max-height: 220px; overflow-y: auto; }
+.sketch-face { fill: var(--accent); fill-opacity: 0.35; stroke: none; }

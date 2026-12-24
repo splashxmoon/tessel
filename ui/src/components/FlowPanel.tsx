@@ -5,11 +5,13 @@ import { SegmentedControl } from "@/components/ui/segmented-control";
 import { Select } from "@/components/ui/select";
 import { Switch } from "@/components/ui/switch";
 import { call, keep, pickSave, recall, reveal, type FlowReport, type FlowSettings, type Poll, type Prefs } from "@/lib/api";
-import { short, ticks } from "@/lib/flowmath";
+import { short } from "@/lib/flowmath";
 import { flowStore, LOOK, type Look } from "@/lib/flowview";
 import "../flow.css";
 import { Icons } from "./icons";
+import { heldBack } from "@/lib/sim";
 import { Section } from "./Section";
+import { Chart, Field, force, Notice, Running, said, weight, Withheld, type Line } from "./SimParts";
 import { Slider } from "./Slider";
 
 export type Flags = { streams: boolean; plane: boolean; pressure: boolean };
@@ -44,6 +46,8 @@ type Props = {
   onRun: (over?: Partial<FlowSettings>) => void;
   onStop: () => void;
   onImprove: () => void;
+  /** The switch between the tests, at the top of the panel. */
+  head?: ReactNode;
 };
 
 const WAYS = [["+x", "Left to right"], ["-x", "Right to left"], ["+y", "Front to back"], ["-y", "Back to front"], ["+z", "Upwards"], ["-z", "Downwards"]];
@@ -57,25 +61,6 @@ const SHAPES: [number, string][] = [[0.05, "Wing"], [0.3, "Car"], [0.55, "Ball"]
 const FULL = 1.4;
 const verdict = (cd: number) =>
   cd < 0.15 ? "Very slippery, close to a wing." : cd < 0.36 ? "Slippery, about like a modern car." : cd < 0.7 ? "In between, about like a ball or a van." : cd < 1.15 ? "Blunt, about like a cube." : "Very blunt. It catches the wind like a flat board.";
-
-const force = (n: number) => {
-  const a = Math.abs(n);
-  const [k, unit, d] = a >= 1 ? [1, "N", 2] : a >= 0.001 ? [1000, "mN", a >= 0.01 ? 0 : 1] : [1e6, "µN", 0];
-  return { value: n * (k as number), unit: unit as string, digits: d as number };
-};
-const said = (n: number) => { const f = force(n); return `${f.value.toFixed(f.digits).replace("-", "−")} ${f.unit}`; };
-/** A force as the weight of something in the hand. */
-const weight = (n: number) => {
-  const g = (Math.abs(n) / 9.81) * 1000;
-  return g >= 1000 ? `${(g / 1000).toFixed(1)} kg` : g >= 10 ? `${g.toFixed(0)} g` : g >= 0.1 ? `${g.toFixed(1)} g` : "less than 0.1 g";
-};
-
-function Field({ label, hint, children }: { label: string; hint?: string; children: ReactNode }) {
-  return <div className="field"><span className="field-name" aria-hidden="true">{label}</span>{children}{hint && <p className="note small">{hint}</p>}</div>;
-}
-function Notice({ level, children, action }: { level: "warn" | "bad"; children: ReactNode; action?: ReactNode }) {
-  return <div className="notice" data-level={level} role={level === "bad" ? "alert" : undefined}>{Icons.warn}<p>{children}</p>{action}</div>;
-}
 
 /** The drag settling while the tunnel runs. */
 function Trace({ points, end }: { points: [number, number][]; end?: number }) {
@@ -107,45 +92,6 @@ if (import.meta.env.DEV && location.hash.includes("flow")) {
   for (const id of ["flow-result", "flow-show"]) open(id, !h.includes("charts") && !h.includes("sweep"));
 }
 
-type Line = { name: string; points: [number, number][]; dots?: boolean };
-/** A small chart with marked axes. Lines are named at their ends, not by colour alone. */
-function Chart({ lines, x, y, mark, zero }: { lines: Line[]; x: string; y: string; /** A level worth a dashed line. */ mark?: number; /** Keep nought in sight. */ zero?: boolean }) {
-  const all = lines.flatMap((l) => l.points).filter((p) => Number.isFinite(p[0]) && Number.isFinite(p[1]));
-  if (all.length < 2) return null;
-  const W = 300, H = 180, L = 40, R = 12 + (lines.length > 1 ? 22 : 0), T = 18, B = 32;
-  const xs = all.map((p) => p[0]), ys = all.map((p) => p[1]).concat(mark ?? [], zero ? 0 : []);
-  let [x0, x1, y0, y1] = [Math.min(...xs), Math.max(...xs), Math.min(...ys), Math.max(...ys)];
-  if (x1 === x0) { x0 -= 1; x1 += 1; }
-  const pad = (y1 - y0 || Math.abs(y1) || 1) * 0.08;
-  y0 -= pad; y1 += pad;
-  const px = (v: number) => L + ((v - x0) / (x1 - x0)) * (W - L - R), py = (v: number) => H - B - ((v - y0) / (y1 - y0)) * (H - T - B);
-  const tx = ticks(x0, x1, 5), ty = ticks(y0, y1, 4);
-  return (
-    <figure className="chart">
-      <svg viewBox={`0 0 ${W} ${H}`} role="img" aria-label={`${y} against ${x}. ${lines.map((l) => `${l.name}: ${l.points.map((p) => `${short(p[1])} at ${short(p[0])}`).slice(0, 12).join(", ")}`).join(". ")}`}>
-        {ty.map((v) => <g key={v}><path className="chart-grid" d={`M${L} ${py(v)}H${W - R}`} /><text className="chart-tick" x={L - 5} y={py(v) + 3} textAnchor="end">{short(v, y1 - y0)}</text></g>)}
-        {tx.map((v) => <g key={v}><path className="chart-grid" d={`M${px(v)} ${H - B}v4`} /><text className="chart-tick" x={px(v)} y={H - B + 14} textAnchor="middle">{short(v, x1 - x0)}</text></g>)}
-        {y0 < 0 && y1 > 0 && <path className="chart-zero" d={`M${L} ${py(0)}H${W - R}`} />}
-        {mark !== undefined && <path className="chart-mark" d={`M${L} ${py(mark)}H${W - R}`} />}
-        <text className="chart-name" x={(L + W - R) / 2} y={H - 3} textAnchor="middle">{x}</text>
-        <text className="chart-name" x={2} y={8}>{y}</text>
-        {lines.map((l, i) => {
-          const p = l.points.filter((q) => Number.isFinite(q[0]) && Number.isFinite(q[1]));
-          if (!p.length) return null;
-          const end = p[p.length - 1];
-          return (
-            <g key={l.name} className={`chart-line s${i % 3}`}>
-              <path d={p.map((q, k) => `${k ? "L" : "M"}${px(q[0]).toFixed(1)} ${py(q[1]).toFixed(1)}`).join("")} />
-              {l.dots && p.map((q) => <circle key={q[0]} cx={px(q[0])} cy={py(q[1])} r={2.6}><title>{`${short(q[1])} at ${short(q[0])}`}</title></circle>)}
-              {lines.length > 1 && <text x={px(end[0]) + 4} y={py(end[1]) + 3}>{l.name}</text>}
-            </g>
-          );
-        })}
-      </svg>
-    </figure>
-  );
-}
-
 /** Drag, and lift and side force when the core sends them, while the run settled. */
 function History({ flow, n }: { flow: Poll["flow"] & More; n: Numbers }) {
   const per = n.reference_length_mm / 1000 / Math.max(n.speed_m_s, 1e-9), last = (flow.history[flow.history.length - 1]?.[0] ?? 0) * per;
@@ -154,11 +100,12 @@ function History({ flow, n }: { flow: Poll["flow"] & More; n: Numbers }) {
   const forces = flow.report?.forces?.filter(settled);
   const lines: Line[] = forces?.length ? ["Cd", "Cl", "Cs"].map((name, i) => ({ name, points: forces.map((q) => [q[0] * per * k, q[i + 1]]) }))
     : [{ name: "Cd", points: flow.history.filter(settled).map((q) => [q[0] * per * k, q[1]]) }];
+  const noCd = heldBack(flow.report?.withheld, "cd");
   const one = said(n.dynamic_pressure_pa * n.reference_area_mm2 * 1e-6);
   return (
     <>
-      <Chart lines={lines} x={`Time, ${unit}`} y={forces?.length ? "Force coefficients" : "Drag coefficient, Cd"} mark={n.cd} zero />
-      <p className="note small">The dashed line is the Cd of the result, {n.cd.toFixed(3)} ± {n.cd_spread.toFixed(3)}. A coefficient of 1 is {one} here. The wind passes the body once every {short(per * k)} {unit}.</p>
+      <Chart lines={lines} x={`Time, ${unit}`} y={forces?.length ? "Force coefficients" : "Drag coefficient, Cd"} mark={noCd ? undefined : n.cd} zero />
+      <p className="note small">{noCd ? <>How the forces moved during the run. There is no Cd to take from it: {noCd}. </> : <>The dashed line is the Cd of the result, {n.cd.toFixed(3)} ± {n.cd_spread.toFixed(3)}. </>}A coefficient of 1 is {one} here. The wind passes the body once every {short(per * k)} {unit}.</p>
     </>
   );
 }
@@ -168,7 +115,7 @@ const KINDS: Record<string, { label: string; unit: string; min: number; max: num
   yaw: { label: "Yaw (side wind)", unit: "°", min: -30, max: 30, step: 1, from: 0, to: 15, steps: 4 },
   speed: { label: "Wind speed", unit: "m/s", min: 1, max: 80, step: 1, from: 5, to: 40, steps: 4 },
 };
-const SHOWN: [string, string, (r: Row) => number][] = [["cl", "Cl", (r) => r.cl], ["cd", "Cd", (r) => r.cd], ["cm", "Cm", (r) => r.cm], ["ld", "L/D", (r) => r.lift_over_drag]];
+const SHOWN: [string, string, (r: Row) => number][] = [["cl", "Cl", (r) => r.cl], ["cd", "Cd", (r) => (r.settled ? r.cd : NaN)], ["cm", "Cm", (r) => r.cm], ["ld", "L/D", (r) => (r.settled ? r.lift_over_drag : NaN)]];
 
 /** One run after another with the angle or the speed changed, and what came of it. */
 function Sweep({ s, sweep, busy, onStop }: { s: FlowSettings; sweep?: Sweeping; busy: boolean; onStop: () => void }) {
@@ -185,14 +132,14 @@ function Sweep({ s, sweep, busy, onStop }: { s: FlowSettings; sweep?: Sweeping; 
         <>
           <SegmentedControl aria-label="Show" size="sm" fullWidth value={pick} onChange={setPick} options={[...SHOWN.map(([value, label]) => ({ value, label })), { value: "polar", label: "Cl–Cd" }]} />
           {shown ? <Chart lines={[{ name: shown[1], points: rows.map((r) => [r.x, shown[2](r)]), dots: true }]} x={xu} y={shown[1] === "L/D" ? "Lift over drag, L/D" : shown[1]} zero />
-            : <Chart lines={[{ name: "Polar", points: rows.map((r) => [r.cd, r.cl]), dots: true }]} x="Cd" y="Cl" zero />}
+            : <Chart lines={[{ name: "Polar", points: rows.filter((r) => r.settled).map((r) => [r.cd, r.cl]), dots: true }]} x="Cd" y="Cl" zero />}
           <table className="runs polar">
             <thead><tr><th scope="col">{t.unit === "deg" ? "Angle, °" : "Speed, m/s"}</th><th scope="col">Cl</th><th scope="col">Cd</th><th scope="col">Cm</th><th scope="col">L/D</th></tr></thead>
             <tbody>{rows.map((r) => (
-              <tr key={r.x} title={r.settled ? undefined : "This run had not settled"}><th scope="row">{short(r.x)}{!r.settled && " *"}</th><td>{r.cl.toFixed(3)}</td><td>{r.cd.toFixed(3)}</td><td>{r.cm.toFixed(3)}</td><td>{r.lift_over_drag.toFixed(1)}</td></tr>
+              <tr key={r.x} title={r.settled ? undefined : "This run had not settled"}><th scope="row">{short(r.x)}{!r.settled && " *"}</th><td>{r.cl.toFixed(3)}</td><td>{r.settled ? r.cd.toFixed(3) : "–"}</td><td>{r.cm.toFixed(3)}</td><td>{r.settled ? r.lift_over_drag.toFixed(1) : "–"}</td></tr>
             ))}</tbody>
           </table>
-          <p className="note small">On the {t.reference} area, {(t.reference_area_mm2 / 100).toFixed(1)} cm², and a length of {t.reference_length_mm.toFixed(1)} mm. Cm is nose up positive, about the middle of the body.{rows.some((r) => !r.settled) && " * had not settled."}</p>
+          <p className="note small">On the {t.reference} area, {(t.reference_area_mm2 / 100).toFixed(1)} cm², and a length of {t.reference_length_mm.toFixed(1)} mm. Cm is nose up positive, about the middle of the body.{rows.some((r) => !r.settled) && " * had not settled, so its drag is withheld."}</p>
         </>
       )}
       <p className="note">Runs the tunnel several times with one thing changed, for a polar: lift, drag and turning moment against the angle or the speed.</p>
@@ -348,23 +295,28 @@ function Scale({ cd }: { cd: number }) {
   );
 }
 
+/** A coefficient, or why it is held back. */
+const Fact = ({ name, why, title, children }: { name: string; why: string | null; title?: string; children: ReactNode }) => <div><dt>{name}</dt>{why ? <dd data-warn title={why}>Withheld</dd> : <dd title={title}>{children}</dd>}</div>;
+
 function Result({ r, up }: { r: FlowReport; up: boolean }) {
   const f = force(r.drag_n), big = Math.abs(r.drag_n), none = (n: number) => Math.abs(n) < big * 0.02;
   // Up and down only mean something when the air does not itself go up or down.
   const lift = none(r.lift_n) ? "Hardly any" : `${said(Math.abs(r.lift_n))} ${up ? (r.lift_n > 0 ? "to the back" : "to the front") : r.lift_n > 0 ? "up" : "down"}`;
+  const noCd = heldBack(r.withheld, "cd"), noCl = heldBack(r.withheld, "cl"), noCs = heldBack(r.withheld, "cs");
   return (
     <>
-      <div className="pull">
+      {noCd ? <Withheld what="Drag" why={noCd} /> : <><div className="pull">
         <b><NumberTicker value={f.value} format={{ maximumFractionDigits: f.digits }} /> {f.unit}</b>
         <p>of drag, like the weight of {weight(r.drag_n)}</p>
       </div>
       <div className="shape"><p><strong>Cd {r.cd.toFixed(2)}</strong> {verdict(r.cd)}</p><Scale cd={r.cd} />
-        <p className="note small">Cd is how hard a shape is to push through the air for its size. Lower is better.</p></div>
+        <p className="note small">Cd is how hard a shape is to push through the air for its size. Lower is better.</p></div></>}
       <dl className="facts">
-        <div><dt>{up ? "Push across" : "Lift"}</dt><dd>{lift}</dd></div>
-        {Math.abs(r.side_n) > big * 0.1 && <div><dt>Push to the side</dt><dd>{said(Math.abs(r.side_n))}</dd></div>}
+        <Fact name={up ? "Push across" : "Lift"} why={noCl}>{lift}</Fact>
+        {!noCs && Math.abs(r.side_n) > big * 0.1 && <div><dt>Push to the side</dt><dd>{said(Math.abs(r.side_n))}</dd></div>}
         <div><dt>Steadiness</dt><dd data-good={r.settled || undefined} data-warn={!r.settled || undefined}>{r.settled ? "Settled" : "Still changing"}, ±{(r.unsteadiness * 100).toFixed(0)}%</dd></div>
       </dl>
+      {noCl && noCl !== noCd && <p className="note small">{up ? "The push across" : "Lift"} is withheld: {noCl}.</p>}
     </>
   );
 }
@@ -401,7 +353,7 @@ function Compare({ runs }: { runs: Run[] }) {
   );
 }
 
-export function FlowPanel({ runs, onForget, prefs, setPrefs, flow: told, stale, busy, onRun, onStop, onImprove }: Props) {
+export function FlowPanel({ runs, onForget, prefs, setPrefs, flow: told, stale, busy, onRun, onStop, onImprove, head }: Props) {
   const flow = told as (Poll["flow"] & More) | null;
   const s = prefs.flow, look = useSyncExternalStore(flowStore.subscribe, () => flowStore.get().look);
   const n = flow?.running ? null : flow?.numbers ?? null, sweeping = !!flow?.sweep?.running;
@@ -417,12 +369,13 @@ export function FlowPanel({ runs, onForget, prefs, setPrefs, flow: told, stale, 
   const began = useRef(0);
   if (run && !began.current) began.current = Date.now();
   if (!run) began.current = 0;
-  const gone = (Date.now() - began.current) / 1000, k = flow?.progress ?? 0, left = run && k > 0.08 && gone > 3 ? (gone / k) * (1 - k) : null;
+  const k = flow?.progress ?? 0, held = flow?.report?.withheld, noCd = heldBack(held, "cd");
   const way = WAYS.find(([v]) => v === s.direction)?.[1] ?? s.direction, detail = DETAIL.find(([v]) => v === String(s.cells));
   const pace = (s.fluid === "water" ? WATER : AIR).find(([v]) => s.speed < v)![1];
   const rough = !!r && r.reynolds_simulated / r.reynolds < 0.98;
   return (
     <section className="panel side" aria-label="Airflow">
+      {head}
       <div className="panel-body">
         <Section id="tunnel" title="Wind tunnel" open={setup} onOpen={setSetup}
           summary={`${s.fluid === "water" ? "Water" : "Air"} at ${s.speed} m/s, ${way.toLowerCase()}. ${detail?.[1] ?? `${s.cells} cells`} detail.`}>
@@ -432,7 +385,7 @@ export function FlowPanel({ runs, onForget, prefs, setPrefs, flow: told, stale, 
           <div className="field">
             <Slider label="Speed" unit="m/s" value={s.speed} min={0.5} max={s.fluid === "water" ? 10 : 340} step={0.5} onCommit={(v) => set({ speed: v })} />
             <p className="note small">{Math.round(s.speed * 3.6)} km/h, like {pace}{s.fluid === "air" && s.speed >= 34 && `. Mach ${(s.speed / SOUND).toFixed(2)}`}</p>
-            {s.fluid === "air" && s.speed > 100 && <p className="note small">{s.speed / SOUND > 0.7 ? "Past Mach 0.7 shock waves form, which this tunnel does not model: compare shapes, the force numbers are held back." : "Above about Mach 0.3 air compresses: lift, pressure and pressure drag are corrected for it (Prandtl-Glauert)."}</p>}
+            {s.fluid === "air" && s.speed > 100 && <p className="note small">{s.speed / SOUND > 0.7 ? "Past Mach 0.7 shock waves form, which this tunnel does not model: the force numbers are held back." : "Above about Mach 0.3 air compresses: lift, pressure and pressure drag are corrected for it (Prandtl-Glauert)."}</p>}
           </div>
           <Field label="Detail" hint={detail?.[2]}><SegmentedControl aria-label="Detail" size="sm" fullWidth value={String(s.cells)} onChange={(v) => set({ cells: +v })} options={DETAIL.map(([value, label]) => ({ value, label }))} /></Field>
           <Switch size="sm" placement="end" label="Moving ground" description={up ? "Only when the air goes sideways" : "For things that drive: the floor moves with the air"} checked={s.ground && !up} disabled={up} onChange={(e) => set({ ground: e.target.checked })} />
@@ -440,18 +393,16 @@ export function FlowPanel({ runs, onForget, prefs, setPrefs, flow: told, stale, 
         </Section>
 
         {run && (
-          <div className="running">
-            <p><strong>Air is flowing</strong><span>{Math.round(k * 100)}%{left !== null && `, ${left < 60 ? `about ${Math.max(5, Math.ceil(left / 5) * 5)} s` : `about ${Math.ceil(left / 60)} min`} left`}</span></p>
-            <div className="bar" role="progressbar" aria-label="Wind tunnel" aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(k * 100)}><i style={{ width: `${k * 100}%` }} /></div>
+          <Running title="Air is flowing" progress={k} since={began.current}>
             <Trace points={flow!.history} />
-          </div>
+          </Running>
         )}
         {r && (
           <Section id="flow-result" title="Result">
             {stale && <Notice level="warn">The model changed after this run. Run it again for current numbers.</Notice>}
             <Result r={r} up={/z/.test(flow!.direction)} />
-            {!r.settled && s.passes <= 2 && <Notice level="warn" action={<button className="link" disabled={busy} onClick={() => { set({ passes: 4 }); onRun({ passes: 4 }); }}>Run longer</button>}>The drag was still changing at the end, so take it as a rough figure.</Notice>}
-            {rough && <p className="note small">Best for comparing shapes. On its own, a slim shape shows more drag here than in real air.</p>}
+            {!r.settled && s.passes <= 2 && <Notice level="warn" action={<button className="link" disabled={busy} onClick={() => { set({ passes: 4 }); onRun({ passes: 4 }); }}>Run longer</button>}>The drag was still changing at the end. Twice the time often settles it.</Notice>}
+            {rough && !noCd && <p className="note small">Best for comparing shapes. On its own, a slim shape shows more drag here than in real air.</p>}
             <Button variant="secondary" icon={Icons.spark} onClick={onImprove} disabled={busy}>Ask the agent to lower it</Button>
           </Section>
         )}
@@ -463,12 +414,12 @@ export function FlowPanel({ runs, onForget, prefs, setPrefs, flow: told, stale, 
         {r && <Section id="flow-files" title="Export" closed><Files polar={!!flow?.sweep?.table?.rows.length} /></Section>}
         {r && (
           <Section id="flow-details" title="About this run" closed>
-            <Trace points={flow!.history} end={r.cd} />
+            {!noCd && <Trace points={flow!.history} end={r.cd} />}
             <dl className="facts">
               <div><dt>Front area</dt><dd>{(r.frontal_area_mm2 / 100).toFixed(1)} cm²</dd></div>
-              <div><dt>Lift for its size (Cl)</dt><dd>{(Math.abs(r.cl) < 0.005 ? 0 : r.cl).toFixed(2).replace("-", "−")}</dd></div>
-              {n && <div><dt>Lift over drag (L/D)</dt><dd>{short(n.lift_over_drag)}</dd></div>}
-              {n && <div><dt>Turning moment (Cm)</dt><dd title="Nose up is positive, about the middle of the body">{n.cm.toFixed(3).replace("-", "−")}</dd></div>}
+              <Fact name="Lift for its size (Cl)" why={heldBack(held, "cl")}>{(Math.abs(r.cl) < 0.005 ? 0 : r.cl).toFixed(2).replace("-", "−")}</Fact>
+              {n && <Fact name="Lift over drag (L/D)" why={heldBack(held, "ld", "cl", "cd")}>{short(n.lift_over_drag)}</Fact>}
+              {n && <Fact name="Turning moment (Cm)" why={heldBack(held, "cm")} title="Nose up is positive, about the middle of the body">{n.cm.toFixed(3).replace("-", "−")}</Fact>}
               {n && <div><dt>Dynamic pressure</dt><dd>{short(n.dynamic_pressure_pa)} Pa</dd></div>}
               <div><dt>Reynolds number</dt><dd>{Math.round(r.reynolds).toLocaleString()}</dd></div>
               {rough && <div><dt>Simulated at</dt><dd>{Math.round(r.reynolds_simulated).toLocaleString()}</dd></div>}

@@ -25,6 +25,11 @@ export class Overlay {
   points: Vec3[] = [];
   aim: { p: Vec3; snapped: boolean; kind?: string } | null = null;
   unit: "mm" | "in" = "mm";
+  /** Names of planes and axes, and a line between the closest points of two picks. */
+  tags: { p: Vec3; text: string }[] = [];
+  gap: [Vec3, Vec3] | null = null;
+  /** The box being dragged; one from the right takes all it touches. */
+  rect: { x0: number; y0: number; x1: number; y1: number; touch: boolean } | null = null;
 
   constructor(host: HTMLElement, private pick: (from: Vec3) => void, spin: (dx: number, dy: number) => void = () => {}) {
     this.svg.setAttribute("class", "overlay");
@@ -88,6 +93,9 @@ export class Overlay {
         label((p[0] + q[0]) / 2, (p[1] + q[1]) / 2, length(n, this.unit));
       }
     }
+    for (const t of this.tags) { const p = to(t.p); label(p[0], p[1], t.text.replace(/[<&>]/g, ""), "tag-ref"); }
+    if (this.gap) { const [p, q] = this.gap.map(to); line(p, q, "measure"); for (const e of [p, q]) out.push(`<circle class="spot" cx="${e[0].toFixed(1)}" cy="${e[1].toFixed(1)}" r="3.5"/>`); }
+    if (this.rect) { const r = this.rect; out.push(`<rect class="box-pick" data-touch="${r.touch}" x="${Math.min(r.x0, r.x1)}" y="${Math.min(r.y0, r.y1)}" width="${Math.abs(r.x1 - r.x0)}" height="${Math.abs(r.y1 - r.y0)}"/>`); }
     const pts = this.points.map(to);
     const next = this.aim && to(this.aim.p);
     if (next) out.push(`<circle class="aim" data-on="${this.aim!.snapped}" cx="${next[0].toFixed(1)}" cy="${next[1].toFixed(1)}" r="${this.aim!.snapped ? 6 : 3.5}"/>`);

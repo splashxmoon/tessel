@@ -1,3 +1,5 @@
+import type { StressState } from "./sim";
+
 /** The Rust core. In the app it is a direct call; in the browser (development) a local server. */
 type Tauri = { core: { invoke<T>(cmd: string, args?: Record<string, unknown>): Promise<T> } };
 const tauri = (window as unknown as { __TAURI__?: Tauri }).__TAURI__;
@@ -48,8 +50,22 @@ async function shell<T>(name: string, args: Record<string, unknown>): Promise<T>
   }
 }
 
+/** A place in a script as the core counts it. */
+export const bytes = (s: string) => new TextEncoder().encode(s).length;
 export type Vec3 = [number, number, number];
 export type Param = { name: string; value: number; min: number; max: number; whole: boolean };
+/** What the mates leave a part free to do, and where they took it from: turned by `lin`, then moved by `at`. */
+export type Free = { part: string; still: boolean; left: number; ways: string[]; lin: [Vec3, Vec3, Vec3]; at: Vec3 };
+export type Reference = { name: string; plane: boolean; p: Vec3; n: Vec3 };
+export type Extra = {
+  refs: Reference[]; table: { active: string; sets: string[] } | null;
+  /** Numbers the script works out at its top level, by variable. */
+  worked: [string, number][]; free: Free[];
+  /** Why this is not the whole model, when it was rolled back. */
+  rolled: string | null;
+};
+/** How two parts sit: how far apart at the closest, or what they share. */
+export type Pair = { a: number; b: number; gap: number; clash_mm3: number };
 export type ModelInfo = {
   parts: { name: string; color: Vec3; triangles: number; /** Seen, not printed. */ aid?: boolean }[];
   params: Param[];
@@ -57,6 +73,9 @@ export type ModelInfo = {
   min: Vec3;
   max: Vec3;
   volume: number;
+  extra: Extra;
+  /** How far each part goes when the view is pulled all the way apart. */
+  explode: Vec3[];
 };
 /** What the core measures on the finished model. */
 export type Round = { hole: boolean; diameter: number; from: Vec3; to: Vec3 };
@@ -89,6 +108,8 @@ export type ChatItem = {
 export type ChatHead = { id: string; title: string; created: number; used: number; deleted: number; preview: string; model: boolean; news: boolean };
 export type ChatList = { chats: ChatHead[]; deleted: ChatHead[]; broken: number; total: number };
 export type FlowReport = {
+  /** Figures the run cannot support, each "name: why". */
+  withheld?: string[];
   drag_n: number; lift_n: number; side_n: number; cd: number; cl: number; frontal_area_mm2: number;
   reynolds: number; reynolds_simulated: number; unsteadiness: number; settled: boolean;
   grid: Vec3; cell_mm: number; seconds: number; notes: string[];
@@ -109,12 +130,13 @@ export type SliceSummary = { layers: number; height: number; minutes: number; gr
 export type Poll = {
   slice: { running: boolean; error: string | null; summary: SliceSummary | null };
   flow: { running: boolean; progress: number; history: [number, number][]; field: number; report: FlowReport | null; error: string | null; direction: string };
+  stress: StressState;
   chat: {
     /** The chat on show, the one the agent works in, and one with an answer not seen yet. */
     id: string; title: string; work: { id: string; title: string } | null; news: { id: string; title: string } | null;
     running: boolean; status: string; clock?: string; from: number; items: ChatItem[]; rev: number; script: string | null; draw: { id: number; script: string } | null;
     /** The answer being written, the kind of block it is in, and a drawing's commands so far. */
-    typing: string; kind: "" | "rhai" | "draft" | "flow"; sketching: string;
+    typing: string; kind: "" | "rhai" | "draft" | "flow" | "stress"; sketching: string;
     /** The model being written: its text, the step on show, and the number of the picture of it. */
     live: { script: string; line: string; row: number; rev: number } | null };
   printer: PrinterState;

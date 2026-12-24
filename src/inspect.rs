@@ -5,9 +5,11 @@
 use crate::faces::Skin;
 use crate::mesh::{Mesh, cross, norm};
 use crate::raster::{self, Image, Shot};
+use crate::script::features::mates::Free;
 use crate::script::{Model, Part, short};
 use manifold_rust::linalg::Vec3;
 use manifold_rust::manifold::Manifold;
+use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 
 type P3 = [f64; 3];
@@ -58,6 +60,8 @@ pub struct Facts {
     pub gaps: Vec<(usize, usize, f64)>,
     pub volume_mm3: f64,
     pub centre: P3,
+    /// What the mates leave each part free to do.
+    pub free: Vec<Free>,
 }
 
 const NEAR: f64 = 2.0;
@@ -120,7 +124,169 @@ pub fn facts(m: &Model) -> Facts {
         gaps,
         volume_mm3: volume,
         centre,
+        free: m.extra.free.clone(),
     }
+}
+
+/// How two parts sit: `gap` apart at the closest, or `clash_mm3` shared.
+#[derive(Serialize, Clone, Debug)]
+pub struct Pair {
+    pub a: usize,
+    pub b: usize,
+    pub gap: f64,
+    pub clash_mm3: f64,
+}
+/// Every two parts closer than `least`, the worst first; or one pair, however
+/// far apart it is.
+pub fn clearance(m: &Model, least: f64, pair: Option<[usize; 2]>) -> Result<Vec<Pair>, String> {
+    let n = m.solids.len();
+    let list: Vec<(usize, usize)> = match pair {
+        Some([a, b]) if a < n && b < n && a != b => vec![(a, b)],
+        Some(_) => return Err("Choose two different parts.".into()),
+        None if n > 200 => {
+            return Err("That is too many parts to compare each with every other.".into());
+        }
+        None => (0..n)
+            .flat_map(|a| (a + 1..n).map(move |b| (a, b)))
+            .collect(),
+    };
+    let boxes: Vec<(P3, P3)> = m.solids.iter().map(|s| bounds(s)).collect();
+    let mut out: Vec<Pair> = list
+        .into_par_iter()
+        .filter_map(|(a, b)| {
+            let ((l, h), (u, v)) = (boxes[a], boxes[b]);
+            let far = if pair.is_some() {
+                (0..3)
+                    .map(|k| (h[k].max(v[k]) - l[k].min(u[k])).powi(2))
+                    .sum::<f64>()
+                    .sqrt()
+            } else {
+                least
+            };
+            if (0..3).any(|k| l[k] > v[k] + far || u[k] > h[k] + far) {
+                return None;
+            }
+            let shared = m.solids[a].intersection(&m.solids[b]).volume();
+            let clash = if shared > 0.01 { shared } else { 0.0 };
+            let gap = if clash > 0.0 {
+                0.0
+            } else {
+                m.solids[a].min_gap(&m.solids[b], far + 1e-6)
+            };
+            (pair.is_some() || clash > 0.0 || gap < least).then_some(Pair {
+                a,
+                b,
+                gap: if gap < 1e-3 { 0.0 } else { gap },
+                clash_mm3: clash,
+            })
+        })
+        .collect();
+    out.sort_by(|a, b| (b.clash_mm3.total_cmp(&a.clash_mm3)).then(a.gap.total_cmp(&b.gap)));
+    Ok(out)
+}
+
+/// How far each part goes in an exploded view: the largest stays, the others
+/// leave by the shortest way out until each stands clear.
+pub fn exploded(m: &Model) -> Vec<P3> {
+    let boxes: Vec<(P3, P3)> = m.solids.iter().map(|s| bounds(s)).collect();
+    let mut out = vec![[0.0; 3]; boxes.len()];
+    if boxes.len() < 2 || boxes.len() > 400 {
+        return out;
+    }
+    let size = |b: &(P3, P3)| (0..3).map(|k| b.1[k] - b.0[k]).product::<f64>();
+    let mid = |b: &(P3, P3)| [0, 1, 2].map(|k| (b.0[k] + b.1[k]) / 2.0);
+    let mut order: Vec<usize> = (0..boxes.len()).collect();
+    order.sort_by(|a, b| size(&boxes[*b]).total_cmp(&size(&boxes[*a])));
+    let base = boxes[order[0]];
+    let whole = (0..3)
+        .map(|k| (base.1[k] - base.0[k]).powi(2))
+        .sum::<f64>()
+        .sqrt();
+    let room = whole * 0.12 + 1.0;
+    let mut placed = vec![base];
+    for i in order.into_iter().skip(1) {
+        let b = boxes[i];
+        let d = [0, 1, 2].map(|k| mid(&b)[k] - mid(&base)[k]);
+        let l = d
+            .iter()
+            .map(|v| v * v)
+            .sum::<f64>()
+            .sqrt()
+            .max(whole * 0.02);
+        let ways = (0..3).flat_map(|k| [(k, 1.0), (k, -1.0)]);
+        let best = ways
+            .map(|(k, s): (usize, f64)| {
+                // Along this way, past everything that is in it.
+                let mut go = 0.0;
+                loop {
+                    let hit = placed.iter().find(|p| {
+                        (0..3).all(|j| {
+                            let g = if j == k { s * go } else { 0.0 };
+                            let slack = if j == k { room } else { 0.0 };
+                            b.0[j] + g < p.1[j] + slack - 1e-6 && b.1[j] + g > p.0[j] - slack + 1e-6
+                        })
+                    });
+                    match hit {
+                        Some(p) if s > 0.0 => go = p.1[k] + room - b.0[k],
+                        Some(p) => go = b.1[k] - p.0[k] + room,
+                        None => break,
+                    }
+                }
+                // Rather away from the middle than through it, and up than down.
+                let cost = go * (1.6 - 0.6 * s * d[k] / l) + if k == 2 { 0.0 } else { room };
+                (cost, k, s * go)
+            })
+            .min_by(|a, b| a.0.total_cmp(&b.0));
+        if let Some((_, k, go)) = best {
+            out[i][k] = go;
+            let (mut lo, mut hi) = b;
+            lo[k] += go;
+            hi[k] += go;
+            placed.push((lo, hi));
+        }
+    }
+    out
+}
+
+/// How thick each part is behind every triangle of its mesh, mm.
+pub fn thickness(m: &Model) -> Vec<Vec<f32>> {
+    let at = |(p, s): (&Part, &std::sync::Arc<Manifold>)| -> Vec<f32> {
+        let (lo, hi) = p.mesh.bounds();
+        let far = (0..3)
+            .map(|k| f64::from(hi[k] - lo[k]).powi(2))
+            .sum::<f64>()
+            .sqrt()
+            + 1.0;
+        (0..p.mesh.tris.len())
+            .into_par_iter()
+            .map(|t| {
+                let c = p.mesh.corners(t).map(|p| p.map(f64::from));
+                let d = |a: P3, b: P3| [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
+                let (u, v) = (d(c[0], c[1]), d(c[0], c[2]));
+                let n = [
+                    u[1] * v[2] - u[2] * v[1],
+                    u[2] * v[0] - u[0] * v[2],
+                    u[0] * v[1] - u[1] * v[0],
+                ];
+                let l = n.iter().map(|v| v * v).sum::<f64>().sqrt();
+                if l < 1e-12 {
+                    return far as f32;
+                }
+                // Straight in, from a hair under the surface.
+                let go = |s: f64| {
+                    let q = [0, 1, 2].map(|k| {
+                        // Off the very middle, so as not to run along a seam.
+                        c[0][k] * 0.34 + c[1][k] * 0.335 + c[2][k] * 0.325 - n[k] / l * s
+                    });
+                    Vec3::new(q[0], q[1], q[2])
+                };
+                s.ray_cast(go(1e-3), go(far))
+                    .first()
+                    .map_or(far, |h| h.distance * (far - 1e-3) + 1e-3) as f32
+            })
+            .collect()
+    };
+    m.parts.iter().zip(&m.solids).map(at).collect()
 }
 
 fn part(p: &Part, s: &Manifold) -> PartFacts {
@@ -375,7 +541,7 @@ pub fn rounds(m: &Mesh) -> Vec<Round> {
 }
 
 /// The circle that lies closest to some points: its middle and radius.
-fn circle(p: &[[f64; 2]]) -> Option<([f64; 2], f64)> {
+pub(crate) fn circle(p: &[[f64; 2]]) -> Option<([f64; 2], f64)> {
     let n = p.len() as f64;
     let m = [0, 1].map(|k| p.iter().map(|q| q[k]).sum::<f64>() / n);
     let (mut a, mut b, mut c, mut d, mut e) = (0.0, 0.0, 0.0, 0.0, 0.0);
@@ -470,6 +636,16 @@ impl Facts {
                 g => format!("\n{} and {} are {:.2} mm apart", name(*a), name(*b), g),
             });
         }
+        for f in self.free.iter().filter(|f| !f.still) {
+            s.push_str(&match f.left {
+                0 => format!("\n{} is held completely by its mates", f.part),
+                n => format!(
+                    "\n{} is placed by mates and still free in {n} of 6 ways: {}",
+                    f.part,
+                    f.ways.join(", ")
+                ),
+            });
+        }
         if many && self.parts.len() > PAIRS {
             s.push_str("\nToo many parts to compare each with every other.");
         }
@@ -542,6 +718,9 @@ struct View {
     /// Only these parts.
     #[serde(default)]
     only: Vec<String>,
+    /// How far the parts are pulled apart: 0 as built, 1 all clear.
+    #[serde(default)]
+    explode: f64,
 }
 #[derive(Deserialize)]
 #[serde(untagged)]
@@ -673,7 +852,23 @@ fn view(
     };
     let mut parts = Vec::new();
     let mut words = name;
-    if let Some((k, at)) = cut {
+    if v.explode != 0.0 && cut.is_some() {
+        return Err("A picture is cut open or exploded, not both.".into());
+    }
+    if v.explode != 0.0 {
+        let go = exploded(m);
+        let k = v.explode.clamp(0.0, 3.0);
+        for i in &chosen {
+            let mut p = m.parts[*i].clone();
+            for q in &mut p.mesh.verts {
+                for j in 0..3 {
+                    q[j] += (go[*i][j] * k) as f32;
+                }
+            }
+            parts.push(p);
+        }
+        words.push_str(", pulled apart to show how it goes together");
+    } else if let Some((k, at)) = cut {
         // What stands between the cut and the eye goes.
         let keep = if e[k] > 0.0 { -1.0 } else { 1.0 };
         let mut n = [0.0; 3];
