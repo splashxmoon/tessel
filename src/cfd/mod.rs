@@ -59,6 +59,14 @@
 //! | Cylinder 8 diameters long, Re 150, Strouhal | 80 | 0.12  | 0.13 to 0.18 |
 //! | Ahmed body, 25 degree slant, drag        | 96    | 0.44  | 0.285        |
 //! | Ahmed body, 35 degree slant, drag        | 96    | 0.44  | 0.26         |
+//! | Body with a diffuser 50 mm off the road, lift | 60 | -0.68 | -0.73       |
+//! | The same, drag                           | 60    | 0.28  | 0.30         |
+//! | Ball turning in a hollow one, torque     | 32    | 0.98 of it | exact   |
+//! | Ball at Re 100, surface at 0.5 and 1 of the wind, lift | 24 | 0.49, 0.72 | 0.50, 0.72 |
+//! | The same, drag                           | 24    | 1.26, 1.42 | 1.22, 1.38 |
+//! | Propeller B4-70, J 0.3, 0.6, 0.9, thrust KT | 96 | 0.296, 0.169, 0.019 | 0.355, 0.226, 0.080 |
+//! | The same, torque 10 KQ                   | 96    | 0.54, 0.36, 0.16 | 0.55, 0.37, 0.17 |
+//! | The same at J 0.6 with 64 and 144 cells, KT | -  | 0.138, 0.188 | 0.226     |
 //!
 //! Cells are along the longest side. The cube's reference is Hoerner's, from
 //! a test on a floor, so it is a weak one. The wings' are Helmbold's formula
@@ -78,6 +86,11 @@
 //! - Above Reynolds number 500 or so the beat of a wake is drowned by the
 //!   shear layers rolling up at the scale of the cells, so `Report::strouhal`
 //!   is to be trusted at low Reynolds numbers only.
+//! - A thin turning blade loses some lift to the cells, the same amount at
+//!   any load: a coefficient of 0.13 over the cells it is thick. The report
+//!   gives that in newtons, and withholds the thrust where it is a large
+//!   part of it, as on a propeller that hardly pushes. Torque and power are
+//!   within 10%.
 //! - A gap to the floor of fewer than four cells chokes, and the body is
 //!   lifted by it. Where the budget for finer cells does not reach, the
 //!   report says so and withholds the lift.

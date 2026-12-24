@@ -125,6 +125,9 @@ pub(super) struct Part {
     pub thickness: f64,
     /// It is made of thin blades, not a lump like a ball or a wheel.
     blades: bool,
+    /// The area of the blades seen along the axis, times their distance from
+    /// it squared: metres to the fourth.
+    sweep: f64,
 }
 
 fn dot64(a: [f64; 3], b: [f64; 3]) -> f64 {
@@ -176,14 +179,17 @@ impl Part {
             along = [along[0].min(a), along[1].max(a)];
             radius = radius.max((dot64(r, r) - a * a).max(0.0).sqrt());
         }
-        let area: f64 = tris
-            .iter()
-            .map(|t| {
-                let e = [1, 2].map(|i| [0, 1, 2].map(|k| t[i][k] - t[0][k]));
-                let n = cross64(e[0], e[1]);
-                dot64(n, n).sqrt() / 2.0
-            })
-            .sum();
+        let (mut area, mut sweep) = (0.0, 0.0);
+        for t in &tris {
+            let e = [1, 2].map(|i| [0, 1, 2].map(|k| t[i][k] - t[0][k]));
+            let n = cross64(e[0], e[1]);
+            area += dot64(n, n).sqrt() / 2.0;
+            let r: [f64; 3] =
+                std::array::from_fn(|k| (t[0][k] + t[1][k] + t[2][k]) / 3.0 - centre[k]);
+            let a = dot64(r, axis);
+            // Both faces of a blade are counted, hence a quarter.
+            sweep += dot64(n, axis).abs() / 4.0 * (dot64(r, r) - a * a) * 1e-12;
+        }
         // Two of the six wind directions mirror the axes, and a mirror turns
         // the other way.
         let hand = if (fr.axis == [1, 0, 2]) != fr.flip {
@@ -194,6 +200,7 @@ impl Part {
         let thickness = 2.0 * mesh.volume().abs() / area.max(1e-30);
         Ok(Part {
             blades: thickness < 0.2 * radius,
+            sweep,
             spinner: spinner.clone(),
             tris,
             axis,
@@ -1084,31 +1091,52 @@ pub(super) fn report(
     let across = wind * (1.0 - p.axis[0] * p.axis[0]).max(0.0).sqrt();
     let tip = (along.powi(2) + (omega.abs() * p.radius * 1e-3 + across).powi(2)).sqrt();
     let tip_mach = tip / sound;
-    let mut hold = |why: String| {
-        for what in ["thrust_n", "torque_nm", "power_w"] {
+    const ALL: [&str; 3] = ["thrust_n", "torque_nm", "power_w"];
+    let mut hold = |which: &[&str], why: String| {
+        for what in which {
             withheld.push(format!("{what} of {name}: {why}"));
         }
     };
     if tip_mach > 0.7 {
-        hold(format!(
-            "its tips move at Mach {tip_mach:.2}, where shock waves form, which are not modelled"
-        ));
+        hold(
+            &ALL,
+            format!(
+                "its tips move at Mach {tip_mach:.2}, where shock waves form, which are not modelled"
+            ),
+        );
     }
     if turns < 1.0 && spin != 0.0 && p.spinner.inertia_kg_m2.is_none() {
-        hold(format!(
-            "it made only {:.1} turns; run more passes",
-            samples.last().map_or(0.0, |s| s.at) / turn
-        ));
+        hold(
+            &ALL,
+            format!(
+                "it made only {:.1} turns; run more passes",
+                samples.last().map_or(0.0, |s| s.at) / turn
+            ),
+        );
     }
-    let short = (50.0 / cells_thick).min(100.0);
-    if p.blades && cells_thick < THIN {
-        hold(format!(
-            "its blades are about {cells_thick:.1} cells thick, which gives some {short:.0}% too little thrust; use more cells"
-        ));
-    } else if p.blades && short > 5.0 {
-        notes.push(format!(
-            "The blades of {name} are about {cells_thick:.1} cells thick. On the propeller this was checked with, that many gave {short:.0}% too little thrust, and the shortfall halves with twice the cells."
-        ));
+    if p.blades {
+        let lost = LOST / cells_thick * 0.5 * air.density * omega * omega * p.sweep;
+        let share = lost / (thrust_n.abs() + lost).max(1e-30);
+        if share > 0.3 {
+            hold(
+                &ALL[..1],
+                format!(
+                    "with blades about {cells_thick:.1} cells thick it may be {lost:.2e} N out, which is much beside {thrust_n:.2e} N; use more cells"
+                ),
+            );
+        } else if share > 0.03 {
+            notes.push(format!(
+                "The thrust of {name} is likely some {lost:.2e} N too low: its blades are about {cells_thick:.1} cells thick, and the cells rob them of a little lift. Twice the cells halve that."
+            ));
+        }
+        if cells_thick < THIN {
+            hold(
+                &ALL[1..],
+                format!(
+                    "its blades are about {cells_thick:.1} cells thick, and need {THIN:.1}; use more cells"
+                ),
+            );
+        }
     }
     let halves = used.split_at(used.len() / 2);
     let drift = |f: &dyn Fn(&Sample) -> f64, size: f64| {
@@ -1116,10 +1144,13 @@ pub(super) fn report(
     };
     if p.spinner.inertia_kg_m2.is_some() {
         if drift(&|s| s.omega, omega) {
-            hold(format!(
-                "the air was still changing its speed at the end ({:.0} turns per minute by then); run more passes",
-                samples.last().map_or(0.0, |s| s.omega) * 60.0 / TAU
-            ));
+            hold(
+                &ALL,
+                format!(
+                    "the air was still changing its speed at the end ({:.0} turns per minute by then); run more passes",
+                    samples.last().map_or(0.0, |s| s.omega) * 60.0 / TAU
+                ),
+            );
         }
     } else if samples.len() > 8 && turns >= 2.0 {
         let size = torque_nm.abs().max(thrust_n.abs() * p.radius * 1e-3 * 0.05);
@@ -1128,7 +1159,10 @@ pub(super) fn report(
             thrust_n.abs().max(20.0 * size / (p.radius * 1e-3)),
         ) || drift(&|s| s.torque_nm, size)
         {
-            hold("it had not settled by the end; run more passes".into());
+            hold(
+                &ALL,
+                "it had not settled by the end; run more passes".into(),
+            );
         }
     }
     let every = samples.len().div_ceil(2000).max(1);
@@ -1155,7 +1189,10 @@ pub(super) fn report(
     }
 }
 
-/// Cells a blade needs across its thickness, on average, for its figures to
-/// be stood behind. A propeller with 1.3, 2 and 3 of them had 39%, 25% and
-/// 17% too little thrust.
-const THIN: f64 = 2.0;
+/// Lift coefficient a blade one cell thick loses to the cells; thicker ones
+/// lose less in proportion. From a propeller (Wageningen B4-70) with blades
+/// 1.3, 2 and 3 cells thick, which lost the same at light and heavy load.
+const LOST: f64 = 0.13;
+/// Cells a blade needs across its thickness, on average, for its torque to
+/// be stood behind: the fewest it was checked with, where it was 8% low.
+const THIN: f64 = 1.3;
