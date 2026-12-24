@@ -1,4 +1,45 @@
-//! HEADER
+//! How warm does a part get? Heat runs through a closed mesh from where it is
+//! made or put in to where it leaves, and this works out the temperature
+//! everywhere, either once nothing changes any more or step by step in time.
+//! The stress check takes the answer (`stress::Heat`) for what it does to
+//! the part's size, stiffness and strength.
+//!
+//! How it works:
+//! - The part is cut into the stress check's cells: cubes, and where the
+//!   surface runs through one, just the material that is in it.
+//! - The temperature is found at the cells' corners and runs straight in
+//!   between, by conjugate gradients.
+//! - Films of air or water, glowing and fluxes act on the true surface, cut
+//!   off exactly where their box ends. A fixed temperature is a film a
+//!   thousand times better than one cell of the material, so it is missed by
+//!   a thousandth of the change across that cell. Glowing goes with the fourth power of the temperature and is found by
+//!   Newton's method, with conductivity that changes with heat along with it.
+//! - In time each step is two half-implicit ones (SDIRK2), which cannot blow
+//!   up however long the step is.
+//!
+//! How far to trust it, measured with this code against the textbook in
+//! `tests/heat.rs`:
+//!
+//! | Case                                               | Out by            |
+//! |----------------------------------------------------|-------------------|
+//! | Wall between two airs, both skins                  | 0.01%             |
+//! | Bar with heat put in at one end: heat, warm end    | +0.04%, +0.05%    |
+//! | Round rod that makes heat, skin kept cold: middle  | -0.5%             |
+//! | The same in air: middle, skin                      | 0.0%, -0.1%       |
+//! | Fin in air: tip, halfway                           | -0.5%, -0.2%      |
+//! | Slab cooling in air: skin, middle, 10 to 40 steps  | -0.1%, -0.05%     |
+//! | Ball glowing its heat away: skin, and as it warms  | +0.1%, +0.01%     |
+//! | Conductivity that rises with heat, halfway         | 0.0%              |
+//!
+//! So the conduction is not what limits it. What goes in is: a film's figure
+//! for air is a guess that is easily out by a third, joints between parts
+//! let less heat through than solid metal, and the list's conductivities are
+//! typical ones. Air is not followed: warm air rising, or one film cooling
+//! less because the air is warm already, are not in it. Glowing goes to
+//! surroundings of one temperature, so surfaces that see each other are not
+//! in it either. Melting takes no heat here. Right after a sudden change the
+//! skin wants cells thinner than the layer that has warmed so far, or it
+//! overshoots a little.
 use crate::mesh::Mesh;
 use crate::stress::brick;
 use crate::stress::cells::{Cells, Joints, NONE, P, Patch, weight};
@@ -49,7 +90,10 @@ pub fn material(name: &str) -> Result<Material, String> {
 pub enum Place {
     All,
     /// All of it inside this box, mm, model axes.
-    Box { lo: [f32; 3], hi: [f32; 3] },
+    Box {
+        lo: [f32; 3],
+        hi: [f32; 3],
+    },
 }
 
 /// What happens at the surface. Surface with nothing said about it lets no
@@ -60,11 +104,7 @@ pub enum Surface {
     Fixed { on: Place, celsius: f64 },
     /// Air or water of some temperature runs along it. Still air takes away 5
     /// to 10 W/(m2 K), a fan 20 to 100, water hundreds to thousands.
-    Film {
-        on: Place,
-        w_m2k: f64,
-        celsius: f64,
-    },
+    Film { on: Place, w_m2k: f64, celsius: f64 },
     /// It glows at surroundings of some temperature. Emissivity is 0.05 for
     /// polished metal and 0.9 for paint, plastic and rust.
     Radiate {
@@ -254,10 +294,13 @@ impl Material {
     fn check(&self, in_time: bool) -> Result<(), String> {
         let t = &self.conductivity;
         if t.is_empty()
-            || t.iter().any(|w| !w[0].is_finite() || !w[1].is_finite() || w[1] <= 0.0)
+            || t.iter()
+                .any(|w| !w[0].is_finite() || !w[1].is_finite() || w[1] <= 0.0)
             || t.windows(2).any(|w| w[0][0] >= w[1][0])
         {
-            return Err("The material's conductivity must be above zero, and listed coolest first.".into());
+            return Err(
+                "The material's conductivity must be above zero, and listed coolest first.".into(),
+            );
         }
         if in_time {
             let capacity = self.capacity.ok_or_else(|| {
@@ -277,12 +320,9 @@ impl<'a> Body<'a> {
         s.material.check(s.seconds.is_some())?;
         let mut cells = Cells::new(mesh, s.cells, notes)?;
         let h = cells.grid.h;
-        let slack = 0.01 * h as f32;
-        let inside = |p: &Patch, on: &Place| match on {
-            Place::All => true,
-            Place::Box { lo, hi } => {
-                (0..3).all(|k| p.at[k] >= lo[k] - slack && p.at[k] <= hi[k] + slack)
-            }
+        let spots = |on: &Place| match on {
+            Place::All => cells.skin.clone(),
+            Place::Box { lo, hi } => cells.inside(lo.map(|v| v as f64), hi.map(|v| v as f64)),
         };
         // Which leaks and which heat each bit of surface has.
         let mut leaks: Vec<Leak> = Vec::new();
@@ -293,7 +333,12 @@ impl<'a> Body<'a> {
                 // Held by a film so good that nothing is lost across it: a
                 // thousandth of what one cell of the material holds back.
                 Surface::Fixed { on, celsius } => {
-                    let best = s.material.conductivity.iter().map(|w| w[1]).fold(0.0, f64::max);
+                    let best = s
+                        .material
+                        .conductivity
+                        .iter()
+                        .map(|w| w[1])
+                        .fold(0.0, f64::max);
                     (on, 1e3 * best / (h * 1e-3), *celsius, false)
                 }
                 Surface::Film { on, w_m2k, celsius } => (on, *w_m2k, *celsius, false),
@@ -312,17 +357,17 @@ impl<'a> Body<'a> {
             if !by.is_finite() || !celsius.is_finite() || celsius < -KELVIN {
                 return odd("needs proper numbers.");
             }
-            let own: Vec<&Patch> = cells.skin.iter().filter(|p| inside(p, on)).collect();
+            let own = spots(on);
             if own.is_empty() {
                 return odd("none of the part's surface is in its box.");
             }
             if matches!(surface, Surface::Flux { .. }) {
-                fluxes.extend(own.iter().map(|p| (**p, by * p.area as f64 * 1e-6)));
+                fluxes.extend(own.iter().map(|p| (*p, by * p.area as f64 * 1e-6)));
             } else if by < 0.0 {
                 return odd("it cannot take away less than nothing for each degree.");
             } else {
                 leaks.extend(own.iter().map(|p| Leak {
-                    patch: **p,
+                    patch: *p,
                     by: by * p.area as f64 * 1e-6,
                     celsius,
                     glows,
@@ -384,7 +429,10 @@ impl<'a> Body<'a> {
                 .collect();
             let volume: f64 = own.iter().map(|l| cells.share(*l)).sum();
             if volume == 0.0 || !source.watts.is_finite() {
-                return Err(format!("Heat source {} has none of the part in its box.", i + 1));
+                return Err(format!(
+                    "Heat source {} has none of the part in its box.",
+                    i + 1
+                ));
             }
             for l in own {
                 let share = &shares[cells.shape[l] as usize];
@@ -440,7 +488,9 @@ impl<'a> Body<'a> {
             .par_iter()
             .map(|l| {
                 let own = self.joints.of(grid, *l as usize);
-                self.s.material.at(own.iter().map(|n| t[*n]).sum::<f64>() / 8.0)
+                self.s
+                    .material
+                    .at(own.iter().map(|n| t[*n]).sum::<f64>() / 8.0)
             })
             .collect();
         let mut leaks = vec![[[0.0; 8]; 8]; self.leaky_count];
@@ -551,7 +601,7 @@ impl<'a> Body<'a> {
             if !fine {
                 return Ok(false);
             }
-            if !self.bends() || change < 1e-3 && round > 0 {
+            if !self.bends() || change < 1e-5 && round > 0 {
                 return Ok(true);
             }
         }
@@ -648,7 +698,10 @@ impl<'a> Body<'a> {
             let v = read(l, heart);
             sum += v * self.cells.share(l);
             all += self.cells.share(l);
-            note(v, [0, 1, 2].map(|k| (c[k] + heart[k] * grid.h / 2.0) as f32));
+            note(
+                v,
+                [0, 1, 2].map(|k| (c[k] + heart[k] * grid.h / 2.0) as f32),
+            );
         }
         for p in &self.cells.skin {
             let l = p.cell as usize;
@@ -770,7 +823,9 @@ pub fn run(
     let mut settled = true;
     if let Some(seconds) = s.seconds {
         if !(seconds.is_finite() && seconds > 0.0) || s.steps == 0 {
-            return Err("Following the heat in time needs a time above zero and at least one step.".into());
+            return Err(
+                "Following the heat in time needs a time above zero and at least one step.".into(),
+            );
         }
         // Two looks into each step (an SDIRK pair by Alexander): as exact as
         // the square of the step, and calm however long the step is.
@@ -779,7 +834,12 @@ pub fn run(
         let rate = 1.0 / (g * step);
         let mut note = |i: u32, t: &[f64]| {
             let r = body.range(t).0;
-            history.push([(i as f64 * step) as f32, r[0] as f32, r[1] as f32, r[2] as f32]);
+            history.push([
+                (i as f64 * step) as f32,
+                r[0] as f32,
+                r[1] as f32,
+                r[2] as f32,
+            ]);
         };
         note(0, &t);
         for i in 0..s.steps {
