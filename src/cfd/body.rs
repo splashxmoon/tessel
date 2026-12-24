@@ -200,7 +200,6 @@ pub(super) struct Cut {
 
 impl Cut {
     /// None if the body does not cross the border.
-    #[allow(dead_code)] // Until patches are laid.
     pub fn new(child: &Level, parent: &Level) -> Option<Cut> {
         let [nx, ny, nz] = child.n;
         let [px, py, _] = parent.n;

@@ -2,7 +2,8 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::time::Instant;
 use tessel::cfd::{
-    Field, Options, Report, Settings, grid_study, run, run_with, streamlines, suggested_cells,
+    Field, Options, Report, Settings, Spinner, grid_study, run, run_moving, run_with, streamlines,
+    suggested_cells,
 };
 use tessel::mesh::Mesh;
 use tessel::script::build_simple;
@@ -814,4 +815,640 @@ fn validate_three_grids() {
     );
     println!("    {}", r.notes.last().unwrap());
     assert!(r.gci.is_some());
+}
+
+fn spin(name: &str, rpm: f64) -> Spinner {
+    Spinner {
+        name: name.into(),
+        axis: [0.0, 0.0, 1.0],
+        centre_mm: [0.0; 3],
+        rpm,
+        inertia_kg_m2: None,
+    }
+}
+
+fn whirl(still: Option<&Mesh>, parts: &[(Mesh, Spinner)], s: &Settings) -> (Report, Field) {
+    let _one = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+    let (r, f) = run_moving(
+        still,
+        parts,
+        s,
+        &Options::default(),
+        &AtomicBool::new(false),
+        &|_, _, _| {},
+    )
+    .unwrap();
+    for p in &r.spinners {
+        println!(
+            "{} rpm {:.1} thrust {:.6} N torque {:.4e} N m power {:.4e} W, tip Mach {:.3}, {:.0} s, {:.0} M/s",
+            p.name,
+            p.rpm,
+            p.thrust_n,
+            p.torque_nm,
+            p.power_w,
+            p.tip_mach,
+            r.seconds,
+            r.updates_per_second
+        );
+    }
+    println!("    still force {:?} moment {:?}", r.force_n, r.moment_nmm);
+    println!("    withheld {:?}", r.withheld);
+    for n in &r.notes {
+        println!("    {n}");
+    }
+    (r, f)
+}
+
+/// A sphere turning slowly inside a larger one that stands still, with air
+/// between: the torque is known exactly.
+#[test]
+fn torque_between_two_spheres_is_the_exact_one() {
+    let shell = mesh("sphere(12) - sphere(10)");
+    let ball = mesh("sphere(6)");
+    // Reynolds number 5 on the ball's radius and surface speed.
+    let viscosity = 1.516e-5;
+    let omega = 5.0 * viscosity / (6e-3 * 6e-3);
+    let part = spin("ball", omega * 60.0 / std::f64::consts::TAU);
+    let (r, _) = whirl(
+        Some(&shell),
+        &[(ball, part)],
+        &settings("+x", omega * 6e-3, 32, 0.5),
+    );
+    let (a, b) = (6e-3f64.powi(3), 10e-3f64.powi(3));
+    let exact = 8.0 * std::f64::consts::PI * 1.204 * viscosity * omega * a * b / (b - a);
+    let ball = &r.spinners[0];
+    println!(
+        "    exact {exact:.4e}, ratio {:.4}",
+        -ball.torque_nm / exact
+    );
+    assert!((-ball.torque_nm / exact - 1.0).abs() < 0.03);
+}
+
+/// Oosterveld and van Oossanen, "Further computer-analyzed data of the
+/// Wageningen B-screw series", International Shipbuilding Progress 22 (251),
+/// 1975. Table 5: thrust and torque coefficients at Reynolds number 2e6 as
+/// sums of C J^s (P/D)^t (AE/A0)^u Z^v, each row C, s, t, u, v.
+#[rustfmt::skip]
+const B_SERIES_KT: [(f64, i32, i32, i32, i32); 39] = [
+    (0.00880496, 0, 0, 0, 0), (-0.204554, 1, 0, 0, 0), (0.166351, 0, 1, 0, 0), (0.158114, 0, 2, 0, 0),
+    (-0.147581, 2, 0, 1, 0), (-0.481497, 1, 1, 1, 0), (0.415437, 0, 2, 1, 0), (0.0144043, 0, 0, 0, 1),
+    (-0.0530054, 2, 0, 0, 1), (0.0143481, 0, 1, 0, 1), (0.0606826, 1, 1, 0, 1), (-0.0125894, 0, 0, 1, 1),
+    (0.0109689, 1, 0, 1, 1), (-0.133698, 0, 3, 0, 0), (0.00638407, 0, 6, 0, 0), (-0.00132718, 2, 6, 0, 0),
+    (0.168496, 3, 0, 1, 0), (-0.0507214, 0, 0, 2, 0), (0.0854559, 2, 0, 2, 0), (-0.0504475, 3, 0, 2, 0),
+    (0.010465, 1, 6, 2, 0), (-0.00648272, 2, 6, 2, 0), (-0.00841728, 0, 3, 0, 1), (0.0168424, 1, 3, 0, 1),
+    (-0.00102296, 3, 3, 0, 1), (-0.0317791, 0, 3, 1, 1), (0.018604, 1, 0, 2, 1), (-0.00410798, 0, 2, 2, 1),
+    (-0.000606848, 0, 0, 0, 2), (-0.0049819, 1, 0, 0, 2), (0.0025983, 2, 0, 0, 2), (-0.000560528, 3, 0, 0, 2),
+    (-0.00163652, 1, 2, 0, 2), (-0.000328787, 1, 6, 0, 2), (0.000116502, 2, 6, 0, 2), (0.000690904, 0, 0, 1, 2),
+    (0.00421749, 0, 3, 1, 2), (5.65229e-05, 3, 6, 1, 2), (-0.00146564, 0, 3, 2, 2),
+];
+#[rustfmt::skip]
+const B_SERIES_KQ: [(f64, i32, i32, i32, i32); 47] = [
+    (0.00379368, 0, 0, 0, 0), (0.00886523, 2, 0, 0, 0), (-0.032241, 1, 1, 0, 0), (0.00344778, 0, 2, 0, 0),
+    (-0.0408811, 0, 1, 1, 0), (-0.108009, 1, 1, 1, 0), (-0.0885381, 2, 1, 1, 0), (0.188561, 0, 2, 1, 0),
+    (-0.00370871, 1, 0, 0, 1), (0.00513696, 0, 1, 0, 1), (0.0209449, 1, 1, 0, 1), (0.00474319, 2, 1, 0, 1),
+    (-0.00723408, 2, 0, 1, 1), (0.00438388, 1, 1, 1, 1), (-0.0269403, 0, 2, 1, 1), (0.0558082, 3, 0, 1, 0),
+    (0.0161886, 0, 3, 1, 0), (0.00318086, 1, 3, 1, 0), (0.015896, 0, 0, 2, 0), (0.0471729, 1, 0, 2, 0),
+    (0.0196283, 3, 0, 2, 0), (-0.0502782, 0, 1, 2, 0), (-0.030055, 3, 1, 2, 0), (0.0417122, 2, 2, 2, 0),
+    (-0.0397722, 0, 3, 2, 0), (-0.00350024, 0, 6, 2, 0), (-0.0106854, 3, 0, 0, 1), (0.00110903, 3, 3, 0, 1),
+    (-0.000313912, 0, 6, 0, 1), (0.0035985, 3, 0, 1, 1), (-0.00142121, 0, 6, 1, 1), (-0.00383637, 1, 0, 2, 1),
+    (0.0126803, 0, 2, 2, 1), (-0.00318278, 2, 3, 2, 1), (0.00334268, 0, 6, 2, 1), (-0.00183491, 1, 1, 0, 2),
+    (0.000112451, 3, 2, 0, 2), (-2.97228e-05, 3, 6, 0, 2), (0.000269551, 1, 0, 1, 2), (0.00083265, 2, 0, 1, 2),
+    (0.00155334, 0, 2, 1, 2), (0.000302683, 0, 6, 1, 2), (-0.0001843, 0, 0, 2, 2), (-0.000425399, 0, 3, 2, 2),
+    (8.69243e-05, 3, 3, 2, 2), (-0.0004659, 0, 6, 2, 2), (5.54194e-05, 1, 6, 2, 2),
+];
+
+fn b_series(rows: &[(f64, i32, i32, i32, i32)], j: f64, pitch: f64, area: f64, z: f64) -> f64 {
+    rows.iter()
+        .map(|(c, s, t, u, v)| c * j.powi(*s) * pitch.powi(*t) * area.powi(*u) * z.powi(*v))
+        .sum()
+}
+
+/// The table's value at `x` between rows, rows and columns rising.
+fn between(xs: &[f64], ys: &[f64], x: f64) -> f64 {
+    let i = xs
+        .iter()
+        .rposition(|v| *v <= x)
+        .unwrap_or(0)
+        .min(xs.len() - 2);
+    let t = ((x - xs[i]) / (xs[i + 1] - xs[i])).clamp(0.0, 1.0);
+    ys[i] + t * (ys[i + 1] - ys[i])
+}
+
+/// A Wageningen B4-70 propeller, pitch over diameter 1.0, from the tables of
+/// the series: chord, thickness, skew and the section shapes V1 and V2, with
+/// the pitch of the four-bladed screws reduced towards the hub (Kuiper 1992).
+/// Left out: the 15 degrees of rake. It turns right-handed about +z and
+/// pushes itself towards +z. The hub is a sixth of the diameter.
+fn b4_70(diameter: f64) -> Mesh {
+    const R: [f64; 10] = [0.15, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9, 1.0];
+    // Chord times Z over D AE/A0; leading edge ahead of the generator line
+    // and thickest point, over the chord; thickness Ar, Br.
+    const CHORD: [f64; 10] = [
+        1.55, 1.662, 1.882, 2.050, 2.152, 2.187, 2.144, 1.970, 1.582, 0.0,
+    ];
+    const AHEAD: [f64; 10] = [
+        0.617, 0.617, 0.613, 0.601, 0.586, 0.561, 0.524, 0.463, 0.351, 0.0,
+    ];
+    const THICKEST: [f64; 10] = [
+        0.35, 0.35, 0.35, 0.351, 0.355, 0.389, 0.443, 0.479, 0.5, 0.5,
+    ];
+    const PITCH: [f64; 10] = [0.79, 0.822, 0.887, 0.95, 0.992, 1.0, 1.0, 1.0, 1.0, 1.0];
+    // Section shapes from the thickest point to the leading edge and to the
+    // tail, at these shares of the way, for r/R of 0.2 to 0.9.
+    const RS: [f64; 8] = [0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9];
+    const NOSE: [f64; 11] = [0.0, 0.2, 0.4, 0.5, 0.6, 0.7, 0.8, 0.85, 0.9, 0.95, 1.0];
+    const TAIL: [f64; 10] = [0.0, 0.2, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9, 0.95, 1.0];
+    const V1_NOSE: [[f64; 11]; 8] = [
+        [
+            0.0, 0.0049, 0.0304, 0.052, 0.0804, 0.118, 0.1685, 0.2, 0.2353, 0.2821, 0.356,
+        ],
+        [
+            0.0, 0.0027, 0.0148, 0.03, 0.0503, 0.079, 0.1191, 0.1445, 0.176, 0.2186, 0.2923,
+        ],
+        [
+            0.0, 0.0, 0.0033, 0.009, 0.0189, 0.0357, 0.0637, 0.0833, 0.1088, 0.1467, 0.2181,
+        ],
+        [
+            0.0, 0.0, 0.0, 0.0008, 0.0034, 0.0085, 0.0211, 0.0328, 0.05, 0.0778, 0.1278,
+        ],
+        [
+            0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0006, 0.0022, 0.0067, 0.0169, 0.0382,
+        ],
+        [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+        [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+        [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+    ];
+    const V1_TAIL: [[f64; 10]; 8] = [
+        [
+            0.0, 0.0172, 0.0592, 0.088, 0.1207, 0.157, 0.1967, 0.24, 0.263, 0.2826,
+        ],
+        [
+            0.0, 0.0033, 0.0202, 0.0376, 0.0623, 0.0943, 0.1333, 0.179, 0.204, 0.2306,
+        ],
+        [
+            0.0, 0.0, 0.0044, 0.0116, 0.0214, 0.0395, 0.063, 0.0972, 0.12, 0.1467,
+        ],
+        [
+            0.0, 0.0, 0.0, 0.0012, 0.004, 0.01, 0.019, 0.033, 0.042, 0.0522,
+        ],
+        [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+        [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+        [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+        [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+    ];
+    const V2_NOSE: [[f64; 11]; 8] = [
+        [
+            1.0, 0.975, 0.8875, 0.817, 0.7277, 0.619, 0.4777, 0.3905, 0.284, 0.156, 0.0,
+        ],
+        [
+            1.0, 0.975, 0.892, 0.8315, 0.752, 0.6505, 0.513, 0.4265, 0.3197, 0.189, 0.0,
+        ],
+        [
+            1.0, 0.9725, 0.8933, 0.8345, 0.7593, 0.659, 0.522, 0.4335, 0.3235, 0.1935, 0.0,
+        ],
+        [
+            1.0, 0.971, 0.888, 0.8275, 0.7478, 0.643, 0.5039, 0.4135, 0.3056, 0.175, 0.0,
+        ],
+        [
+            1.0, 0.969, 0.879, 0.809, 0.72, 0.606, 0.462, 0.3775, 0.272, 0.1485, 0.0,
+        ],
+        [
+            1.0, 0.9675, 0.866, 0.785, 0.684, 0.5615, 0.414, 0.33, 0.2337, 0.124, 0.0,
+        ],
+        [
+            1.0, 0.9635, 0.852, 0.7635, 0.6545, 0.5265, 0.3765, 0.2925, 0.2028, 0.105, 0.0,
+        ],
+        [
+            1.0, 0.96, 0.84, 0.75, 0.64, 0.51, 0.36, 0.2775, 0.19, 0.0975, 0.0,
+        ],
+    ];
+    const V2_TAIL: [[f64; 10]; 8] = [
+        [
+            1.0, 0.9446, 0.7984, 0.6995, 0.5842, 0.4535, 0.306, 0.1455, 0.064, 0.0,
+        ],
+        [
+            1.0, 0.9583, 0.8265, 0.7335, 0.6195, 0.4885, 0.336, 0.167, 0.08, 0.0,
+        ],
+        [
+            1.0, 0.9645, 0.8415, 0.7525, 0.6353, 0.504, 0.35, 0.181, 0.0905, 0.0,
+        ],
+        [
+            1.0, 0.9639, 0.8456, 0.758, 0.6439, 0.514, 0.3569, 0.1865, 0.095, 0.0,
+        ],
+        [
+            1.0, 0.9613, 0.8426, 0.753, 0.6415, 0.511, 0.3585, 0.1885, 0.0965, 0.0,
+        ],
+        [1.0, 0.96, 0.84, 0.75, 0.64, 0.51, 0.36, 0.19, 0.0975, 0.0],
+        [1.0, 0.96, 0.84, 0.75, 0.64, 0.51, 0.36, 0.19, 0.0975, 0.0],
+        [1.0, 0.96, 0.84, 0.75, 0.64, 0.51, 0.36, 0.19, 0.0975, 0.0],
+    ];
+    let section = |table: &[f64], width: usize, places: &[f64], r: f64, p: f64| {
+        let at: Vec<f64> = (0..8)
+            .map(|k| between(places, &table[k * width..(k + 1) * width], p))
+            .collect();
+        between(&RS, &at, r)
+    };
+    let (blades, area) = (4, 0.70);
+    let (stations, around) = (48usize, 28usize);
+    let mut m = Mesh::default();
+    for blade in 0..blades {
+        let base = m.verts.len() as u32;
+        let ring = 2 * around as u32;
+        for i in 0..stations {
+            // Closer together towards the tip.
+            let t = i as f64 / (stations - 1) as f64;
+            let r = 0.15 + 0.848 * (1.0 - (1.0 - t).powf(1.6));
+            // The outline is a table to 0.9 and an ellipse from there.
+            let chord = if r <= 0.9 {
+                between(&R, &CHORD, r)
+            } else {
+                1.582 * (1.0 - ((r - 0.9) / 0.1).powi(2)).sqrt()
+            } * area
+                / blades as f64;
+            // Ahead of the generator line, in diameters.
+            let ahead = if r <= 0.9 {
+                between(&R, &AHEAD, r) * chord
+            } else {
+                let share = 1.0 - ((r - 0.9) / 0.1).powi(2);
+                chord * 0.5 - (0.5 - 0.351) * 1.582 * area / blades as f64 * (2.0 - share)
+            };
+            let thick = between(
+                &R,
+                &[
+                    0.0366, 0.0366, 0.0324, 0.0282, 0.024, 0.0198, 0.0156, 0.0114, 0.0072, 0.003,
+                ],
+                r,
+            );
+            let top = between(&R, &THICKEST, r);
+            let angle = (between(&R, &PITCH, r) / (std::f64::consts::PI * r)).atan();
+            for j in 0..2 * around {
+                // Round from the tail along the back to the nose and home
+                // along the face.
+                let back = j <= around;
+                let u = if back { j } else { 2 * around - j } as f64 / around as f64;
+                let x = 0.5 * (1.0 + (std::f64::consts::PI * u).cos());
+                let (v1, v2) = if x < top {
+                    let p = (top - x) / top;
+                    // The nose rounded where the table ends in a wedge.
+                    let round = if p > 0.95 {
+                        section(V2_NOSE.as_flattened(), 11, &NOSE, r, 0.95)
+                            * ((1.0 - p) / 0.05).sqrt()
+                    } else {
+                        section(V2_NOSE.as_flattened(), 11, &NOSE, r, p)
+                    };
+                    (section(V1_NOSE.as_flattened(), 11, &NOSE, r, p), round)
+                } else {
+                    let p = (x - top) / (1.0 - top);
+                    (
+                        section(V1_TAIL.as_flattened(), 10, &TAIL, r, p),
+                        section(V2_TAIL.as_flattened(), 10, &TAIL, r, p),
+                    )
+                };
+                let y = (v1 + if back { v2.max(0.02) } else { 0.0 }) * thick;
+                let along = ahead - x * chord;
+                let turn = (along * angle.cos() - y * angle.sin()) / (0.5 * r)
+                    + blade as f64 * std::f64::consts::TAU / blades as f64;
+                m.verts.push([
+                    (0.5 * r * diameter * turn.cos()) as f32,
+                    (0.5 * r * diameter * turn.sin()) as f32,
+                    ((along * angle.sin() + y * angle.cos()) * diameter) as f32,
+                ]);
+            }
+        }
+        for i in 0..stations as u32 - 1 {
+            for j in 0..ring {
+                let (a, b) = (base + i * ring + j, base + i * ring + (j + 1) % ring);
+                m.tris.push([a, b, b + ring]);
+                m.tris.push([a, b + ring, a + ring]);
+            }
+        }
+        // Close the root and the tip.
+        for (start, flip) in [(base, true), (base + (stations as u32 - 1) * ring, false)] {
+            for j in 1..ring - 1 {
+                m.tris.push(if flip {
+                    [start, start + j + 1, start + j]
+                } else {
+                    [start, start + j, start + j + 1]
+                });
+            }
+        }
+    }
+    if m.volume() < 0.0 {
+        for t in &mut m.tris {
+            t.swap(1, 2);
+        }
+    }
+    let hub = mesh(&format!(
+        "cylinder({0}, {1}).move(0, 0, {2}) + sphere({0}).move(0, 0, {3})",
+        diameter / 12.0,
+        0.22 * diameter,
+        -0.13 * diameter,
+        0.09 * diameter
+    ));
+    let base = m.verts.len() as u32;
+    m.verts.extend(hub.verts);
+    m.tris.extend(hub.tris.iter().map(|t| t.map(|i| i + base)));
+    m
+}
+
+#[test]
+fn the_propeller_is_closed_and_the_polynomials_are_the_published_ones() {
+    let m = b4_70(240.0);
+    assert!(m.volume() > 0.0);
+    let mut edges = std::collections::HashMap::new();
+    for t in &m.tris {
+        for k in 0..3 {
+            *edges.entry((t[k], t[(k + 1) % 3])).or_insert(0) += 1;
+        }
+    }
+    assert!(
+        edges
+            .iter()
+            .all(|((a, b), n)| *n == 1 && edges.get(&(*b, *a)) == Some(&1))
+    );
+    // Blade area over the disc's: half the blades' skin outside the hub.
+    let kt = b_series(&B_SERIES_KT, 0.6, 1.0, 0.7, 4.0);
+    let kq = b_series(&B_SERIES_KQ, 0.6, 1.0, 0.7, 4.0);
+    let efficiency = 0.6 / std::f64::consts::TAU * kt / kq;
+    println!("KT {kt:.4} KQ {kq:.5} efficiency {efficiency:.3}");
+    // Two transcriptions of Table 5 give the same.
+    assert!((kt - 0.2256).abs() < 1e-4 && (kq - 0.03727).abs() < 1e-5);
+    assert!((efficiency - 0.578).abs() < 1e-3);
+}
+
+fn b4_70_run(j: f64, cells: u32, passes: f64) -> (Report, Field) {
+    let diameter = 0.24;
+    // Turning at Reynolds number 2e6 on the blade at three quarters out.
+    let turns = 45.0;
+    let mut s = settings("-z", j * turns * diameter, cells, passes);
+    s.fluid = "water".into();
+    let (r, f) = whirl(
+        None,
+        &[(b4_70(1e3 * diameter), spin("screw", 60.0 * turns))],
+        &s,
+    );
+    let p = &r.spinners[0];
+    let (kt, kq) = (
+        p.thrust_n / (998.2 * turns * turns * diameter.powi(4)),
+        -p.torque_nm / (998.2 * turns * turns * diameter.powi(5)),
+    );
+    let (rt, rq) = (
+        b_series(&B_SERIES_KT, j, 1.0, 0.7, 4.0),
+        b_series(&B_SERIES_KQ, j, 1.0, 0.7, 4.0),
+    );
+    println!(
+        "| B4-70, J {j}, {cells} cells | KT {kt:.4} ({rt:.4}, {:+.0}%) | KQ {kq:.5} ({rq:.5}, {:+.0}%) |",
+        100.0 * (kt / rt - 1.0),
+        100.0 * (kq / rq - 1.0)
+    );
+    (r, f)
+}
+
+#[test]
+#[ignore = "slow"]
+fn validate_propeller() {
+    let get = |k: &str, or: f64| std::env::var(k).map_or(or, |v| v.parse().unwrap());
+    b4_70_run(get("J", 0.6), get("CELLS", 96.0) as u32, get("PASSES", 0.7));
+}
+
+/// The bluff body with a diffuser of Mahon, Zhang and Gage, "The evolution of
+/// edge vortices underneath a diffuser equipped bluff body" (Southampton),
+/// after Ruhrmann and Zhang, J. Fluids Eng. 125, 2003: 1315 mm long, 314
+/// wide, 324 high, flat underneath, round on top, a nose of half an ellipse
+/// two half-widths long (read off their drawing), and an underside that
+/// rises at 10 degrees from 777 mm on. No side plates. `gap` is the height of
+/// the flat underside over a road that moves with the wind.
+fn diffuser_body(gap: f64) -> String {
+    format!(
+        r#"
+let side = [[1315, 538 * tand(10)], [1315, 324]];
+let plan = [[1315, -157], [1315, 157]];
+for i in 0..=24 {{ let t = 90 + i * 7.5;
+  side.push([314 + 314 * cosd(t), 162 + 162 * sind(t)]);
+  plan.push([314 + 314 * cosd(t), 157 * sind(t)]); }}
+side.push([777, 0]);
+let front = [[-157, 0], [157, 0]];
+for i in 0..=24 {{ let t = i * 7.5; front.push([157 * cosd(t), 162 + 162 * sind(t)]); }}
+let body = polygon(side).extrude(400).rotate(90, 0, 0).move(0, 200, 0) & polygon(plan).extrude(400)
+  & polygon(front).extrude(1400).rotate(90, 0, 90);
+body.move(0, 0, {gap})"#
+    )
+}
+
+#[test]
+#[ignore = "slow"]
+fn validate_diffuser_near_the_road() {
+    // Their figure 2: downforce 0.731 at 50 mm (given to four figures), and
+    // about 1.18 at 20 mm, 30 m/s, on the frontal area.
+    let cells = std::env::var("CELLS").map_or(80, |v| v.parse().unwrap());
+    for (gap, down, drag) in [(50.0, 0.731, 0.304), (20.0, 1.18, 0.35)] {
+        if std::env::var("GAP").is_ok_and(|g| g != format!("{gap}")) {
+            continue;
+        }
+        let mut s = settings("+x", 30.0, cells, 2.0);
+        s.ground = true;
+        let r = row(
+            &format!("Diffuser body {gap} mm off the road (reference cl -{down}, cd {drag})"),
+            &diffuser_body(gap),
+            &s,
+            &Options::default(),
+        );
+        for n in &r.notes {
+            println!("    {n}");
+        }
+    }
+}
+
+/// Lift on a sphere turning about an axis across the wind.
+#[test]
+#[ignore = "slow"]
+fn validate_spinning_sphere() {
+    // Loth and Dorgan 2009 (Environmental Fluid Mechanics 9, 187), a fit to
+    // the published lift of spinning spheres from creeping flow to Reynolds
+    // number 2000: with spin W = omega D / U, the lift coefficient is
+    // W (1 - (0.675 + 0.15 (1 + tanh(0.28 (W - 2)))) tanh(0.18 sqrt(Re))).
+    let (d, re) = (0.01, 100.0f64);
+    let speed = re * 1.516e-5 / d;
+    for spin_ratio in [0.5, 1.0] {
+        let w: f64 = 2.0 * spin_ratio;
+        let mut part = spin("ball", w * speed / d * 60.0 / std::f64::consts::TAU);
+        part.name = format!("ball at {spin_ratio}");
+        let (r, _) = whirl(
+            None,
+            &[(mesh("sphere(5)"), part)],
+            &settings("+x", speed, 24, 2.0),
+        );
+        let q = 0.5 * 1.204 * speed * speed * std::f64::consts::PI * d * d / 4.0;
+        let p = &r.spinners[0];
+        let fit = w
+            * (1.0
+                - (0.675 + 0.15 * (1.0 + (0.28 * (w - 2.0)).tanh())) * (0.18 * re.sqrt()).tanh());
+        let (cd, cl) = (p.force_n[0] / q, -p.force_n[1] / q);
+        println!(
+            "| Sphere, Re 100, surface at {spin_ratio} of the wind | cd {cd:.3} | cl {cl:.3} ({fit:.3}) |"
+        );
+        assert!((cl / fit - 1.0).abs() < 0.2, "{cl} against {fit}");
+        assert!(p.force_n[2].abs() < 0.02 * q && p.thrust_n.abs() < 0.02 * q);
+    }
+}
+
+/// A fan of two flat blades 40 across, pitched to push along +z when it
+/// turns right-handed about z (or the other way round when `hand` is -1).
+fn fan(hand: f64) -> String {
+    format!(
+        "box(17, 9, 2).move(11.5, 0, 0).rotate({0}, 0, 0) + box(17, 9, 2).move(-11.5, 0, 0).rotate(-({0}), 0, 0) + cylinder(4, 6).move(0, 0, -3)",
+        30.0 * hand
+    )
+}
+
+#[test]
+fn a_fan_pushes_the_same_way_in_every_wind_direction() {
+    // The same fan and wind, seen in three sets of axes. Two of them are
+    // mirrored inside the tunnel, which must not show.
+    let mut seen: Vec<(f64, f64)> = Vec::new();
+    for (turn, wind, axis) in [
+        ("", "-z", [0.0, 0.0, 1.0]),
+        (".rotate(0, 90, 0)", "-x", [1.0, 0.0, 0.0]),
+        (".rotate(-90, 0, 0)", "-y", [0.0, 1.0, 0.0]),
+        (".rotate(180, 0, 0)", "+z", [0.0, 0.0, -1.0]),
+    ] {
+        let mut part = spin("fan", 3000.0);
+        part.axis = axis;
+        let body = mesh(&format!("({}){turn}", fan(1.0)));
+        let (r, _) = whirl(None, &[(body, part)], &settings(wind, 0.5, 28, 0.2));
+        let p = &r.spinners[0];
+        // It pushes itself upwind and takes power.
+        assert!(
+            p.thrust_n > 0.0 && p.torque_nm < 0.0 && p.power_w > 0.0,
+            "{wind}"
+        );
+        assert!((p.rpm - 3000.0).abs() < 1e-6 && p.history.len() > 10);
+        assert!((p.power_w + p.torque_nm * p.rpm * std::f64::consts::TAU / 60.0).abs() < 1e-9);
+        seen.push((p.thrust_n, p.torque_nm));
+    }
+    for (t, q) in &seen {
+        assert!((t / seen[0].0 - 1.0).abs() < 0.05, "{seen:?}");
+        assert!((q / seen[0].1 - 1.0).abs() < 0.05, "{seen:?}");
+    }
+}
+
+#[test]
+fn two_fans_on_one_axis_turn_against_each_other() {
+    let place = |hand: f64, z: f64| {
+        let mut p = spin(if hand > 0.0 { "front" } else { "back" }, 3000.0 * hand);
+        p.centre_mm = [0.0, 0.0, z];
+        (mesh(&format!("({}).move(0, 0, {z})", fan(hand))), p)
+    };
+    let (r, _) = whirl(
+        None,
+        &[place(1.0, 6.0), place(-1.0, -6.0)],
+        &settings("-z", 0.5, 28, 0.4),
+    );
+    let (a, b) = (&r.spinners[0], &r.spinners[1]);
+    assert_eq!((a.name.as_str(), b.name.as_str()), ("front", "back"));
+    // Both push the same way and take power, with torques that oppose.
+    assert!(a.thrust_n > 0.0 && b.thrust_n > 0.0);
+    assert!(a.torque_nm < 0.0 && b.torque_nm > 0.0);
+    assert!(a.power_w > 0.0 && b.power_w > 0.0);
+}
+
+#[test]
+fn a_stator_behind_a_fan_feels_its_swirl() {
+    // Four upright vanes behind the fan stop some of its swirl, so the air
+    // turns them the way the fan turns.
+    let vanes = mesh("box(38, 2, 10) + box(2, 38, 10) - box(6, 6, 20)");
+    let mut placed = vanes.clone();
+    for v in &mut placed.verts {
+        v[2] -= 14.0;
+    }
+    let (r, _) = whirl(
+        Some(&placed),
+        &[(mesh(&fan(1.0)), spin("fan", 3000.0))],
+        &settings("-z", 0.5, 28, 0.4),
+    );
+    let fan = &r.spinners[0];
+    assert!(fan.thrust_n > 0.0 && fan.torque_nm < 0.0);
+    let on_vanes = r.moment_nmm[2] * 1e-3;
+    assert!(
+        on_vanes > 0.0 && on_vanes < -1.5 * fan.torque_nm,
+        "{on_vanes} against {}",
+        fan.torque_nm
+    );
+}
+
+#[test]
+fn the_wind_turns_a_free_rotor() {
+    // Let go in the wind, the fan is a windmill: air coming down -z on
+    // blades that would push +z turns it left-handed.
+    let mut part = spin("mill", 0.0);
+    let inertia = 2e-7;
+    part.inertia_kg_m2 = Some(inertia);
+    let (r, _) = whirl(
+        None,
+        &[(mesh(&fan(1.0)), part)],
+        &settings("-z", 10.0, 28, 0.5),
+    );
+    let p = &r.spinners[0];
+    assert!((p.history[0][3] as f64).abs() < p.rpm.abs());
+    // Its speed follows from the torque on it and nothing else.
+    let mut speed = p.history[0][3] as f64;
+    for w in p.history.windows(2) {
+        let torque = 0.5 * (w[0][2] + w[1][2]) as f64;
+        speed += torque / inertia * (w[1][0] - w[0][0]) as f64 * 60.0 / std::f64::consts::TAU;
+    }
+    let last = p.history.last().unwrap()[3] as f64;
+    assert!((speed / last - 1.0).abs() < 0.03, "{speed} against {last}");
+    assert!(p.power_w < 0.0, "the air drives it");
+    assert!(last < 0.0, "{last}");
+}
+
+#[test]
+fn bad_spinners_are_explained() {
+    let ball = mesh("sphere(5)");
+    let s = settings("+x", 1.0, 16, 0.1);
+    let try_it = |p: Spinner| {
+        run_moving(
+            None,
+            &[(ball.clone(), p)],
+            &s,
+            &Options::default(),
+            &AtomicBool::new(false),
+            &|_, _, _| {},
+        )
+        .err()
+        .unwrap()
+    };
+    let mut p = spin("wheel", 100.0);
+    p.axis = [0.0; 3];
+    assert!(try_it(p).contains("no direction"));
+    let mut p = spin("wheel", 100.0);
+    p.inertia_kg_m2 = Some(0.0);
+    assert!(try_it(p).contains("inertia"));
+    assert!(try_it(spin("wheel", f64::NAN)).contains("proper number"));
+    let none = run_moving(
+        None,
+        &[],
+        &s,
+        &Options::default(),
+        &AtomicBool::new(false),
+        &|_, _, _| {},
+    );
+    assert!(none.err().unwrap().contains("nothing"));
+}
+
+#[test]
+fn tips_near_the_speed_of_sound_are_withheld() {
+    // 40 mm across at 120,000 turns a minute: 251 m/s, Mach 0.74.
+    let (r, _) = whirl(
+        None,
+        &[(mesh(&fan(1.0)), spin("fan", 120_000.0))],
+        &settings("-z", 30.0, 20, 0.05),
+    );
+    let p = &r.spinners[0];
+    assert!((p.tip_mach - 0.75).abs() < 0.03, "{}", p.tip_mach);
+    assert!(
+        r.withheld
+            .iter()
+            .any(|w| w.starts_with("thrust_n of fan: its tips move at Mach"))
+    );
 }

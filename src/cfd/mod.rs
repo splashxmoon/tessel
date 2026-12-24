@@ -96,8 +96,11 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
 
 mod body;
+mod gaps;
+mod spin;
 mod stats;
 mod surface;
+pub use spin::{Spinner, Spun, run_moving};
 use stats::mean;
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -232,6 +235,9 @@ pub struct Report {
     pub withheld: Vec<String>,
     /// Cell updates per second, in millions.
     pub updates_per_second: f64,
+    /// Each turning part of `run_moving`, in the order given. Empty for
+    /// `run` and `run_with`.
+    pub spinners: Vec<Spun>,
 }
 
 #[derive(Clone)]
@@ -607,6 +613,12 @@ impl Level {
         self.n[0] * self.n[1] * self.n[2]
     }
 
+    /// Whether the next cell along `c` holds air now, turning parts included.
+    fn open(&self, p: [usize; 3], c: [i32; 3]) -> bool {
+        let at = [0, 1, 2].map(|k| (p[k] as i32 + c[k]) as usize);
+        !self.solid[(at[2] * self.n[1] + at[1]) * self.n[0] + at[0]]
+    }
+
     fn is_solid(&self, i: usize) -> bool {
         !self.solid.is_empty() && self.solid[i]
     }
@@ -707,7 +719,7 @@ impl Level {
 
     /// One time step from `src` into `dst`. Returns the force on the body and
     /// its moment about `pivot`.
-    fn step(&self, src: &[f32], dst: &mut [f32]) -> [f64; 9] {
+    fn step(&self, src: &[f32], dst: &mut [f32], swing: Option<&spin::Swing>) -> [f64; 9] {
         dst.par_chunks_mut(self.slab())
             .enumerate()
             .map(|(z, out)| {
@@ -718,7 +730,7 @@ impl Level {
                     }
                 }
                 if (self.lo[2]..self.hi[2]).contains(&z) {
-                    self.step_slab(src, out, z)
+                    self.step_slab(src, out, z, swing)
                 } else {
                     [0.0; 9]
                 }
@@ -832,7 +844,13 @@ impl Level {
         }
     }
 
-    fn step_slab(&self, src: &[f32], out: &mut [f32], z: usize) -> [f64; 9] {
+    fn step_slab(
+        &self,
+        src: &[f32],
+        out: &mut [f32],
+        z: usize,
+        swing: Option<&spin::Swing>,
+    ) -> [f64; 9] {
         let [nx, ny, _] = self.n;
         let slab = self.slab();
         let plane = nx * ny;
@@ -869,6 +887,7 @@ impl Level {
             let mut links = self.links[z][row[y] as usize..row[y + 1] as usize]
                 .iter()
                 .peekable();
+            let mut turned = swing.map_or(0, |s| s.first(y, z));
             for x in (self.lo[0]..self.hi[0]).step_by(B) {
                 // Cells a finer grid has taken over need no working out.
                 if !whole && holes.clone().any(|[a, b]| x >= a[0] && x + B <= b[0]) {
@@ -895,7 +914,7 @@ impl Level {
                     let back = if l.q >= 0.5 {
                         let k = 0.5 / l.q;
                         k * sent + (1.0 - k) * src[here + i * plane]
-                    } else if l.far {
+                    } else if l.far && (swing.is_none() || self.open([lx, y, z], C[i])) {
                         let c = C[i];
                         let (zz, yy) = ((z as i32 + c[2]) as usize, (y as i32 + c[1]) as usize);
                         let behind = zz * slab + (o * ny + yy) * nx + (lx as i32 + c[0]) as usize;
@@ -930,6 +949,9 @@ impl Level {
                             force[6 + a] += through * n[a];
                         }
                     }
+                }
+                if let Some(s) = swing {
+                    touching |= s.bounce([x, y, z], &mut turned, &mut f, &mut touches);
                 }
                 let mut tau: [f32; B] = self.tau[x..x + B].try_into().unwrap();
                 let mut les = [self.les; B];
@@ -970,6 +992,9 @@ impl Level {
                 let row = (i * ny + *y as usize) * nx;
                 out[row + *a as usize..row + *b as usize].fill(0.0);
             }
+        }
+        if let Some(s) = swing {
+            s.settle(out, z, plane);
         }
         for [a, b] in holes {
             for i in 0..Q {
@@ -1264,6 +1289,8 @@ struct Nest {
     trunk: usize,
     now: Vec<Vec<f32>>,
     old: Vec<Vec<f32>>,
+    /// The turning parts of each grid.
+    swings: Vec<Option<spin::Swing>>,
     /// Force on the body summed over the finest grid's steps.
     force: [f64; 9],
     /// A point all grids' cell faces pass through, in tunnel axes and mm.
@@ -1293,7 +1320,12 @@ impl Nest {
             self.levels[l].hand_up(hole, &self.levels[kid], &self.now[kid], &mut coarse);
             self.now[l] = coarse;
         }
-        let force = self.levels[l].step(&self.now[l], &mut self.old[l]);
+        let mut swing = self.swings[l].take();
+        if let Some(s) = &mut swing {
+            s.advance(&mut self.levels[l], &mut self.now[l]);
+        }
+        let force = self.levels[l].step(&self.now[l], &mut self.old[l], swing.as_ref());
+        self.swings[l] = swing;
         std::mem::swap(&mut self.now[l], &mut self.old[l]);
         if l >= self.trunk {
             // In the trunk's units, where a cell is `ratio` of the size and
@@ -1510,6 +1542,17 @@ const ROOM: [[f64; 3]; 6] = [
 ];
 /// How many of the first of these may be left out.
 const TIGHT: usize = 2;
+/// The same with one shell more, the thinnest there can be, for turning
+/// parts: a disc needs many cells across and few along.
+const SPIN_ROOM: [[f64; 3]; 7] = [
+    [0.02, 0.02, 0.04],
+    ROOM[0],
+    ROOM[1],
+    ROOM[2],
+    ROOM[3],
+    ROOM[4],
+    ROOM[5],
+];
 /// A body this many times as long as its silhouette is thick is slender.
 const SLENDER: f64 = 2.5;
 /// Cells a slender body needs across its thickness. A wing 15 mm thick gave
@@ -1534,10 +1577,10 @@ fn layout(
     h: f64,
     datum: [f64; 3],
     ground: bool,
-    tight: usize,
+    rooms: &[[f64; 3]],
 ) -> Vec<[[i64; 3]; 2]> {
     let mut boxes: Vec<[[i64; 3]; 2]> = Vec::new();
-    for (level, room) in ROOM.iter().skip(TIGHT - tight).enumerate() {
+    for (level, room) in rooms.iter().enumerate() {
         let cell = h * (1 << level) as f64;
         let mut b = [[0i64; 3]; 2];
         for k in 0..3 {
@@ -1574,15 +1617,25 @@ struct Shape {
 
 impl Shape {
     fn new(mesh: &Mesh, fr: Frame, cells: u32) -> Result<Shape, String> {
-        if mesh.tris.is_empty() {
+        Shape::of(&[mesh], fr, cells)
+    }
+
+    fn of(meshes: &[&Mesh], fr: Frame, cells: u32) -> Result<Shape, String> {
+        if meshes.iter().all(|m| m.tris.is_empty()) {
             return Err("There is no solid to put in the wind tunnel.".into());
         }
-        if mesh.verts.iter().flatten().any(|v| !v.is_finite()) {
+        if meshes
+            .iter()
+            .flat_map(|m| m.verts.iter().flatten())
+            .any(|v| !v.is_finite())
+        {
             return Err("The model has corners that are not proper numbers.".into());
         }
-        let tris: Vec<[[f64; 3]; 3]> = (0..mesh.tris.len())
+        let tris: Vec<[[f64; 3]; 3]> = meshes
+            .iter()
+            .flat_map(|m| (0..m.tris.len()).map(move |t| m.corners(t)))
             .map(|t| {
-                mesh.corners(t).map(|p| {
+                t.map(|p| {
                     [
                         (p[fr.axis[0]] * fr.sign()) as f64,
                         p[fr.axis[1]] as f64,
@@ -1665,6 +1718,19 @@ pub fn run_with(
     cancel: &AtomicBool,
     progress: &Progress,
 ) -> Result<(Report, Field), String> {
+    tunnel(Some(mesh), &[], s, o, cancel, progress)
+}
+
+/// The wind tunnel itself, for a body that stands still, parts that turn, or
+/// both.
+fn tunnel(
+    still: Option<&Mesh>,
+    spinners: &[(Mesh, Spinner)],
+    s: &Settings,
+    o: &Options,
+    cancel: &AtomicBool,
+    progress: &Progress,
+) -> Result<(Report, Field), String> {
     let clock = Instant::now();
     let mut notes = Vec::new();
     let fr = Frame::new(&s.direction).ok_or_else(|| {
@@ -1710,13 +1776,42 @@ pub fn run_with(
     }
     let mach = s.speed / sound;
 
+    let parts = spinners
+        .iter()
+        .map(|(m, p)| spin::Part::new(m, p, fr))
+        .collect::<Result<Vec<_>, _>>()?;
+    let turning = !parts.is_empty();
+    // Without a still body the area is what the wind sees of the parts.
+    let seen: Vec<&Mesh> = match still {
+        Some(m) => vec![m],
+        None => spinners.iter().map(|(m, _)| m).collect(),
+    };
     let Shape {
-        tris,
-        lo,
-        hi,
-        size,
+        mut tris,
+        mut lo,
+        mut hi,
+        mut size,
         frontal,
-    } = Shape::new(mesh, fr, s.cells)?;
+    } = Shape::of(&seen, fr, s.cells)?;
+    if still.is_none() {
+        tris.clear();
+    }
+    let still_size = size;
+    for b in parts.iter().map(|p| p.swept()) {
+        for k in 0..3 {
+            lo[k] = lo[k].min(b[0][k]);
+            hi[k] = hi[k].max(b[1][k]);
+            size[k] = hi[k] - lo[k];
+        }
+    }
+    let tris = tris;
+    let nothing = Mesh::default();
+    let mesh = still.unwrap_or(&nothing);
+    // How many times faster than the wind the fastest blade tip goes.
+    let rush = parts
+        .iter()
+        .map(|p| p.tip_speed(s.speed) / s.speed)
+        .fold(1.0, f64::max);
     let longest = size[0].max(size[1]).max(size[2]);
     // The length along the wind, or for blunt plates and tall posts the
     // typical width of what the wind sees, whichever is larger.
@@ -1753,17 +1848,28 @@ pub fn run_with(
     };
     // Too many cells: first keep the finest cells to a thin shell around the
     // body, then to a thinner one, then make all cells larger.
-    let thickness = frontal / size[1].max(size[2]);
-    let slender = size[0] >= SLENDER * thickness;
-    let mut tight = 0;
-    let mut boxes = layout(lo, hi, length, h, datum, ground, tight);
+    let thickness = frontal / still_size[1].max(still_size[2]);
+    let slender = still.is_some() && still_size[0] >= SLENDER * thickness;
+    // Parts too small for the body's cells get finer ones of their own.
+    let own_cells = |p: &spin::Part, h: f64| {
+        let wanted = (0.75 * cells).min(110.0);
+        (wanted * h / (2.0 * p.radius)).log2().ceil().max(0.0) as usize
+    };
+    let alone = turning && parts.iter().any(|p| own_cells(p, h) == 0);
+    let (rooms, most): (&[[f64; 3]], usize) = if alone {
+        (&SPIN_ROOM, TIGHT + 1)
+    } else {
+        (&ROOM, TIGHT)
+    };
+    let mut tight = if alone { 2 } else { 0 };
+    let mut boxes = layout(lo, hi, length, h, datum, ground, &rooms[most - tight..]);
     while count(&boxes) > MAX_CELLS as f64 {
-        if tight < TIGHT {
+        if tight < most {
             tight += 1;
         } else {
             h *= (count(&boxes) / MAX_CELLS as f64).cbrt().max(1.002);
         }
-        boxes = layout(lo, hi, length, h, datum, ground, tight);
+        boxes = layout(lo, hi, length, h, datum, ground, &rooms[most - tight..]);
     }
     if h > longest / cells * 1.001 {
         notes.push(format!(
@@ -1795,40 +1901,18 @@ pub fn run_with(
     };
     let (solid, leaks) = body::fill(&tris, &place);
     let filled = solid.iter().filter(|s| **s).count();
-    if filled == 0 {
+    if filled == 0 && still.is_some() {
         return Err("The body is thinner than one grid cell. Use more cells.".into());
     }
     if leaks > 0 {
         notes
             .push("The mesh is not closed everywhere, so parts of the body may be missing.".into());
     }
-    // The passage between the floor and the body: a few cells cannot carry
-    // the air a real gap does, so it backs up and lifts the body.
-    let mut passage: Option<usize> = None;
-    if ground {
-        let (mut under, mut narrow, mut least) = (0usize, 0usize, usize::MAX);
-        for y in first[1]..end[1] {
-            for x in first[0]..end[0] {
-                let Some(z) = (first[2]..end[2]).find(|z| solid[(z * ny + y) * nx + x]) else {
-                    continue;
-                };
-                let gap = z - first[2];
-                under += 1;
-                if (1..4).contains(&gap) {
-                    narrow += 1;
-                    least = least.min(gap);
-                }
-            }
-        }
-        if narrow * 10 > under * 3 {
-            passage = Some(least);
-            notes.push(format!(
-                "The gap between the floor and the body is only {least} to 3 cells high under {:.0}% of it. That few cannot carry the air a real gap does: it backs up, and the lift comes out too high (downforce too low). Use more cells: a gap needs 4 at least, better 8.",
-                100.0 * narrow as f64 / under as f64
-            ));
-        }
-    }
-    let ratio = filled as f64 * h.powi(3) / (mesh.volume().abs()).max(1e-30);
+    let ratio = if still.is_some() {
+        filled as f64 * h.powi(3) / (mesh.volume().abs()).max(1e-30)
+    } else {
+        1.0
+    };
     if ratio < 0.25 && leaks == 0 {
         return Err("The body is mostly thinner than one grid cell. Use more cells.".into());
     }
@@ -1842,11 +1926,12 @@ pub fn run_with(
     // Pick the lattice's viscosity, and own up when it cannot match.
     let reynolds = s.speed * length * 1e-3 / viscosity;
     let across = length / h;
-    let mut speed = LATTICE_SPEED;
+    let brisk = LATTICE_SPEED.min(spin::TIP_SPEED / rush);
+    let mut speed = brisk;
     let mut nu = speed * across / reynolds;
     if nu > MAX_VISCOSITY {
         // Slow, sticky flow: lower the lattice speed first.
-        speed = (MAX_VISCOSITY * reynolds / across).max(LATTICE_SPEED / 8.0);
+        speed = (MAX_VISCOSITY * reynolds / across).max(brisk / 8.0);
         nu = (speed * across / reynolds).min(MAX_VISCOSITY);
     }
     nu = nu.max(MIN_VISCOSITY);
@@ -1886,7 +1971,7 @@ pub fn run_with(
             "That is too thin in cells for a wing: with fewer than {ENOUGH:.0} the lift comes out a tenth or more too low and the drag far too high. Use more cells."
         ));
     }
-    let turbulent = simulated >= 500.0;
+    let turbulent = simulated * rush >= 500.0;
     let slippery = ground && turbulent;
     let les = if turbulent {
         (18.0 * 2f64.sqrt() * SMAGORINSKY * SMAGORINSKY) as f32
@@ -1974,11 +2059,179 @@ pub fn run_with(
             les,
         });
     }
+    // Finer cells where the air has to pass through a few cells' width.
+    let trunk = depth - 1;
+    let (mut wants, under) = gaps::passages(&tris, lo, hi, h, ground.then_some(road));
+    let sought = !wants.is_empty();
+    let mut keep_off = Vec::new();
+    for p in &parts {
+        let b = p.swept();
+        match own_cells(p, h).min(gaps::DEEPEST) {
+            0 => keep_off.push(b),
+            halvings => {
+                let room = 6.0 * h / (1u64 << halvings) as f64;
+                wants.push(gaps::Want {
+                    lo: b[0].map(|v| v - room),
+                    hi: b[1].map(|v| v + room),
+                    halvings,
+                    must: true,
+                });
+            }
+        }
+    }
+    let around = gaps::Trunk {
+        h,
+        datum,
+        own,
+        ground,
+        work: levels
+            .iter()
+            .map(|l| l.cells() as f64 / l.ratio)
+            .sum::<f64>(),
+        keep_off,
+    };
+    let (patches, short) = gaps::plan(&around, wants);
+    let finest = gaps::lay(&mut levels, trunk, &around, &patches, &tris, nu);
+    // Each turning part goes on the finest grid that holds all it sweeps.
+    let units = spin::Units {
+        cell: h * 1e-3,
+        step: speed * h * 1e-3 / s.speed,
+        density,
+    };
+    let stream = spin::Air {
+        wind: s.speed,
+        density,
+        viscosity,
+        sound,
+        transition: o.transition_reynolds.unwrap_or(surface::TRANSITION),
+    };
+    let friction_on = |r: &spin::Rotor, p: &spin::Part, omega: f64, cell: f64| {
+        let mut f = spin::friction(r, p, omega, stream, cell);
+        match o.friction.as_str() {
+            "model" => f.share = 1.0,
+            "grid" => f.share = 0.0,
+            _ => {}
+        }
+        f
+    };
+    let mut homes: Vec<Vec<spin::Rotor>> = levels.iter().map(|_| Vec::new()).collect();
+    for (i, p) in parts.iter().enumerate() {
+        let b = p.swept();
+        let home = finest
+            .iter()
+            .copied()
+            .chain([trunk])
+            .find(|l| {
+                let lv = &levels[*l];
+                (0..3).all(|k| {
+                    let floor = lv.ground && k == 2;
+                    b[0][k]
+                        > lv.origin[k] + (lv.lo[k] as f64 + if floor { -0.5 } else { 2.0 }) * lv.h
+                        && b[1][k] < lv.origin[k] + (lv.hi[k] as f64 - 3.0) * lv.h
+                })
+            })
+            .ok_or_else(|| {
+                format!(
+                    "{} reaches through the floor or out of the tunnel's fine cells.",
+                    p.spinner.name
+                )
+            })?;
+        let lv = &levels[home];
+        let place = body::Place {
+            n: lv.n,
+            h: lv.h,
+            origin: lv.origin,
+            first: lv.lo,
+            end: lv.hi,
+            ground: lv.ground,
+            slippery: lv.slippery,
+        };
+        let mut rotor = spin::Rotor::new(
+            i,
+            p,
+            &place,
+            p.omega * units.step * lv.ratio,
+            p.spinner
+                .inertia_kg_m2
+                .map(|v| v / (density * (units.cell * lv.ratio).powi(5))),
+        );
+        let quick = p.tip_speed(s.speed) / (p.radius * 1e-3).max(1e-12);
+        let friction = friction_on(&rotor, p, quick.copysign(p.omega), lv.h);
+        rotor.slide_by(&friction, p);
+        homes[home].push(rotor);
+    }
+    let swings: Vec<Option<spin::Swing>> = homes
+        .into_iter()
+        .enumerate()
+        .map(|(l, r)| (!r.is_empty()).then(|| spin::Swing::new(r, &mut levels[l])))
+        .collect();
+    if sought {
+        let laid: Vec<String> = patches
+            .iter()
+            .map(|(w, b)| {
+                let size: [f64; 3] = std::array::from_fn(|m| {
+                    let k = fr.axis.iter().position(|a| *a == m).unwrap();
+                    (b[0][1][k] - b[0][0][k]) as f64 * h / 2.0
+                });
+                format!(
+                    "{:.3} mm over {:.0} x {:.0} x {:.0} mm",
+                    h / (1u64 << w.halvings) as f64,
+                    size[0],
+                    size[1],
+                    size[2]
+                )
+            })
+            .collect();
+        if !laid.is_empty() {
+            notes.push(format!(
+                "Narrow passages have finer cells of their own: {}.",
+                laid.join("; ")
+            ));
+        }
+        if short {
+            notes.push("Some narrow passages got fewer cells than they need, to keep to the budget of cells and time.".into());
+        }
+    }
+    // The passage between the floor and the body: a few cells cannot carry
+    // the air a real gap does, so it backs up and lifts the body.
+    let mut passage: Option<usize> = None;
+    if !under.is_empty() {
+        let (mut narrow, mut least) = (0usize, usize::MAX);
+        for c in &under {
+            let halved = patches
+                .iter()
+                .filter(|(w, b)| {
+                    let b = b.last().unwrap();
+                    let cell = h / (1u64 << w.halvings) as f64;
+                    b[0][2] == 0
+                        && (0..2).all(|k| {
+                            let at = (c.at[k] - datum[k]) / cell;
+                            at >= b[0][k] as f64 && at < b[1][k] as f64
+                        })
+                })
+                .map(|(w, _)| w.halvings)
+                .max()
+                .unwrap_or(0);
+            let cells = (c.gap / h * (1u64 << halved) as f64).round() as usize;
+            if c.gap > 0.05 * h && cells < 4 {
+                narrow += 1;
+                least = least.min(cells);
+            }
+        }
+        if narrow * 10 > under.len() * 3 {
+            passage = Some(least);
+            notes.push(format!(
+                "The gap between the floor and the body is only {least} to 3 cells high under {:.0}% of it. That few cannot carry the air a real gap does: it backs up, and the lift comes out too high (downforce too low). Use more cells: a gap needs 4 at least, better 8.",
+                100.0 * narrow as f64 / under.len() as f64
+            ));
+        }
+    }
     let total: usize = levels.iter().map(|l| l.cells()).sum();
     notes.push(format!(
-        "{depth} grids inside each other, with cells of {} mm, {:.1} million cells in all. The tunnel is {:.0} mm long, {:.0} wide and {:.0} high.",
-        levels.iter().rev().map(|l| format!("{:.3}", l.h).trim_end_matches('0').trim_end_matches('.').to_string()).collect::<Vec<_>>().join(", "),
+        "{depth} grids inside each other, with cells of {} mm, {:.1} million cells in all{}. The tunnel is {:.0} mm long, {:.0} wide and {:.0} high.",
+        levels[..depth].iter().rev().map(|l| format!("{:.3}", l.h).trim_end_matches('0').trim_end_matches('.').to_string()).collect::<Vec<_>>().join(", "),
         total as f64 / 1e6,
+        if patches.is_empty() { "" } else { " with the patches" },
         levels[0].h * (levels[0].hi[0] - levels[0].lo[0]) as f64,
         levels[0].h * (levels[0].hi[1] - levels[0].lo[1]) as f64,
         levels[0].h * (levels[0].hi[2] - levels[0].lo[2]) as f64,
@@ -2004,7 +2257,8 @@ pub fn run_with(
     }
     let now: Vec<Vec<f32>> = levels.iter().map(|l| l.start()).collect();
     let mut nest = Nest {
-        trunk: depth - 1,
+        trunk,
+        swings,
         old: now.clone(),
         now,
         levels,
@@ -2029,11 +2283,23 @@ pub fn run_with(
 
     // Time runs in steps of the finest grid; a round is one of the coarsest.
     let per_round = 1usize << (depth - 1);
-    let rounds = ((s.passes * 6.0 * across / speed / per_round as f64).ceil() as usize).max(40);
+    let mut pass = 6.0 * across / speed;
+    // Blades that turn many times while the wind crosses need not wait for it.
+    for p in parts
+        .iter()
+        .filter(|p| p.spinner.inertia_kg_m2.is_none() && p.omega != 0.0)
+    {
+        pass = pass.min(6.0 * std::f64::consts::TAU / (p.omega.abs() * units.step));
+    }
+    let rounds = ((s.passes * pass / per_round as f64).ceil() as usize).max(40);
     let per_length = speed / across;
     // Forces are averaged over short stretches, which also hides sound waves.
     let stretch = (rounds / 1000)
-        .max((0.05 / per_length / per_round as f64) as usize)
+        .max(if turning {
+            0
+        } else {
+            (0.05 / per_length / per_round as f64) as usize
+        })
         .clamp(1, rounds / 10);
     let half = rounds / 2;
     let to_cd = 1.0 / (0.5 * speed * speed * area);
@@ -2045,6 +2311,14 @@ pub fn run_with(
         .iter()
         .map(|l| vec![[0.0f32; 4]; l.cells()])
         .collect();
+    // Cells a blade covers now and then are averaged over the rest.
+    let mut counted: Vec<Vec<u32>> = nest
+        .levels
+        .iter()
+        .zip(&nest.swings)
+        .map(|(l, s)| vec![0; if s.is_some() { l.cells() } else { 0 }])
+        .collect();
+    let mut spun: Vec<Vec<spin::Sample>> = parts.iter().map(|_| Vec::new()).collect();
     let mut averaged = 0;
     let average_every = ((rounds - half) / 64).max(1);
     let mut told = Instant::now();
@@ -2064,8 +2338,22 @@ pub fn run_with(
             let c = nest.force.map(|v| v / (stretch * per_round) as f64 * to_cd);
             nest.force = [0.0; 9];
             samples.push(c);
+            // The turning parts' own figures, and their push on the wind.
+            let mut push = c[0].clamp(0.0, 3.0);
+            let at = (round as f64 - 0.5 * stretch as f64) * per_round as f64;
+            for (l, swing) in nest.swings.iter_mut().enumerate() {
+                let ratio = nest.levels[l].ratio;
+                for r in swing.iter_mut().flat_map(|s| &mut s.rotors) {
+                    let steps = (stretch * per_round) as f64 / ratio;
+                    push += r.taken[0] / steps * ratio * ratio * to_cd;
+                    spun[r.part].push(spin::sample(r, &parts[r.part], units, ratio, steps, at));
+                }
+            }
+            if turning {
+                push = push.clamp(-3.0, 3.0);
+            }
             // The far field follows the drag, slowly.
-            cda += 0.05 * (c[0].clamp(0.0, 3.0) * area / (wide * wide) - cda);
+            cda += 0.05 * (push * area / (wide * wide) - cda);
             let outer = &nest.levels[0];
             outer.far_field(&mut nest.now[0], centre, volume, cda as f32);
             outer.far_field(&mut nest.old[0], centre, volume, cda as f32);
@@ -2095,6 +2383,20 @@ pub fn run_with(
         if round > half && (round - half).is_multiple_of(average_every) {
             for (l, sum) in average.iter_mut().enumerate() {
                 let (lv, f) = (&nest.levels[l], &nest.now[l]);
+                if !counted[l].is_empty() {
+                    sum.par_iter_mut()
+                        .zip(counted[l].par_iter_mut())
+                        .enumerate()
+                        .filter(|(i, _)| !lv.solid[*i])
+                        .for_each(|(i, (o, n))| {
+                            let v = lv.flow_at(f, i);
+                            for k in 0..4 {
+                                o[k] += v[k];
+                            }
+                            *n += 1;
+                        });
+                    continue;
+                }
                 sum.par_iter_mut().enumerate().for_each(|(i, o)| {
                     let v = lv.flow_at(f, i);
                     for k in 0..4 {
@@ -2135,7 +2437,7 @@ pub fn run_with(
     let lift_holds = (mean(halves.0) - mean(halves.1)).abs() <= 0.03 * size_of;
     let grid_force = [mean(&drag), mean(&column(1)), mean(&lift)];
     let spread = stats::spread(&drag);
-    let settled = s.passes >= 1.0 && found && lift_holds;
+    let settled = still.is_none() || s.passes >= 1.0 && found && lift_holds;
     if !settled {
         notes.push(
             "The drag had not settled by the end. Run more passes for a figure to rely on.".into(),
@@ -2145,7 +2447,10 @@ pub fn run_with(
     let averaged_from = from as f64 * per_sample;
     let newtons = 0.5 * density * s.speed * s.speed * frontal * 1e-6;
     let k = 1.0 / averaged.max(1) as f32;
-    let averaged_flow = |l: usize, i: usize| average[l][i].map(|v| v * k);
+    let averaged_flow = |l: usize, i: usize| {
+        let k = counted[l].get(i).map_or(k, |n| 1.0 / (*n).max(1) as f32);
+        average[l][i].map(|v| v * k)
+    };
     let flow_now = |l: usize, i: usize| nest.levels[l].flow_at(&nest.now[l], i);
     let get: &(dyn Fn(usize, usize) -> [f32; 4] + Sync) = if averaged > 0 {
         &averaged_flow
@@ -2326,6 +2631,48 @@ pub fn run_with(
         ));
     }
 
+    // The turning parts.
+    let mut turned: Vec<Spun> = Vec::new();
+    for (i, p) in parts.iter().enumerate() {
+        let (rotor, cell) = nest
+            .levels
+            .iter()
+            .zip(&nest.swings)
+            .flat_map(|(l, s)| s.iter().flat_map(|s| &s.rotors).map(|r| (r, l.h)))
+            .find(|(r, _)| r.part == i)
+            .expect("every part has a grid");
+        let friction = |omega: f64| friction_on(rotor, p, omega, cell);
+        let one = spin::report(
+            p,
+            &spun[i],
+            &friction,
+            units,
+            stream,
+            p.thickness / cell,
+            [&mut withheld, &mut notes],
+        );
+        notes.push(format!(
+            "{}: {:.0} turns per minute, {:.0} cells of {cell:.3} mm across, blades about {:.1} cells thick, tips at Mach {:.2}. Thrust {:.4e} N along its axis, torque {:.4e} N m, shaft power {:.4e} W.",
+            one.name,
+            one.rpm,
+            2.0 * p.radius / cell,
+            p.thickness / cell,
+            one.tip_mach,
+            one.thrust_n,
+            one.torque_nm,
+            one.power_w
+        ));
+        if (0.3..=0.7).contains(&one.tip_mach) {
+            notes.push(format!(
+                "At Mach {:.2} the air at the tips of {} is squeezed noticeably, which this tunnel leaves out: its real thrust and torque are a little higher, by {:.0}% at the very tips.",
+                one.tip_mach,
+                one.name,
+                100.0 * (1.0 / (1.0 - one.tip_mach.powi(2)).sqrt() - 1.0)
+            ));
+        }
+        turned.push(one);
+    }
+
     // The beat of the wake, from whichever force across the wind swings more.
     let width = size[1].min(size[2]);
     let (side, lift_swings) = (column(1), stats::spread(&lift));
@@ -2414,6 +2761,7 @@ pub fn run_with(
         gci: None,
         withheld,
         updates_per_second,
+        spinners: turned,
         ref_area_mm2: ref_area,
         ref_length_mm: ref_length,
         frontal_area_mm2: frontal,
