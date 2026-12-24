@@ -14,6 +14,7 @@ pub mod engine;
 pub mod engineering;
 pub mod export;
 pub mod faces;
+pub mod files;
 pub mod flowdata;
 pub mod gas;
 pub mod heat;

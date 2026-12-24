@@ -45,10 +45,14 @@ fn main() {
                         }
                         "shell" => Ok(match name {
                             "pick_save" => json!(out.join(args["name"].as_str().unwrap_or("file"))),
-                            "pick_open" => json!(if args["kind"] == "dxf" {
-                                "out/d/plate.dxf"
+                            "pick_open" => json!(if let (true, Ok(p)) =
+                                (args["kind"] != "dxf", std::env::var("TESSEL_PICK"))
+                            {
+                                p
+                            } else if args["kind"] == "dxf" {
+                                "out/d/plate.dxf".into()
                             } else {
-                                "examples/gears.rhai"
+                                "examples/gears.rhai".into()
                             }),
                             _ => Value::Null,
                         }

@@ -247,12 +247,7 @@ pub fn read(
     let bad = |e: std::io::Error| format!("{shown}: {e}");
     let file = std::fs::File::open(path).map_err(bad)?;
     let meta = file.metadata().map_err(bad)?;
-    if !meta.is_file() {
-        return Err(format!("{shown} is not a file"));
-    }
-    if meta.len() > MOST_BYTES {
-        return Err(too_big(&shown));
-    }
+    fair(&meta, &shown)?;
     // In pieces, so a slow disk can be interrupted, and capped in case it grows.
     let mut file = file.take(MOST_BYTES + 1);
     let mut data = Vec::with_capacity(meta.len() as usize);
@@ -275,6 +270,22 @@ pub fn read(
             format!("{shown}: {e}")
         }
     })
+}
+
+fn fair(meta: &std::fs::Metadata, shown: &str) -> Result<(), String> {
+    if !meta.is_file() {
+        return Err(format!("{shown} is not a file"));
+    }
+    if meta.len() > MOST_BYTES {
+        return Err(too_big(shown));
+    }
+    Ok(())
+}
+/// Whether a path is a file this could open at all, before it is read.
+pub(crate) fn small_enough(path: &Path) -> Result<(), String> {
+    let shown = path.file_name().unwrap_or_default().to_string_lossy();
+    let meta = std::fs::metadata(path).map_err(|e| format!("Could not open {shown}: {e}"))?;
+    fair(&meta, &shown)
 }
 
 fn too_big(name: &str) -> String {
@@ -918,6 +929,19 @@ impl Place {
                 .map(|r| [0, 1, 2].map(|c| (0..3).map(|k| outer.lin[r][k] * self.lin[k][c]).sum())),
             at: outer.of(self.at),
         }
+    }
+    /// Turned, mirrored and sized alike in every direction, or not at all.
+    #[cfg(feature = "exact")]
+    pub(crate) fn even(&self) -> bool {
+        let dot = |a: usize, b: usize| (0..3).map(|r| self.lin[r][a] * self.lin[r][b]).sum::<f64>();
+        let k = dot(0, 0);
+        k > 0.0
+            && [dot(1, 1), dot(2, 2)]
+                .iter()
+                .all(|l| (l / k - 1.0).abs() < 2e-6)
+            && [dot(0, 1), dot(1, 2), dot(2, 0)]
+                .iter()
+                .all(|d| d.abs() < 1e-6 * k)
     }
     pub(crate) fn mirrors(&self) -> bool {
         let [a, b, c] = self.lin;
