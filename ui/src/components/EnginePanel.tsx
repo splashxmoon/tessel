@@ -1,0 +1,151 @@
+import type { ReactNode } from "react";
+import { Button } from "@/components/ui/button";
+import { inputs, lineOf, surgeWords, type EngineReport, type EngineState, type Point, type Station } from "@/lib/engine";
+import { figure, heldBack } from "@/lib/sim";
+import { Icons } from "./icons";
+import { Section } from "./Section";
+import { Chart, Notice, said, Withheld } from "./SimParts";
+import { Slider } from "./Slider";
+
+type Props = { head: ReactNode; engine: EngineState | null; at: Point; stale: boolean; busy: boolean; onAt: (p: Point) => void; onRun: () => void; onStop: () => void };
+
+export function EnginePanel({ head, engine, at, stale, busy, onAt, onRun, onStop }: Props) {
+  const run = !!engine?.running, r = run || stale ? null : engine?.report ?? null;
+  return (
+    <section className="panel side" aria-label="Engine">
+      {head}
+      <div className="panel-body">
+        <Section id="engine-setup" title="Where it runs" summary={`${Math.round(at.throttle * 100)}% throttle, ${at.altitude_m.toLocaleString("en")} m up, Mach ${at.mach.toFixed(2)}.`}>
+          {!r && <p className="note">Works out the thrust and fuel of a jet engine from the shape of its parts.</p>}
+          <Slider label="Throttle" unit="%" value={Math.round(at.throttle * 100)} min={0} max={100} step={1} onCommit={(v) => onAt({ ...at, throttle: v / 100 })} />
+          <Slider label="Height" unit="m" value={at.altitude_m} min={0} max={15000} step={100} onCommit={(v) => onAt({ ...at, altitude_m: v })} />
+          <Slider label="Flying at Mach" value={at.mach} min={0} max={2} step={0.05} onCommit={(v) => onAt({ ...at, mach: v })} />
+          <p className="note small">Mach 1 is the speed of sound. Nought is an engine on a test stand.</p>
+        </Section>
+        {run && <p className="note" role="status">Working out the engine…</p>}
+        {stale && !run && engine?.report && <Notice level="warn">The model changed after this run. Run it again for current numbers.</Notice>}
+        {r && <>
+          <EngineResult r={r} />
+          <Section id="engine-stations" title="Through the engine"><Stations r={r} /></Section>
+          <OperatingLine engine={engine!} />
+          <Inputs engine={engine!.engine} assumed={r.assumed} />
+          {r.rows.length > 0 && <Section id="engine-rows" title="Blade rows" closed><Rows r={r} /></Section>}
+          {r.notes.length > 0 && <Section id="engine-about" title="About this run" closed>{r.notes.map((n) => <p key={n} className="note small">{n}</p>)}</Section>}
+        </>}
+      </div>
+      <footer className="panel-foot">
+        {engine?.error && !run && engine.error !== "Stopped." && <Notice level="bad">{engine.error}</Notice>}
+        {run ? <Button variant="secondary" icon={Icons.stop} onClick={onStop}>Stop</Button> : <Button disabled={busy} onClick={onRun}>{r ? "Run again" : "Run the engine"}</Button>}
+      </footer>
+    </section>
+  );
+}
+
+function EngineResult({ r }: { r: EngineReport }) {
+  const no = (...n: string[]) => heldBack(r.withheld, ...n), noThrust = no("thrust_n", "thrust"), noSurge = no("surge_margin");
+  /** A figure, the reason it is held back, or that this engine has none. */
+  const fact = (name: string, about: string, key: string, v: number | null, say: (n: number) => string) => {
+    const why = no(key);
+    return why ? <div><dt title={about}>{name}</dt><dd data-warn title={why}>Withheld</dd></div> : v === null ? null : <div><dt title={about}>{name}</dt><dd>{say(v)}</dd></div>;
+  };
+  const surge = r.surge_margin === null || noSurge ? null : surgeWords(r.surge_margin);
+  const others = r.withheld.filter((w) => !/^thrust/.test(w)).map((w) => w.slice(w.indexOf(": ") + 2));
+  return (
+    <Section id="engine-result" title="Result">
+      {noThrust ? <Withheld what="Thrust" why={noThrust} /> : <div className="pull"><b>{said(r.thrust_n)}</b><p>of thrust: the push it gives, at {Math.round(r.rpm).toLocaleString("en")} turns a minute.</p></div>}
+      {r.warnings.map((w) => <Notice key={w} level="warn">{w}</Notice>)}
+      <dl className="facts">
+        {fact("Fuel", "Burned each second", "fuel_kg_s", r.fuel_kg_s, (n) => `${figure(n * 1000)} g/s`)}
+        {fact("Fuel for its thrust", "Fuel burned in an hour for each newton of thrust: lower is better", "sfc_kg_n_h", r.sfc_kg_n_h, (n) => `${figure(n)} kg/N h`)}
+        {fact("Shaft power", "What the shaft gives to something else, such as a propeller", "shaft_power_w", r.shaft_power_w, (n) => `${figure(n / 1000)} kW`)}
+        {fact("Heat turned into work", "Thermal efficiency", "thermal_efficiency", r.thermal_efficiency, (n) => `${figure(n * 100)}%`)}
+        {fact("Work turned into flight", "Propulsive efficiency. Nought on a test stand, which goes nowhere", "propulsive_efficiency", r.propulsive_efficiency, (n) => `${figure(n * 100)}%`)}
+        {fact("Room before stalling", "Surge margin of the compressor", "surge_margin", r.surge_margin, (n) => `${figure(n * 100)}%`)}
+      </dl>
+      {surge && (surge.level === "good" ? <p className="note small">Room before stalling: {surge.about[0].toLowerCase() + surge.about.slice(1)}</p> : <Notice level={surge.level}>{surge.about}</Notice>)}
+      {[...new Set(others)].map((why) => <p key={why} className="note small">Withheld: {why}</p>)}
+    </Section>
+  );
+}
+
+/** Pressure and temperature from the front of the engine to the back, one column a station. */
+export function Stations({ r }: { r: EngineReport }) {
+  const l = r.stations, noP = heldBack(r.withheld, "total_kpa", "stations"), noT = heldBack(r.withheld, "total_k", "stations");
+  if (!l.length) return null;
+  const W = 300, w = W / l.length, H = 62;
+  const band = (top: number, name: string, tone: string, of: (s: Station) => number, say: (s: Station) => string) => {
+    const most = Math.max(...l.map(of), 1e-9);
+    return (
+      <g transform={`translate(0 ${top})`} className={`chart-line ${tone}`}>
+        <text className="chart-name" x={0} y={8}>{name}</text>
+        {l.map((s, i) => { const h = Math.max(1, (of(s) / most) * (H - 14)); return <g key={i}><rect className="station" x={i * w + 3} y={24 + H - 14 - h} width={w - 6} height={h} rx={2}><title>{`${s.name}: ${say(s)}`}</title></rect><text x={i * w + w / 2} y={24 + H - 14 - h - 3} textAnchor="middle">{say(s)}</text></g>; })}
+      </g>
+    );
+  };
+  const round = (n: number) => (n >= 100 ? n.toFixed(0) : n.toFixed(1)), two = !noP && !noT;
+  return (
+    <>
+      {!(noP && noT) && (
+        <figure className="chart">
+          <svg viewBox={`0 0 ${W} ${two ? 186 : 98}`} role="img" aria-label={`Along the engine. ${l.map((s, i) => `${i + 1}, ${s.name}${noP ? "" : `: ${round(s.total_kpa)} kPa`}${noT ? "" : `, ${round(s.total_k - 273.15)} °C`}`).join(". ")}`}>
+            {!noP && band(0, "Pressure, kPa", "s1", (s) => s.total_kpa, (s) => round(s.total_kpa))}
+            {!noT && band(noP ? 0 : 86, "Temperature, °C", "s0", (s) => s.total_k, (s) => round(s.total_k - 273.15))}
+            {l.map((_, i) => <text key={i} className="chart-name" x={i * w + w / 2} y={two ? 184 : 96} textAnchor="middle">{i + 1}</text>)}
+          </svg>
+        </figure>
+      )}
+      {noP && <Withheld what="Pressure" why={noP} />}
+      {noT && <Withheld what="Temperature" why={noT} />}
+      <ol className="stations">{l.map((s, i) => <li key={i}><span>{s.name}</span><small>{Math.round(s.speed_m_s)} m/s, {figure(s.kg_s)} kg/s</small></li>)}</ol>
+      <p className="note small">Front to back. Pressure and temperature are what the air would have if it were brought gently to rest there. The compressor raises both, burning fuel raises the heat, and the turbine takes some back to drive the compressor.</p>
+    </>
+  );
+}
+
+function OperatingLine({ engine }: { engine: EngineState }) {
+  const { points, lost } = lineOf(engine.line, (w) => !!heldBack(w, "thrust_n", "thrust"));
+  if (points.length < 2 && !lost.length) return null;
+  return (
+    <Section id="engine-line" title="Over the throttle">
+      <Chart lines={[{ name: "Thrust", points, dots: true }]} x="Throttle, %" y="Thrust, N" zero />
+      {lost.map((l) => <p key={l} className="note small">Could not run at {l}</p>)}
+    </Section>
+  );
+}
+
+const FROM = { measured: ["Measured", "Read from the shape of your parts."], given: ["Given", "Set by you or the agent."], assumed: ["Assumed", "Nobody said, so a usual value was taken. Give the real ones for better numbers."] } as const;
+/** Every input and where it came from; the assumed ones first, since they decide how far to trust the rest. */
+export function Inputs({ engine, assumed }: { engine: unknown; assumed: string[] }) {
+  const all = inputs(engine), count = (f: keyof typeof FROM) => all.filter((v) => v.from === f).length;
+  if (!all.length && !assumed.length) return null;
+  return (
+    <Section id="engine-inputs" title="What it was worked out from" closed summary={`${count("measured")} measured, ${count("given")} given, ${count("assumed")} assumed.`}>
+      {(["assumed", "given", "measured"] as const).map((f) => {
+        const l = all.filter((v) => v.from === f);
+        return l.length > 0 && <div className="field" key={f}><span className="field-name">{FROM[f][0]}</span><p className="note small">{FROM[f][1]}</p><dl className="facts">{l.map((v, i) => <div key={i}><dt>{v.name[0]?.toUpperCase() + v.name.slice(1)}</dt><dd>{figure(v.value)} {v.unit}</dd></div>)}</dl></div>;
+      })}
+      {assumed.map((a) => <p key={a} className="note small">{a}</p>)}
+    </Section>
+  );
+}
+
+function Rows({ r }: { r: EngineReport }) {
+  const why = heldBack(r.withheld, "rows");
+  if (why) return <Withheld what="Blade rows" why={why} />;
+  return (
+    <>
+      {r.rows.map((x, i) => (
+        <div className="push" key={i}>
+          <b>{x.name}</b>
+          <dl className="facts">
+            <div><dt title="Loading: how hard each blade works on the air">Work of each blade</dt><dd>{figure(x.loading)}</dd></div>
+            <div><dt title="Flow coefficient: how fast air passes, against how fast the blades move">Air speed over blade speed</dt><dd>{figure(x.flow)}</dd></div>
+            <div><dt title="Diffusion: how much the air is slowed. Above about 0.6 it breaks away">Slowing of the air</dt><dd data-warn={x.diffusion > 0.6 || undefined}>{figure(x.diffusion)}</dd></div>
+            <div><dt>Tip speed</dt><dd>Mach {x.tip_mach.toFixed(2)}</dd></div>
+            <div><dt>Efficiency</dt><dd>{figure(x.efficiency * 100)}%</dd></div>
+          </dl>
+        </div>
+      ))}
+    </>
+  );
+}

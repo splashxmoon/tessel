@@ -123,7 +123,7 @@ export class Turning implements Mover {
   }
 }
 
-export const isTurning = (kind: string) => /hinge|revolute|cylindrical|motor/i.test(kind);
+export const isTurning = (kind: string) => /hinge|cylindrical|ball/i.test(kind);
 /** The largest value of a series either way, with its sign. */
 export const peak = (l: number[]) => l.reduce((m, v) => (Math.abs(v) > Math.abs(m) ? v : m), 0);
 /** No more than `most` points of a series, keeping the highest and lowest of each stretch. */

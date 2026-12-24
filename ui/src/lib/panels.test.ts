@@ -1,0 +1,72 @@
+/** The panels that wait for their solvers, drawn with sample data in the agreed shapes. */
+import assert from "node:assert/strict";
+import { readdirSync, readFileSync } from "node:fs";
+import { after, test } from "node:test";
+import { fileURLToPath } from "node:url";
+import { createElement, type ComponentType } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import { createServer } from "vite";
+import { inputs, lineOf, surgeWords } from "./engine.ts";
+import { Player } from "./motion.ts";
+import * as sample from "./samples.test-data.ts";
+
+// The panels are drawn to text, but some of what they import looks for a window as it loads.
+Object.assign(globalThis, { window: globalThis });
+const root = fileURLToPath(new URL("../..", import.meta.url));
+const vite = await createServer({ root, configFile: `${root}/vite.config.ts`, server: { middlewareMode: true, hmr: false, ws: false, watch: null }, appType: "custom", logLevel: "error", optimizeDeps: { noDiscovery: true } });
+after(() => vite.close());
+const draw = async (file: string, name: string, props: object) => {
+  const m = (await vite.ssrLoadModule(`/src/components/${file}.tsx`)) as Record<string, ComponentType<object>>;
+  // Words as a person reads them: no styles or tags, and none of the breaks React leaves between texts.
+  return renderToStaticMarkup(createElement(m[name], props)).replace(/<style.*?<\/style>/gs, "").replace(/<!-- -->/g, "").replace(/<[^>]+>/g, " ").replace(/&#x27;/g, "'").replace(/\s+/g, " ");
+};
+const says = (html: string, ...l: string[]) => l.forEach((s) => assert.ok(html.includes(s), `"${s}" is missing from: ${html}`));
+const never = (html: string, ...l: string[]) => l.forEach((s) => assert.ok(!html.includes(s), `"${s}" must not be in: ${html}`));
+const off = { head: null, stale: false, busy: false, onRun() {}, onStop() {}, onAsk() {}, onAt() {}, onChange() {} };
+
+test("motion shows its joints, peaks and collisions, and holds back what it cannot support", async () => {
+  const player = new Player(sample.motion.track!, ["base", "arm"]), all = { ...off, motion: sample.motion, joints: 2, player };
+  says(await draw("MotionPanel", "MotionPanel", all), "Play", "of 2.00 s", "1 collision", "arm and stop", "0.50 s, 0.400 mm deep", "elbow", "hinge, between base and arm", "0.420 N m", "Angle, °", "Run again");
+  const report = { ...sample.motion.report!, withheld: ["torque_nm: the joints fight each other", "angle_or_mm: it flew apart"] };
+  const h = await draw("MotionPanel", "MotionPanel", { ...all, motion: { ...sample.motion, report } });
+  says(h, "Withheld", "It flew apart.");
+  never(h, "0.420 N m");
+  never(await draw("MotionPanel", "MotionPanel", { ...all, stale: true }), "0.420 N m", "Pause");
+  says(await draw("MotionPanel", "MotionPanel", { ...all, motion: null, joints: null, player: null }), "Ask the agent to add joints");
+});
+
+test("each part that spins has its thrust, torque and power", async () => {
+  says(await draw("SpinParts", "SpinSetup", { ...off, parts: [{ name: "propeller", centre: [0, 0, 10] }], spinners: sample.spinners }), "propeller at 9,000 rpm");
+  says(await draw("SpinParts", "SpinResult", { spun: sample.spun, withheld: [] }), "9,000 rpm", "3.21 N", "0.0520 N m", "49.0 W", "Power it needs", "Mach 0.31");
+  says(await draw("SpinParts", "SpinResult", { spun: [{ ...sample.spun[0], power_w: -12 }], withheld: [] }), "Power from the air", "12.0 W");
+  const h = await draw("SpinParts", "SpinResult", { spun: sample.spun, withheld: ["thrust_n: shock waves form"] });
+  says(h, "Thrust withheld", "Shock waves form.");
+  never(h, "3.21");
+});
+
+test("the engine shows its stations, warnings and where each input came from", async () => {
+  const all = { ...off, engine: sample.engine, at: sample.engine.at };
+  const h = await draw("EnginePanel", "EnginePanel", all);
+  says(h, "78.00 N", "3.30 g/s", "Pressure, kPa", "210", "Temperature, °C", "650", "After the compressor", "The turbine runs near its heat limit.", "Close to stalling", "Could not run at 30% throttle: the compressor stalls.", "2 measured, 1 given, 1 assumed.");
+  never(h, "Shaft power", "NaN", "undefined");
+  const held = { ...sample.engine, report: { ...sample.report, withheld: ["thrust_n: the nozzle is not closed", "total_k: no fuel is known", "surge_margin: no compressor map"] } };
+  const w = await draw("EnginePanel", "EnginePanel", { ...all, engine: held });
+  says(w, "Thrust withheld", "The nozzle is not closed.", "Temperature withheld", "Withheld: no compressor map");
+  never(w, "78.00 N", "650", "Close to stalling", "6.00%");
+  assert.deepEqual(inputs(sample.engine.engine).map((v) => [v.name, v.from]), [["compressor, tip diameter", "measured"], ["wheel, blades", "measured"], ["turbine inlet", "given"], ["burner, efficiency", "assumed"]]);
+  assert.deepEqual(lineOf(sample.engine.line, () => false).points, [[60, 31], [100, 78]]);
+  assert.equal(surgeWords(-0.01).level, "bad");
+});
+
+test("vibration, folding and heat speak plainly and hold back", async () => {
+  says(await draw("StressMore", "Vibration", { modes: sample.modes, spin: sample.campbell }), "212 Hz", "12,720 a minute", "near 13,100 rpm");
+  says(await draw("StressMore", "Folding", { buckling: sample.buckling }), "It folds at 62% of this load");
+  says(await draw("StressMore", "HeatResult", { heat: sample.heat }), "86.4 °C", "5.00 W");
+  const h = await draw("StressMore", "HeatResult", { heat: { ...sample.heat, withheld: ["max_c: the source is smaller than a cell"] } });
+  says(h, "Withheld: the source is smaller than a cell");
+  never(h, "86.4");
+});
+
+test("sample data stays in the tests", () => {
+  for (const f of readdirSync(`${root}/src`, { recursive: true }) as string[]) if (/\.tsx?$/.test(f) && !/\.test/.test(f)) assert.ok(!readFileSync(`${root}/src/${f}`, "utf8").includes("samples.test-data"), f);
+});
