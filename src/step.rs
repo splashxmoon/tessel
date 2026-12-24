@@ -6,6 +6,10 @@
 //! plates and pockets come out as the plain faces they are, while curved
 //! surfaces stay faceted. Every part keeps its name and colour; a closed
 //! hollow becomes a void in its solid.
+//!
+//! Exact shapes (the `exact` feature) are written by `exact`, with their true
+//! cylinders and curves. Each file says in its description which of the two
+//! it holds.
 use crate::script::Part;
 use std::collections::HashMap;
 use std::fmt::Write;
@@ -371,6 +375,117 @@ fn shell(o: &mut Out, s: &Shell) -> usize {
 
 /// The whole model as one STEP file, each part a named, coloured solid.
 pub fn step(parts: &[Part], name: &str) -> Vec<u8> {
+    let says = "Faces are flat: curved surfaces are approximated by facets";
+    let made = file(name, says, "1.E-04", |o| {
+        let mut made = Vec::new();
+        for part in parts {
+            let all = shells(part);
+            let (outer, voids): (Vec<Shell>, Vec<Shell>) =
+                all.into_iter().partition(|s| s.volume() >= 0.0);
+            // Each hollow goes in the smallest solid around it.
+            let mut inside: Vec<Vec<Shell>> = outer.iter().map(|_| Vec::new()).collect();
+            for h in voids {
+                let (lo, hi) = h.bounds();
+                let around = (0..outer.len())
+                    .filter(|&i| {
+                        let (a, b) = outer[i].bounds();
+                        (0..3).all(|k| a[k] <= lo[k] && hi[k] <= b[k])
+                    })
+                    .min_by(|&i, &j| outer[i].volume().total_cmp(&outer[j].volume()));
+                if let Some(i) = around {
+                    inside[i].push(h.flipped());
+                }
+            }
+            let many = outer.len() > 1;
+            for (k, (s, holes)) in outer.iter().zip(inside).enumerate() {
+                let label = if many {
+                    format!("{} {}", text(&part.name), k + 1)
+                } else {
+                    text(&part.name)
+                };
+                let sh = shell(o, s);
+                let solid = if holes.is_empty() {
+                    o.add(format!("MANIFOLD_SOLID_BREP('{label}',#{sh})"))
+                } else {
+                    let hs: Vec<usize> = holes
+                        .iter()
+                        .map(|h| {
+                            let c = shell(o, h);
+                            o.add(format!("ORIENTED_CLOSED_SHELL('',*,#{c},.F.)"))
+                        })
+                        .collect();
+                    o.add(format!("BREP_WITH_VOIDS('{label}',#{sh},({}))", refs(&hs)))
+                };
+                made.push((solid, part.color));
+            }
+        }
+        Ok(made)
+    });
+    // Nothing above can fail.
+    made.unwrap_or_default()
+}
+
+/// An exact shape with the name and colour it goes into the file with.
+#[cfg(feature = "exact")]
+pub struct Exact<'a> {
+    pub name: &'a str,
+    pub color: [u8; 3],
+    pub shape: &'a crate::brep::Shape,
+}
+
+/// The same file for exact shapes: cylinders stay cylinders and curves curves.
+#[cfg(feature = "exact")]
+pub fn exact(parts: &[Exact], name: &str) -> Result<Vec<u8>, String> {
+    use crate::brep::part21::File;
+    let says = "Faces are exact: curved surfaces are true curves";
+    file(name, says, "1.E-06", |o| {
+        let mut made = Vec::new();
+        for part in parts {
+            let files = part.shape.step_files()?;
+            for (k, data) in files.iter().enumerate() {
+                // The engine writes each solid as a file of its own. Only the
+                // solid is taken from it, and numbered on from here.
+                let f = File::parse(data, &std::sync::atomic::AtomicBool::new(false))?;
+                let kinds = ["MANIFOLD_SOLID_BREP", "BREP_WITH_VOIDS"];
+                let [solid] = kinds.map(|k| f.all(k)).concat()[..] else {
+                    return Err(format!("\"{}\" did not become one solid", part.name));
+                };
+                let all = f.closure(&[solid])?;
+                let to = all.iter().zip(o.n as u64 + 1..).map(|(i, n)| (*i, n));
+                let to: HashMap<u64, u64> = to.collect();
+                for i in &all {
+                    let mut line = Vec::new();
+                    f.copy(*i, &to, &mut line);
+                    let mut line = String::from_utf8_lossy(&line).into_owned();
+                    if *i == solid {
+                        let label = if files.len() > 1 {
+                            format!("{} {}", text(part.name), k + 1)
+                        } else {
+                            text(part.name)
+                        };
+                        // The name is its first value; the engine leaves it empty.
+                        let (a, b) = (line.find('\''), line.find(','));
+                        let (Some(a), Some(b)) = (a, b) else {
+                            return Err("the engine wrote a solid without a name".into());
+                        };
+                        line.replace_range(a..b, &format!("'{label}'"));
+                    }
+                    o.add(line.trim());
+                }
+                made.push((to[&solid] as usize, part.color));
+            }
+        }
+        Ok(made)
+    })
+}
+
+/// A file around the solids that `solids` writes, given their colours.
+fn file(
+    name: &str,
+    says: &str,
+    fine: &str,
+    solids: impl FnOnce(&mut Out) -> Result<Vec<(usize, [u8; 3])>, String>,
+) -> Result<Vec<u8>, String> {
     let name = text(name);
     let mut o = Out {
         lines: String::new(),
@@ -394,71 +509,32 @@ pub fn step(parts: &[Part], name: &str) -> Vec<u8> {
     let mm = o.add("(LENGTH_UNIT()NAMED_UNIT(*)SI_UNIT(.MILLI.,.METRE.))");
     let rad = o.add("(NAMED_UNIT(*)PLANE_ANGLE_UNIT()SI_UNIT($,.RADIAN.))");
     let sr = o.add("(NAMED_UNIT(*)SI_UNIT($,.STERADIAN.)SOLID_ANGLE_UNIT())");
-    let fine = o.add(format!(
-        "UNCERTAINTY_MEASURE_WITH_UNIT(LENGTH_MEASURE(1.E-04),#{mm},'distance_accuracy_value','')"
+    let close = o.add(format!(
+        "UNCERTAINTY_MEASURE_WITH_UNIT(LENGTH_MEASURE({fine}),#{mm},'distance_accuracy_value','')"
     ));
     let ctx = o.add(format!(
-        "(GEOMETRIC_REPRESENTATION_CONTEXT(3)GLOBAL_UNCERTAINTY_ASSIGNED_CONTEXT((#{fine}))\
+        "(GEOMETRIC_REPRESENTATION_CONTEXT(3)GLOBAL_UNCERTAINTY_ASSIGNED_CONTEXT((#{close}))\
          GLOBAL_UNIT_ASSIGNED_CONTEXT((#{mm},#{rad},#{sr}))REPRESENTATION_CONTEXT('',''))"
     ));
     let zero = o.add("CARTESIAN_POINT('',(0.,0.,0.))");
     let z = o.add("DIRECTION('',(0.,0.,1.))");
     let x = o.add("DIRECTION('',(1.,0.,0.))");
     let world = o.add(format!("AXIS2_PLACEMENT_3D('',#{zero},#{z},#{x})"));
-    let mut solids = Vec::new();
     let mut styles = Vec::new();
-    for part in parts {
-        let all = shells(part);
-        let (outer, voids): (Vec<Shell>, Vec<Shell>) =
-            all.into_iter().partition(|s| s.volume() >= 0.0);
-        // Each hollow goes in the smallest solid around it.
-        let mut inside: Vec<Vec<Shell>> = outer.iter().map(|_| Vec::new()).collect();
-        for h in voids {
-            let (lo, hi) = h.bounds();
-            let around = (0..outer.len())
-                .filter(|&i| {
-                    let (a, b) = outer[i].bounds();
-                    (0..3).all(|k| a[k] <= lo[k] && hi[k] <= b[k])
-                })
-                .min_by(|&i, &j| outer[i].volume().total_cmp(&outer[j].volume()));
-            if let Some(i) = around {
-                inside[i].push(h.flipped());
-            }
-        }
-        let many = outer.len() > 1;
-        for (k, (s, holes)) in outer.iter().zip(inside).enumerate() {
-            let label = if many {
-                format!("{} {}", text(&part.name), k + 1)
-            } else {
-                text(&part.name)
-            };
-            let sh = shell(&mut o, s);
-            let solid = if holes.is_empty() {
-                o.add(format!("MANIFOLD_SOLID_BREP('{label}',#{sh})"))
-            } else {
-                let hs: Vec<usize> = holes
-                    .iter()
-                    .map(|h| {
-                        let c = shell(&mut o, h);
-                        o.add(format!("ORIENTED_CLOSED_SHELL('',*,#{c},.F.)"))
-                    })
-                    .collect();
-                o.add(format!("BREP_WITH_VOIDS('{label}',#{sh},({}))", refs(&hs)))
-            };
-            solids.push(solid);
-            let [r, g, b] = part.color.map(|c| real(c as f64 / 255.0));
-            let c = o.add(format!("COLOUR_RGB('',{r},{g},{b})"));
-            let fc = o.add(format!("FILL_AREA_STYLE_COLOUR('',#{c})"));
-            let fs = o.add(format!("FILL_AREA_STYLE('',(#{fc}))"));
-            let fa = o.add(format!("SURFACE_STYLE_FILL_AREA(#{fs})"));
-            let side = o.add(format!("SURFACE_SIDE_STYLE('',(#{fa}))"));
-            let usage = o.add(format!("SURFACE_STYLE_USAGE(.BOTH.,#{side})"));
-            let psa = o.add(format!("PRESENTATION_STYLE_ASSIGNMENT((#{usage}))"));
-            styles.push(o.add(format!("STYLED_ITEM('color',(#{psa}),#{solid})")));
-        }
+    let made = solids(&mut o)?;
+    for (solid, color) in &made {
+        let [r, g, b] = color.map(|c| real(c as f64 / 255.0));
+        let c = o.add(format!("COLOUR_RGB('',{r},{g},{b})"));
+        let fc = o.add(format!("FILL_AREA_STYLE_COLOUR('',#{c})"));
+        let fs = o.add(format!("FILL_AREA_STYLE('',(#{fc}))"));
+        let fa = o.add(format!("SURFACE_STYLE_FILL_AREA(#{fs})"));
+        let side = o.add(format!("SURFACE_SIDE_STYLE('',(#{fa}))"));
+        let usage = o.add(format!("SURFACE_STYLE_USAGE(.BOTH.,#{side})"));
+        let psa = o.add(format!("PRESENTATION_STYLE_ASSIGNMENT((#{usage}))"));
+        styles.push(o.add(format!("STYLED_ITEM('color',(#{psa}),#{solid})")));
     }
     let mut items = vec![world];
-    items.extend(&solids);
+    items.extend(made.iter().map(|m| m.0));
     let rep = o.add(format!(
         "ADVANCED_BREP_SHAPE_REPRESENTATION('{name}',({}),#{ctx})",
         refs(&items)
@@ -473,10 +549,10 @@ pub fn step(parts: &[Part], name: &str) -> Vec<u8> {
     let mut f = String::new();
     let _ = write!(
         f,
-        "ISO-10303-21;\nHEADER;\nFILE_DESCRIPTION(('{name}'),'2;1');\n\
+        "ISO-10303-21;\nHEADER;\nFILE_DESCRIPTION(('{name}','{says}'),'2;1');\n\
          FILE_NAME('{name}.step','',(''),(''),'Tessel','Tessel','');\n\
          FILE_SCHEMA(('AUTOMOTIVE_DESIGN {{ 1 0 10303 214 1 1 1 1 }}'));\nENDSEC;\nDATA;\n{}ENDSEC;\nEND-ISO-10303-21;\n",
         o.lines
     );
-    f.into_bytes()
+    Ok(f.into_bytes())
 }
