@@ -433,6 +433,7 @@ fn files_are_opened_by_what_is_in_them() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+#[cfg(not(feature = "exact"))]
 #[test]
 fn step_is_refused_plainly_without_the_engine() {
     assert!(refusal(b"ISO-10303-21;\nHEADER;").contains("can't open STEP"));

@@ -5,6 +5,8 @@ pub mod api;
 pub mod arrange;
 pub mod attach;
 pub mod bambu;
+#[cfg(feature = "exact")]
+pub mod brep;
 pub mod cfd;
 pub mod chats;
 pub mod engineering;

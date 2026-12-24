@@ -1,4 +1,5 @@
-//! Opening models made in other programs: STL and 3MF meshes.
+//! Opening models made in other programs: STL and 3MF meshes, and STEP when
+//! the app is built with the `exact` feature.
 //!
 //! A file is shown as it is. What is wrong with it (holes, flipped faces) is
 //! counted and said, never quietly mended, and a unit the file doesn't state
@@ -168,6 +169,9 @@ pub struct Imported {
     pub faults: Faults,
     /// The solid to model with; None when the mesh doesn't close.
     pub solid: Option<Arc<Manifold>>,
+    /// The true curved solid, from STEP only.
+    #[cfg(feature = "exact")]
+    pub exact: Option<crate::brep::Stored>,
 }
 
 impl Imported {
@@ -184,6 +188,8 @@ impl Imported {
             mesh,
             faults: Faults::default(),
             solid: None,
+            #[cfg(feature = "exact")]
+            exact: None,
         }
     }
 
@@ -220,6 +226,14 @@ pub(crate) fn go_on(cancel: &AtomicBool) -> Result<(), String> {
     } else {
         Ok(())
     }
+}
+
+/// Must be the first thing a program's `main` does. STEP files are read by the
+/// program itself started a second time, so that a damaged one can't take the
+/// window down with it. Without this they are read in the program.
+pub fn worker() {
+    #[cfg(feature = "exact")]
+    crate::brep::read::worker();
 }
 
 /// Opens a file. `cancel` stops it; `progress` gets 0 to 1.
@@ -307,6 +321,10 @@ pub fn read_bytes(
     Ok(out)
 }
 
+#[cfg(feature = "exact")]
+use crate::brep::read::step;
+
+#[cfg(not(feature = "exact"))]
 fn step(_: &str, _: &[u8], _: &Options, _: &AtomicBool, _: Progress) -> Result<Import, String> {
     Err(
         "this version of Tessel can't open STEP files. Save it as 3MF or STL to open it here"
@@ -917,19 +935,22 @@ impl Place {
             return Err("a corner is out of reach".into());
         }
         let turn = self.mirrors();
-        Ok(welded(
-            &verts,
-            tris.iter()
-                .map(|t| if turn { [t[0], t[2], t[1]] } else { *t }),
-        ))
+        Ok(Mesh {
+            verts,
+            tris: tris
+                .iter()
+                .map(|t| if turn { [t[0], t[2], t[1]] } else { *t })
+                .collect(),
+        })
     }
 }
 
 /// Corners at the very same place made one, as the count of holes needs.
-pub(crate) fn welded(verts: &[V3], tris: impl Iterator<Item = [u32; 3]>) -> Mesh {
+fn welded(m: Mesh) -> Mesh {
     let mut at = HashMap::new();
     let mut out = Mesh::default();
-    let to: Vec<u32> = verts
+    let to: Vec<u32> = m
+        .verts
         .iter()
         .map(|v| {
             // Adding zero turns -0 into 0, which would be another place.
@@ -940,6 +961,7 @@ pub(crate) fn welded(verts: &[V3], tris: impl Iterator<Item = [u32; 3]>) -> Mesh
             })
         })
         .collect();
+    let tris = m.tris.iter();
     out.tris = tris.map(|t| t.map(|i| to[i as usize])).collect();
     out
 }
@@ -1237,7 +1259,7 @@ impl Walk<'_> {
                 name,
                 above.iter().filter(|n| !n.is_empty()).cloned().collect(),
                 most.map(|m| m.0),
-                place.put(&o.verts, &o.tris)?,
+                welded(place.put(&o.verts, &o.tris)?),
             ));
         }
         let mut names = above.to_vec();

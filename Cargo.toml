@@ -23,6 +23,12 @@ flate2 = "1.1"
 # Reading 3MF (import.rs)
 quick-xml = "0.42"
 ttf-parser = { version = "0.25", default-features = false, features = ["std"] }
+# OpenCASCADE, for exact shapes and STEP files (brep/). Only from its own source.
+cadrum = { version = "=0.9.3", default-features = false, features = ["source"], optional = true }
+
+[features]
+# Exact geometry. Build it through dev/exact.sh, which gets the engine.
+exact = ["dep:cadrum"]
 
 [profile.release]
 opt-level = 3

@@ -15,6 +15,7 @@ const HELP: &str = "Tessel: CAD, 3D printing and airflow from a script
   tessel language";
 
 fn main() {
+    tessel::import::worker();
     if let Err(e) = run() {
         eprintln!("{e}");
         std::process::exit(1);

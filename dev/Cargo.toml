@@ -9,5 +9,9 @@ tessel = { path = ".." }
 tiny_http = "0.12"
 serde_json = "1"
 
+[features]
+# Exact geometry and STEP files; see dev/exact.sh.
+exact = ["tessel/exact"]
+
 [lints]
 workspace = true
