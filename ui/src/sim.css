@@ -14,16 +14,20 @@
 .pick > i[data-kind="push"] { border-radius: 50%; background: var(--accent); }
 .push { display: flex; flex-direction: column; gap: var(--s-4); padding-bottom: var(--s-5); border-bottom: 1px solid var(--aui-border); }
 .push .slider + .note { margin-top: -4px; }
+.push:last-child { padding-bottom: 0; border-bottom: 0; }
 .push > b { font-weight: 600; }
 /* Playing a movement: the slider with what bumped marked under it. */
 .play { display: flex; align-items: center; gap: var(--s-4); font-variant-numeric: tabular-nums; }
 .play output { margin-left: auto; font-weight: 600; }
 .play span { color: var(--aui-muted); }
 .scrub { display: flex; flex-direction: column; }
-.scrub input { width: 100%; margin: 0; accent-color: var(--accent); }
+.scrub input { width: 100%; height: 16px; margin: 0; appearance: none; background: none; }
+.scrub input::-webkit-slider-runnable-track { height: 5px; border-radius: 3px; background: var(--aui-border-strong); }
+.scrub input::-webkit-slider-thumb { appearance: none; width: 16px; height: 16px; margin-top: -5.5px; border-radius: 50%; background: var(--accent); }
+.scrub input:focus-visible { outline: 2px solid var(--aui-focus); outline-offset: 2px; border-radius: var(--r-2); }
 .scrub-hits { position: relative; height: 6px; margin: 0 8px; }
 .scrub-hits i { position: absolute; top: 0; height: 6px; min-width: 3px; margin-left: -1.5px; border-radius: 2px; background: var(--bad); }
-.hit { display: flex; justify-content: space-between; gap: var(--s-4); padding: var(--s-3) var(--s-4); border-radius: var(--r-2); text-align: left; }
+.hit { display: flex; justify-content: space-between; gap: var(--s-4); padding: var(--s-3) var(--s-4); border: 0; border-radius: var(--r-2); background: none; color: inherit; font: inherit; text-align: left; }
 .hit:hover { background: var(--soft); }
 .hit:focus-visible { outline: 2px solid var(--aui-focus); outline-offset: -2px; }
 .hit small { color: var(--aui-muted); font-variant-numeric: tabular-nums; white-space: nowrap; }

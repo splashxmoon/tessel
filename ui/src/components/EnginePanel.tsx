@@ -122,7 +122,7 @@ export function Inputs({ engine, assumed }: { engine: unknown; assumed: string[]
     <Section id="engine-inputs" title="What it was worked out from" closed summary={`${count("measured")} measured, ${count("given")} given, ${count("assumed")} assumed.`}>
       {(["assumed", "given", "measured"] as const).map((f) => {
         const l = all.filter((v) => v.from === f);
-        return l.length > 0 && <div className="field" key={f}><span className="field-name">{FROM[f][0]}</span><p className="note small">{FROM[f][1]}</p><dl className="facts">{l.map((v, i) => <div key={i}><dt>{v.name[0]?.toUpperCase() + v.name.slice(1)}</dt><dd>{figure(v.value)} {v.unit}</dd></div>)}</dl></div>;
+        return l.length > 0 && <div className="field" key={f}><span className="field-name">{FROM[f][0]}</span><p className="note small">{FROM[f][1]}</p><dl className="facts">{l.map((v, i) => <div key={i}><dt>{v.name[0]?.toUpperCase() + v.name.slice(1)}</dt><dd>{!v.unit && Number.isInteger(v.value) ? v.value : figure(v.value)} {v.unit}</dd></div>)}</dl></div>;
       })}
       {assumed.map((a) => <p key={a} className="note small">{a}</p>)}
     </Section>

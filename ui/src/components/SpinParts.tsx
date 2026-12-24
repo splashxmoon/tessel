@@ -36,7 +36,7 @@ export function SpinSetup({ parts, spinners, onChange }: { parts: { name: string
 export function SpinResult({ spun, withheld }: { spun: Spun[]; withheld: string[] }) {
   if (!spun.length) return null;
   return (
-    <Section id="flow-spun" title="Parts that spin">
+    <Section id="flow-spun" title="What the spinning gives">
       {spun.map((s) => {
         const no = (what: string) => heldBack(withheld, `${s.name} ${what}`, `${what}`, `spinners.${what}`), thrust = no("thrust_n"), torque = no("torque_nm"), power = no("power_w");
         return (
