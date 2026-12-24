@@ -17,6 +17,8 @@ type Props = {
   player: Player | null;
   stale: boolean; busy: boolean;
   onRun: () => void; onStop: () => void; onAsk: () => void;
+  /** Take a part's loads at this moment to the stress check. */
+  onStress: (part: string, at: number) => void;
 };
 
 /** What each chart is called, its unit, and what it means. */
@@ -28,7 +30,7 @@ const SHOWS = {
 } as const;
 type Show = keyof typeof SHOWS;
 
-export function MotionPanel({ head, motion, joints, player, stale, busy, onRun, onStop, onAsk }: Props) {
+export function MotionPanel({ head, motion, joints, player, stale, busy, onRun, onStop, onAsk, onStress }: Props) {
   const run = !!motion?.running, r = run || stale ? null : motion?.report ?? null, began = useRef(0);
   if (run && !began.current) began.current = Date.now();
   if (!run) began.current = 0;
@@ -37,10 +39,10 @@ export function MotionPanel({ head, motion, joints, player, stale, busy, onRun, 
       {head}
       <div className="panel-body">
         {joints === null && <p className="note">Nothing in this model is joined to move. Ask the agent for hinges, slides and motors, and it adds them to the model.</p>}
-        {joints !== null && !r && !run && <p className="note">{joints} {joints === 1 ? "joint" : "joints"} in this model. Run it to see the parts move, what each motor must give, and what bumps into what.</p>}
+        {joints !== null && !r && !run && <p className="note">{joints ? `${joints} ${joints === 1 ? "joint" : "joints"} in this model.` : "Parts of this model can move freely."} Run it to see the parts move, what each motor must give, and what bumps into what.</p>}
         {run && <Running title="Working out the movement" progress={motion!.progress} since={began.current} />}
         {stale && !run && motion?.report && <Notice level="warn">The model changed after this run. Run it again to see how it moves now.</Notice>}
-        {r && motion!.track && player && <><Playback motion={motion!} player={player} /><Joints motion={motion!} player={player} /><About motion={motion!} /></>}
+        {r && motion!.track && player && <><Playback motion={motion!} player={player} /><Joints motion={motion!} player={player} /><Bears motion={motion!} player={player} onStress={onStress} /><About motion={motion!} /></>}
       </div>
       <footer className="panel-foot">
         {motion?.error && !run && motion.error !== "Stopped." && <Notice level="bad">{motion.error}</Notice>}
@@ -91,19 +93,35 @@ export function Joints({ motion, player }: { motion: MotionState; player: Player
   const now = useMemo(() => ({ at: () => player.at, watch: (f: () => void) => player.watch(f) }), [player]);
   const j: JointSeries | undefined = r.joints[at] ?? r.joints[0];
   if (!j) return null;
-  const s = SHOWS[show], turns = isTurning(j.kind), why = heldBack(r.withheld, ...s.names, s.series.split("_")[0]);
-  const top = (key: "torque_nm" | "power_w", unit: string) => { const no = heldBack(r.withheld, key, key.split("_")[0]); return no ? <dd data-warn title={no}>Withheld</dd> : <dd>{figure(peak(j[key]))} {unit}</dd>; };
+  const s = SHOWS[show], turns = isTurning(j.kind), why = heldBack(r.withheld, ...s.names), shared = heldBack(r.withheld, "force_n");
+  const top = (key: "force_n" | "torque_nm" | "power_w" | "motor", unit: string) => { const no = heldBack(r.withheld, key); return no ? <dd data-warn title={no}>Withheld</dd> : <dd>{figure(peak(j[key]))} {unit}</dd>; };
   return (
     <Section id="motion-joints" title="Joints">
       <Select label="Joint" value={String(r.joints.indexOf(j))} onChange={(v) => setAt(+v)} options={r.joints.map((x, i) => ({ value: String(i), label: x.name }))} />
       <p className="note small">{j.kind}, between {j.a} and {j.b}.</p>
       <dl className="facts">
+        <div><dt>Most force through it</dt>{top("force_n", "N")}</div>
         <div><dt>Most torque</dt>{top("torque_nm", "N m")}</div>
-        <div><dt>Most power</dt>{top("power_w", "W")}</div>
+        {r.motors.includes(j.name) && <><div><dt>Its motor must give</dt>{top("motor", turns ? "N m" : "N")}</div>
+          <div><dt>Most motor power</dt>{peak(j.power_w) < 0 && !heldBack(r.withheld, "power_w") ? <dd>{figure(-peak(j.power_w))} W, braking</dd> : top("power_w", "W")}</div></>}
       </dl>
+      {shared && <p className="note small">Force withheld: {shared}</p>}
       <SegmentedControl aria-label="Chart" size="sm" fullWidth value={show} onChange={(v) => setShow(v as Show)} options={(Object.keys(SHOWS) as Show[]).map((k) => ({ value: k, label: k === "place" && turns ? "Angle" : SHOWS[k].label }))} />
       {why ? <Withheld what={s.label} why={why} /> : <Chart lines={[{ name: j.name, points: outline(motion.track!.times, j[s.series]) }]} x="Seconds" y={`${show === "place" && turns ? "Angle" : s.label}, ${s.unit(turns)}`} zero now={now} />}
       <p className="note small">{s.about}</p>
+    </Section>
+  );
+}
+
+/** From the movement to the stress check: one part, as it is loaded at the moment on show. */
+function Bears({ motion, player, onStress }: { motion: MotionState; player: Player; onStress: Props["onStress"] }) {
+  const names = [...new Set(motion.report!.parts.map((p) => p.name))], [part, setPart] = useState(names[0] ?? "");
+  if (!names.length) return null;
+  return (
+    <Section id="motion-stress" title="Does a part hold?" closed>
+      <p className="note small">Stop at the hardest moment, then check one part with everything its joints do to it there.</p>
+      <Select label="Part" value={names.includes(part) ? part : names[0]} onChange={setPart} options={names.map((n) => ({ value: n, label: n }))} />
+      <Button variant="secondary" size="sm" icon={Icons.bed} onClick={() => { player.pause(); onStress(names.includes(part) ? part : names[0], player.at); }}>Check it at this moment</Button>
     </Section>
   );
 }

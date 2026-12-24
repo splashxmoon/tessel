@@ -6,17 +6,23 @@ import { area, type Spot } from "./spots.ts";
 
 /** The tests on show. A panel joins this list when its solver is in the core. */
 export const TESTS = [
+  { id: "motion", label: "Motion", about: "How its parts move, and what each motor must give" },
   { id: "flow", label: "Airflow", about: "How hard air or water pushes on it" },
   { id: "stress", label: "Stress", about: "Whether it holds, and how far it bends" },
 ] as const;
 export type TestId = (typeof TESTS)[number]["id"];
 export const isTest = (mode: string): mode is TestId => TESTS.some((t) => t.id === mode);
 
-/** Why a figure is held back, or null when it may be shown. The core sends "name: why". */
+/** The tests the core runs one way: started, stopped and told of alike. Not all have a place of their own above. */
+export type SimId = "motion";
+/** How one stands. Its report is long, so it is fetched once for every `rev`. */
+export type SimPoll = { running: boolean; progress: number; error: string | null; rev: number; done: boolean; /** Whether the answer is about the model on show. */ fits: boolean; ask: unknown };
+
+/** Why a figure is held back, or null when it may be shown. The core sends "name: why" or "name, name: why"; "all" stands for every figure. */
 export function heldBack(list: string[] | null | undefined, ...names: string[]): string | null {
   for (const w of list ?? []) {
     const at = w.indexOf(": ");
-    if (at > 0 && names.includes(w.slice(0, at))) return w.slice(at + 2);
+    if (at > 0 && w.slice(0, at).split(", ").some((n) => n === "all" || names.includes(n))) return w.slice(at + 2);
   }
   return null;
 }
@@ -38,7 +44,7 @@ export const moved = (mm: number) => (Math.abs(mm) < 0.01 && mm !== 0 ? `${figur
 /** As the core reads them: Rust enums, so a lone name or a name with its values. */
 export type Hold = "Floor" | { Box: { lo: Vec3; hi: Vec3 } };
 export type Load = { Force: { at: Vec3; newtons: Vec3; spread_mm: number } } | { Weight: { g: number } };
-export type StressAsk = { part: string; material: string; holds: Hold[]; loads: Load[]; wind: boolean; detail: string };
+export type StressAsk = { part: string; material: string; holds: Hold[]; loads: Load[]; wind: boolean; /** Seconds into the movement: what the part bears then. */ moment?: number; detail: string };
 export type StressReport = {
   max_move_mm: number; max_move_at: Vec3; max_stress_mpa: number; max_stress_at: Vec3; safety: number;
   load_n: Vec3; held_n: Vec3; grid: Vec3; cell_mm: number; steps: number; settled: boolean; seconds: number; notes: string[];
@@ -47,7 +53,7 @@ export type StressState = {
   /** The number of the model on show in the core, and whether the check is about its shape. */
   model: number; fits: boolean;
   running: boolean; progress: number; field: number; report: StressReport | null; withheld: string[]; error: string | null;
-  settings: StressAsk | null; what: string; parts: number[]; notes: string[];
+  settings: StressAsk | null; what: string; parts: number[]; notes: string[]; /** What the answer leans on that is a guess. */ careful: string[];
   material: { name: string; strength_mpa: number; across_layers: number; stiffness_mpa: number } | null;
 };
 
@@ -56,8 +62,8 @@ export type HoldPick = { id: number; lo: Vec3; hi: Vec3 };
 /** A push on a face: which way it goes is kept as a choice, so the face's own direction stays. */
 export type Way = "in" | "out" | "+x" | "-x" | "+y" | "-y" | "+z" | "-z";
 export type PushPick = { id: number; at: Vec3; n: Vec3; newtons: number; way: Way; spread: number };
-export type StressSetup = { part: string; material: string; floor: boolean; holds: HoldPick[]; pushes: PushPick[]; weight: boolean; wind: boolean; detail: string };
-export const STRESS: StressSetup = { part: "", material: "", floor: false, holds: [], pushes: [], weight: false, wind: false, detail: "normal" };
+export type StressSetup = { part: string; material: string; floor: boolean; holds: HoldPick[]; pushes: PushPick[]; weight: boolean; wind: boolean; /** Taken from the movement at this many seconds, or not. */ moment: number | null; detail: string };
+export const STRESS: StressSetup = { part: "", material: "", floor: false, holds: [], pushes: [], weight: false, wind: false, moment: null, detail: "normal" };
 
 /** The box round a face, which is what the solver holds. */
 export function holdOf(id: number, s: Pick<Spot, "pts">): HoldPick {
@@ -80,14 +86,15 @@ export function direction(p: PushPick): Vec3 {
 /** What the core is asked, from what was picked. */
 export function askOf(s: StressSetup): StressAsk {
   return {
-    part: s.part, material: s.material, wind: s.wind, detail: s.detail,
+    part: s.part, material: s.material, wind: s.wind, detail: s.detail, ...(s.moment === null ? {} : { moment: s.moment }),
     holds: [...(s.floor ? ["Floor" as const] : []), ...s.holds.map(({ lo, hi }) => ({ Box: { lo, hi } }))],
-    loads: [...s.pushes.map((p) => ({ Force: { at: p.at, newtons: direction(p).map((v) => +(v * p.newtons).toFixed(6)) as Vec3, spread_mm: p.spread } })), ...(s.weight ? [{ Weight: { g: 1 } }] : [])],
+    loads: [...s.pushes.map((p) => ({ Force: { at: p.at, newtons: direction(p).map((v) => +(v * p.newtons).toFixed(6)) as Vec3, spread_mm: p.spread } })), ...(s.weight && s.moment === null ? [{ Weight: { g: 1 } }] : [])],
   };
 }
 /** What is still missing before a check can run, or null. */
 export const missing = (s: StressSetup) =>
-  !s.floor && !s.holds.length ? "Choose where the part is held first." : !s.pushes.length && !s.weight && !s.wind ? "Choose what pushes on it." : null;
+  // A part of a machine is held by the parts round it, and what they do to it is in the loads.
+  s.moment !== null ? (s.part ? null : "Choose which part to take out of the movement.") : !s.floor && !s.holds.length ? "Choose where the part is held first." : !s.pushes.length && !s.weight && !s.wind ? "Choose what pushes on it." : null;
 
 /** What the safety factor means. The same steps as the core tells an agent. */
 export function safetyWords(safety: number): { level: "bad" | "warn" | "good"; title: string; about: string } {

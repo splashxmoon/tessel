@@ -22,16 +22,19 @@ const draw = async (file: string, name: string, props: object) => {
 };
 const says = (html: string, ...l: string[]) => l.forEach((s) => assert.ok(html.includes(s), `"${s}" is missing from: ${html}`));
 const never = (html: string, ...l: string[]) => l.forEach((s) => assert.ok(!html.includes(s), `"${s}" must not be in: ${html}`));
-const off = { head: null, stale: false, busy: false, onRun() {}, onStop() {}, onAsk() {}, onAt() {}, onChange() {} };
+const off = { head: null, stale: false, busy: false, onRun() {}, onStop() {}, onAsk() {}, onAt() {}, onChange() {}, onStress() {} };
 
 test("motion shows its joints, peaks and collisions, and holds back what it cannot support", async () => {
   const player = new Player(sample.motion.track!, ["base", "arm"]), all = { ...off, motion: sample.motion, joints: 2, player };
-  says(await draw("MotionPanel", "MotionPanel", all), "Play", "of 2.00 s", "1 collision", "arm and stop", "0.50 s, 0.400 mm deep", "elbow", "hinge, between base and arm", "0.420 N m", "Angle, °", "Run again");
+  says(await draw("MotionPanel", "MotionPanel", all), "Play", "of 2.00 s", "1 collision", "arm and stop", "0.50 s, 0.400 mm deep", "elbow", "hinge, between base and arm", "0.420 N m", "Its motor must give", "Angle, °", "Run again");
   const report = { ...sample.motion.report!, withheld: ["torque_nm: the joints fight each other", "angle_or_mm: it flew apart"] };
   const h = await draw("MotionPanel", "MotionPanel", { ...all, motion: { ...sample.motion, report } });
   says(h, "Withheld", "It flew apart.");
-  never(h, "0.420 N m");
+  // What its motor gives alone is a figure of its own.
+  says(h, "Most torque Withheld", "Its motor must give 0.420 N m");
   never(await draw("MotionPanel", "MotionPanel", { ...all, stale: true }), "0.420 N m", "Pause");
+  const shared = { ...sample.motion.report!, withheld: ["force_n, torque_nm: the joints hold it twice"] };
+  says(await draw("MotionPanel", "MotionPanel", { ...all, motion: { ...sample.motion, report: shared } }), "Most force through it Withheld", "Most torque Withheld", "the joints hold it twice");
   says(await draw("MotionPanel", "MotionPanel", { ...all, motion: null, joints: null, player: null }), "Ask the agent to add joints");
 });
 

@@ -9,7 +9,7 @@ use crate::mesh::Mesh;
 use crate::print::{self, Check, MACHINES, MATERIALS, machine, material};
 use crate::script::{self, Model, Param};
 use crate::skills;
-use crate::{bambu, cfd, export, flowdata, inspect, raster, slicer, stress, stressdata};
+use crate::{bambu, cfd, export, flowdata, inspect, raster, simulate, slicer, stress, stressdata};
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
@@ -95,6 +95,8 @@ struct Strain {
     parts: Vec<usize>,
     material: Option<stress::Material>,
     notes: Vec<String>,
+    /// What the answer leans on that is a guess, to be read beside it.
+    careful: Vec<String>,
     shown: Option<Arc<stressdata::Shown>>,
     rev: u64,
     /// The model that was checked, and whether the model of that number on
@@ -154,6 +156,8 @@ pub struct App {
     flow_stop: Mutex<Arc<AtomicBool>>,
     stress: Mutex<Strain>,
     stress_stop: Mutex<Arc<AtomicBool>>,
+    /// Every other test.
+    lab: simulate::Lab,
     chat: Mutex<Chat>,
     chat_stop: Mutex<Arc<AtomicBool>>,
     /// The model an agent is writing, while one is at work.
@@ -168,7 +172,7 @@ fn arg<T: DeserializeOwned>(a: &Value, k: &str) -> Result<T, String> {
     serde_json::from_value(a[k].clone()).map_err(|e| format!("{k}: {e}"))
 }
 /// A fresh stop switch, after pressing the previous one.
-fn renew(m: &Mutex<Arc<AtomicBool>>) -> Arc<AtomicBool> {
+pub(crate) fn renew(m: &Mutex<Arc<AtomicBool>>) -> Arc<AtomicBool> {
     let mut g = lock(m);
     g.store(true, Ordering::Relaxed);
     *g = Arc::new(AtomicBool::new(false));
@@ -195,9 +199,7 @@ pub fn describe_check(c: &Check) -> String {
 
 /// Why a figure of a wind tunnel run is withheld, if it is.
 fn held_back<'a>(r: &'a cfd::Report, field: &str) -> Option<&'a str> {
-    r.withheld
-        .iter()
-        .find_map(|w| w.strip_prefix(field)?.strip_prefix(": "))
+    simulate::why(&r.withheld, field)
 }
 
 pub fn describe_flow(r: &cfd::Report) -> String {
@@ -267,6 +269,7 @@ impl App {
             flow_stop: Default::default(),
             stress: Default::default(),
             stress_stop: Default::default(),
+            lab: Default::default(),
             chat: Mutex::new(chat),
             chat_stop: Default::default(),
             live: Default::default(),
@@ -334,6 +337,7 @@ impl App {
         ] {
             lock(s).store(true, Ordering::Relaxed);
         }
+        self.lab.stop_all();
     }
 
     pub fn call(self: &Arc<Self>, name: &str, a: &Value) -> Result<Value, String> {
@@ -563,6 +567,19 @@ impl App {
                 lock(&self.stress_stop).store(true, Ordering::Relaxed)
             )),
             "stress_materials" => Ok(json!(stressdata::materials())),
+            "sim_run" => {
+                let kind: String = arg(a, "kind")?;
+                let printing: String = arg::<Option<String>>(a, "material")?.unwrap_or_default();
+                let ask = a["settings"].clone();
+                simulate::Lab::start(self, |s| &s.lab, &kind, self.model()?, ask, &printing)
+                    .map(|_| Value::Null)
+            }
+            "sim_stop" => {
+                lock(self.lab.switch(&arg::<String>(a, "kind")?)?).store(true, Ordering::Relaxed);
+                Ok(Value::Null)
+            }
+            // The whole report, fetched once: "poll" only says there is one.
+            "sim_report" => self.lab.report(&arg::<String>(a, "kind")?),
             "accounts" => Ok(json!(agent::accounts())),
             "skills" => Ok(json!(skills::all(&arg::<String>(a, "dir")?))),
             "sign_in" => agent::sign_in(&arg::<String>(a, "tool")?, &arg::<String>(a, "dir")?)
@@ -674,6 +691,9 @@ impl App {
                 floats(&mut out, l.into_iter().flatten());
             }
             return Ok(out);
+        }
+        if simulate::KINDS.contains(&name) {
+            return self.lab.bin(name);
         }
         match name {
             // parts, then each as put() writes it
@@ -969,6 +989,9 @@ impl App {
         stop: &Arc<AtomicBool>,
     ) -> Result<String, String> {
         let wind = ask.wind.then(|| self.wind(m, job)).transpose()?;
+        let mut job = job.clone();
+        self.lab.moving_loads(m, ask, &mut job)?;
+        let job = &job;
         {
             let mut st = lock(&self.stress);
             *st = Strain {
@@ -1002,11 +1025,12 @@ impl App {
         st.running = false;
         match r {
             Ok((report, shown)) => {
-                let withheld = stressdata::withheld(&report, &job.mesh);
+                let withheld = stressdata::withheld(&report, job);
                 let said = stressdata::describe(&report, job, &withheld);
                 st.progress = 1.0;
                 st.notes = [job.notes.clone(), report.notes.clone()].concat();
                 st.withheld = withheld;
+                st.careful = job.careful.clone();
                 st.report = Some(report);
                 st.shown = Some(Arc::new(shown));
                 st.rev += 1;
@@ -1030,9 +1054,11 @@ impl App {
         let ask: stressdata::Ask = arg(a, "settings")?;
         let printing: String = arg::<Option<String>>(a, "material")?.unwrap_or_default();
         let job = stressdata::job(&m, &ask, &printing)?;
+        // Said now, not by a run that ends at once.
         if ask.wind {
             self.wind(&m, &job)?;
         }
+        self.lab.moving_loads(&m, &ask, &mut job.clone())?;
         let stop = renew(&self.stress_stop);
         lock(&self.stress).running = true;
         let app = self.clone();
@@ -1367,7 +1393,7 @@ impl App {
             }
             json!({"model": now.0, "fits": s.fits.is_some_and(|f| f.1), "running": s.running, "progress": s.progress, "field": s.rev, "report": s.report,
                    "withheld": s.withheld, "error": s.error, "settings": s.ask, "what": s.what,
-                   "parts": s.parts, "material": s.material, "notes": s.notes})
+                   "parts": s.parts, "material": s.material, "notes": s.notes, "careful": s.careful})
         };
         let chat = {
             let c = lock(&self.chat);
@@ -1392,7 +1418,11 @@ impl App {
                    "typing": c.typing, "kind": c.kind, "sketching": c.sketching,
                    "live": if c.kind == "rhai" { self.live().map(|l| live_json(&l)) } else { None }})
         };
-        json!({"slice": slice, "flow": flow, "stress": stress, "chat": chat, "printer": self.printer_json()})
+        let sims = {
+            let now = (self.rev.load(Ordering::SeqCst), lock(&self.model).clone());
+            self.lab.poll((now.0, now.1.as_ref()))
+        };
+        json!({"slice": slice, "flow": flow, "stress": stress, "sims": sims, "chat": chat, "printer": self.printer_json()})
     }
 
     fn printer_json(&self) -> Value {
@@ -1548,7 +1578,7 @@ pub(crate) fn now_ms() -> u64 {
         .map_or(0, |d| d.as_millis() as u64)
 }
 /// A bug in one job must end that job, not leave it "running" for ever.
-fn guard<T>(f: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
+pub(crate) fn guard<T>(f: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(f))
         .unwrap_or_else(|_| Err("Something went wrong inside Tessel while doing this.".into()))
 }
@@ -1568,7 +1598,7 @@ fn model_json(m: &Model) -> Value {
     json!({
         "parts": m.parts.iter().map(|p| json!({"name": p.name, "color": p.color, "aid": p.aid, "triangles": p.mesh.tris.len()})).collect::<Vec<_>>(),
         "params": m.params.iter().map(|p| json!({"name": p.name, "value": p.value, "min": p.min, "max": p.max, "whole": p.whole})).collect::<Vec<_>>(),
-        "extra": m.extra, "explode": inspect::exploded(m),
+        "extra": m.extra, "joints": m.motion.as_ref().map(|s| s.joints.len()), "explode": inspect::exploded(m),
         "log": m.log, "min": lo, "max": hi, "volume": m.solid.volume(),
     })
 }
@@ -1708,6 +1738,15 @@ impl Workshop for Shop<'_> {
         let job = stressdata::job(&m, &ask, &self.material)?;
         self.share(&self.app.stress_stop);
         self.app.run_stress(&m, &ask, &job, self.cancel)
+    }
+
+    fn simulate(&self, kind: &str, ask: &str) -> Result<String, String> {
+        let m = lock(&self.built)
+            .clone()
+            .map_or_else(|| self.app.model(), Ok)?;
+        let lab = &self.app.lab;
+        self.share(lab.switch(kind)?);
+        lab.run(kind, &m, &sim_ask(ask)?, &self.material, self.cancel)
     }
 
     /// The drawing lives in the window, so leave the commands there and wait.
@@ -1961,7 +2000,7 @@ fn looked(m: &Model, ask: &str, picture: &Path) -> Result<(bool, String), String
 
 /// The same workshop without an app around it, for the command line.
 #[derive(Default)]
-pub struct Bench(Mutex<Option<Model>>);
+pub struct Bench(Mutex<Option<Arc<Model>>>, simulate::Lab);
 
 impl Workshop for Bench {
     fn build(&self, src: &str, picture: &Path) -> Result<String, String> {
@@ -1971,7 +2010,7 @@ impl Workshop for Bench {
         let mut s = describe_check(&print::check(&m, &MACHINES[0], &MATERIALS[0]));
         s.push_str(&measured(&m, MATERIALS[0].density));
         s.push_str(&swept(src, &m, &Arc::default()));
-        *lock(&self.0) = Some(m);
+        *lock(&self.0) = Some(Arc::new(m));
         Ok(s)
     }
     fn look(&self, ask: &str, picture: &Path) -> Result<(bool, String), String> {
@@ -2009,7 +2048,8 @@ impl Workshop for Bench {
         if ask.wind {
             return Err("The wind can only be added inside the app.".into());
         }
-        let job = stressdata::job(m, &ask, MATERIALS[0].name)?;
+        let mut job = stressdata::job(m, &ask, MATERIALS[0].name)?;
+        self.1.moving_loads(m, &ask, &mut job)?;
         let (r, _) = stress::run(
             &job.mesh,
             &job.settings,
@@ -2017,9 +2057,20 @@ impl Workshop for Bench {
             &AtomicBool::new(false),
             &|_| {},
         )?;
-        let withheld = stressdata::withheld(&r, &job.mesh);
+        let withheld = stressdata::withheld(&r, &job);
         Ok(stressdata::describe(&r, &job, &withheld))
     }
+    fn simulate(&self, kind: &str, ask: &str) -> Result<String, String> {
+        let m = lock(&self.0).clone().ok_or("Build a model first.")?;
+        let stop = renew(self.1.switch(kind)?);
+        self.1
+            .run(kind, &m, &sim_ask(ask)?, MATERIALS[0].name, &stop)
+    }
+}
+
+/// What an agent asks of any other test, as it wrote it.
+fn sim_ask(ask: &str) -> Result<Value, String> {
+    serde_json::from_str(ask).map_err(|e| format!("those settings are not right: {e}"))
 }
 
 /// An agent's stress check, as it wrote it.
@@ -2155,6 +2206,49 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_millis(100));
         }
         panic!("{what} never finished");
+    }
+
+    #[test]
+    fn a_movement_is_run_polled_fetched_and_stopped() {
+        let a = app();
+        let sim = |a: &Arc<App>| {
+            for _ in 0..600 {
+                let p = a.call("poll", &json!({"chat": 0})).unwrap();
+                if p["sims"]["motion"]["running"] == false {
+                    return p["sims"]["motion"].clone();
+                }
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
+            panic!("it never finished");
+        };
+        let script = |s: &str| {
+            json!({"script": format!(
+                r#"part("arm", box(40, 10, 5)); hinge("pin", "ground", "arm", [0, 0, 0], [0, 0, 1]);
+                motor_speed("pin", 60); motion_time({s});"#
+            )})
+        };
+        let m = a.call("build", &script("0.5")).unwrap();
+        assert_eq!(m["model"]["joints"], 1);
+        a.call("sim_run", &json!({"kind": "motion", "settings": {}}))
+            .unwrap();
+        let p = sim(&a);
+        assert!(
+            p["error"].is_null() && p["fits"] == true && p["rev"] == 1,
+            "{p}"
+        );
+        // The long lists are fetched, not polled.
+        assert!(p.get("report").is_none());
+        let r = a.call("sim_report", &json!({"kind": "motion"})).unwrap();
+        assert_eq!(r["joints"][0]["name"], "pin");
+        assert!(!a.bin("motion").unwrap().is_empty());
+        // Another movement of the same shapes is another model.
+        a.call("build", &script("200")).unwrap();
+        assert_eq!(sim(&a)["fits"], false);
+        a.call("sim_run", &json!({"kind": "motion"})).unwrap();
+        a.call("sim_stop", &json!({"kind": "motion"})).unwrap();
+        assert_eq!(sim(&a)["error"], "Stopped.");
+        let e = a.call("sim_run", &json!({"kind": "magic"})).unwrap_err();
+        assert!(e.contains("magic"));
     }
 
     #[test]

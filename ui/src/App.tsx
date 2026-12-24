@@ -16,6 +16,7 @@ import { FlowPanel, type Flags, type Run } from "@/components/FlowPanel";
 import { Icons } from "@/components/icons";
 import { MenuAt, PartBar, PartDialogs, useParts } from "@/components/Parts";
 import { TestHead } from "@/components/Simulate";
+import { MotionPanel } from "@/components/MotionPanel";
 import { StressPanel } from "@/components/StressPanel";
 import { PrintPanel } from "@/components/PrintPanel";
 import { Edge, Palette, Shortcuts, type Action } from "@/components/Shell";
@@ -29,8 +30,10 @@ import { insert } from "@/lib/insert";
 import { heard, load as loadKeys } from "@/lib/keys";
 import { carryCut } from "@/lib/history";
 import { usePlate } from "@/lib/plate";
-import { askOf, heldBack, isTest, missing, TESTS, type TestId } from "@/lib/sim";
+import { askOf, heldBack, isTest, missing, TESTS, type SimId, type TestId } from "@/lib/sim";
 import { stressStore } from "@/lib/stressview";
+import { Player, readTrack, type MotionReport, type MotionState } from "@/lib/motion";
+import { useSim } from "@/lib/useSim";
 import { bin, bytes, call, DEFAULTS, inApp, keep, openUrl, recall, pickOpen, pickSave, reveal, tone, type Account, type Attached, type ChatItem, type Check, type ModelInfo, type Param, type Poll, type Prefs, type Skill, type Start } from "@/lib/api";
 import { Viewport, type Camera, type From, type Handle, type Mode, type Unit } from "@/lib/viewport";
 import type { DropdownMenuItem } from "@/components/ui/dropdown-menu";
@@ -411,6 +414,16 @@ export function App() {
   const remember = useCallback((p: string) => setRecent((o) => { const n = [p, ...o.filter((x) => x !== p)].slice(0, 8); keep("recent", n); return n; }), []);
 
   useEffect(() => { view.current?.setMode(mode); }, [mode]);
+  // The movement: its report and track once a run, and the clock the view plays them from.
+  const ran = useSim("motion", poll?.sims.motion, async (report: MotionReport) => ({ report, track: readTrack(await bin("motion"), report.track) }));
+  const moves = ran && poll?.sims.motion.fits ? ran : null, names = model?.parts.map((p) => p.name).join("\n");
+  const player = useMemo(() => (moves && names !== undefined ? new Player(moves.track, names.split("\n")) : null), [moves, names]);
+  const motion: MotionState | null = poll ? { ...poll.sims.motion, report: ran?.report ?? null, track: ran?.track ?? null } : null;
+  useEffect(() => {
+    const on = mode === "motion" ? player : null;
+    view.current?.setMover(on);
+    return () => { on?.pause(); view.current?.setMover(null); };
+  }, [mode, player, rev]);
   const { picking } = useSyncExternalStore(stressStore.subscribe, stressStore.get);
   useEffect(() => { if (mode !== "stress") stressStore.pick(null); }, [mode]);
   useEffect(() => { view.current?.chooseFace(picking ? (s) => stressStore.take(s, view.current!.across) : null); }, [picking]);
@@ -477,7 +490,7 @@ export function App() {
       const c = p.chat;
       if (c.running) {
         // Go where the work is when it moves, and otherwise leave the person be.
-        const phase = p.flow.running ? "flow" : p.stress.running ? "stress" : c.kind === "rhai" ? "design" : c.kind === "draft" ? "draft" : "";
+        const phase = p.flow.running ? "flow" : p.stress.running ? "stress" : p.sims.motion.running ? "motion" : c.kind === "rhai" ? "design" : c.kind === "draft" ? "draft" : "";
         if (phase && phase !== l.phase) { l.phase = phase; setMode(phase as Mode); }
         if (c.live) setWork(c.live);
         if (c.live && c.live.rev && c.live.rev !== l.frame) {
@@ -553,7 +566,7 @@ export function App() {
   }, [load, build, say, engine]);
   /** Another chat is on show: fetch it now, not at the next look. */
   const turned = useCallback(async () => { while (live.current.polling) await new Promise((r) => setTimeout(r, 20)); await look(); }, [look]);
-  const active = !!(poll?.chat.running || poll?.flow.running || poll?.stress.running || poll?.slice.running || poll?.printer.busy);
+  const active = !!(poll?.chat.running || poll?.flow.running || poll?.stress.running || Object.values(poll?.sims ?? {}).some((s) => s.running) || poll?.slice.running || poll?.printer.busy);
   useEffect(() => { void look(); }, [look]);
   useEffect(() => {
     const t = setInterval(look, poll?.chat.kind ? 110 : active ? 220 : 1500);
@@ -623,6 +636,8 @@ export function App() {
   });
   const flow = (over: Partial<Prefs["flow"]> = {}) => attempt(async () => { await call("flow", { settings: { ...prefs.flow, ...over } }); await look(); });
   const strain = () => attempt(async () => { stressStore.pick(null); await call("stress", { settings: askOf(stressStore.get().setup), material: prefs.material }); await look(); });
+  const sim = (kind: SimId, settings: object = {}) => attempt(async () => { await call("sim_run", { kind, settings, material: prefs.material }); await look(); });
+  const halt = (kind: SimId) => void call("sim_stop", { kind });
   const ask = (t: string, files: Attached[] = [], chat = live.current.chat, about = mode === "design" ? tools.tell() : null) => attempt(async () => {
     const drawing = mode === "draft" ? engine.describe() : null;
     Object.assign(live.current, { frame: 0, phase: "", asked: t.split("\n")[0].slice(0, 60) });
@@ -763,6 +778,8 @@ export function App() {
     { label: "Use less plastic", ask: "Use less plastic without making it weaker where it matters" },
   ] : mode === "stress" ? [
     { label: "Check that it holds", ask: "Check that this holds its load. Say what you held, what you pushed with, and the safety factor" },
+  ] : mode === "motion" ? [
+    { label: "Check the movement", ask: "Run the movement. Say what each motor must give, and fix anything that collides" },
   ] : mode === "flow" ? [
     { label: "Lower the drag", ask: "Lower the drag of this shape, keep its size and purpose, and measure the result" },
   ] : [
@@ -799,8 +816,9 @@ export function App() {
     if (h.includes("print")) setMode("print");
     if (h.includes("flow")) setMode("flow");
     if (h.includes("stress")) setMode("stress");
+    if (h.includes("motion")) setMode("motion");
     if (h.includes("slice")) void slice();
-    if (h.includes("run")) void (h.includes("stress") ? strain() : flow());
+    if (h.includes("run")) void (h.includes("stress") ? strain() : h.includes("motion") ? sim("motion") : flow());
   });
 
   const focus = () => { const both = panels.showLeft || panels.showRight; setPanels({ showLeft: !both, showRight: !both }); };
@@ -875,6 +893,7 @@ export function App() {
     { group: "Do", label: "Past chats", icon: Icons.search, words: "agent conversation history find", run: () => { setPanels({ showLeft: true }); setTimeout(() => document.getElementById("past-chats")?.click(), 80); } },
     { group: "Do", label: "Slice for printing", icon: Icons.layers, off: !model || locked, run: () => { setMode("print"); void slice(); } },
     { group: "Do", label: "Run the wind tunnel", icon: Icons.wind, words: "airflow cfd drag", off: !model || locked, run: () => { setMode("flow"); void flow(); } },
+    { group: "Do", label: "Run the movement", icon: Icons.play, words: "motion simulate joints hinge motor kinematics torque collision", off: !model || locked || model.joints === null, run: () => { setMode("motion"); void sim("motion"); } },
     { group: "Do", label: "Check the stress", icon: Icons.bed, words: "strength fea load safety bend", off: !model || locked, run: () => { setMode("stress"); setPanels({ showRight: true }); if (!missing(stressStore.get().setup)) void strain(); } },
     { group: "Do", label: "Measure", icon: Icons.ruler, keys: "M", words: "distance", off: mode === "draft", run: () => setEyes({ measure: true }) },
     { group: "Do", label: "Sketch", icon: Icons.pen, words: "draw plane face constraint rules dimension profile", off: !model || locked, run: () => { setMode("design"); setTimeout(() => acts.SKETCH()); } },
@@ -901,7 +920,7 @@ export function App() {
     { group: "Go to", label: "Draft", icon: Icons.pen, keys: "⌘1", words: "drawing 2d", run: () => setMode("draft") },
     { group: "Go to", label: "Design", icon: Icons.cube, keys: "⌘2", words: "model 3d", run: () => setMode("design") },
     { group: "Go to", label: "Print", icon: Icons.layers, keys: "⌘3", words: "bambu slicer", run: () => setMode("print") },
-    ...TESTS.map((t) => ({ group: "Go to", label: t.label, about: "Simulate", icon: t.id === "flow" ? Icons.wind : Icons.bed, keys: t.id === test ? "⌘4" : undefined, words: `simulate ${t.about} cfd fea strength`, run: () => setMode(t.id) })),
+    ...TESTS.map((t) => ({ group: "Go to", label: t.label, about: "Simulate", icon: t.id === "flow" ? Icons.wind : t.id === "motion" ? Icons.turn : Icons.bed, keys: t.id === test ? "⌘4" : undefined, words: `simulate ${t.about} cfd fea strength`, run: () => setMode(t.id) })),
     ...([["script", "Script"], ["versions", "Versions"], ["help", "Help with the script language"]] as const).map(([t, label]) => ({ group: "Go to", label, icon: Icons.file, run: () => { setMode("design"); setTab(t); setPanels({ showRight: true }); } })),
     ...(model?.params ?? []).map((p) => ({ group: "Sizes", label: cap(p.name), about: String(+p.value.toFixed(3)), icon: Icons.sizes, words: "size parameter", off: locked, run: () => { setMode("design"); setTab("sizes"); setPanels({ showRight: true }); keep("section:sizes", true); setTimeout(() => document.getElementById(`size-${p.name}`)?.focus(), 80); } })),
     ...(mode === "draft" ? Object.entries(COMMANDS).map(([n, c]) => ({ group: "Drawing commands", label: c[0], about: n, icon: Icons.pen, run: () => engine.start(n) })) : []),
@@ -1023,12 +1042,18 @@ export function App() {
             setDraft(`Lower the drag of this shape with ${f.fluid} going ${f.direction} at ${f.speed} m/s${f.ground ? " over moving ground" : ""}. It is ${poll?.flow.report?.cd.toFixed(2)} Cd now. Keep its size and purpose, and measure the result.`);
           }} />
       )}
+      {panels.showRight && mode === "motion" && (
+        <MotionPanel head={<TestHead at="motion" onTest={setMode} />} motion={motion} joints={model?.joints ?? null} player={player} stale={!!ran && !poll?.sims.motion.fits} busy={locked || !model}
+          onRun={() => void sim("motion")} onStop={() => halt("motion")}
+          onAsk={() => setDraft("Add the joints and motors that make this move as it should, then run the movement and check that nothing collides.")}
+          onStress={(part, at) => { stressStore.set({ part, moment: +at.toFixed(3), holds: [], pushes: [], floor: false, wind: false }); setMode("stress"); }} />
+      )}
       {panels.showRight && mode === "stress" && (
-        <StressPanel head={<TestHead at="stress" onTest={setMode} />} model={model} material={prefs.material} stress={poll?.stress ?? null} stale={!!poll?.stress.report && !poll.stress.fits} busy={locked || !model} windy={flowRev === rev && !!poll?.flow.report && !poll.flow.running}
+        <StressPanel moving={moves && { end: moves.track.times.at(-1) ?? 0, parts: [...new Set(moves.report.parts.map((p) => p.name))] }} head={<TestHead at="stress" onTest={setMode} />} model={model} material={prefs.material} stress={poll?.stress ?? null} stale={!!poll?.stress.report && !poll.stress.fits} busy={locked || !model} windy={flowRev === rev && !!poll?.flow.report && !poll.flow.running}
           onRun={strain} onStop={() => void call("stress_stop")}
           onStrengthen={(why) => {
             const { setup } = stressStore.get(), a = poll?.stress.settings ?? askOf(setup), strong = (poll?.stress.report?.safety ?? 0) >= 3 && !poll?.stress.withheld.length;
-            setDraft(`${strong ? "Make this lighter, and keep a safety factor of 2 or more" : "Make this stronger, so that it holds with a safety factor of 2 or more"}. In the last check ${why}, with ${JSON.stringify({ part: a.part, holds: a.holds, loads: a.loads })}. Keep its size and purpose, and check the stress of the result.`);
+            setDraft(`${strong ? "Make this lighter, and keep a safety factor of 2 or more" : "Make this stronger, so that it holds with a safety factor of 2 or more"}. In the last check ${why}, with ${JSON.stringify({ part: a.part, holds: a.holds, loads: a.loads, ...(a.moment === undefined ? {} : { moment: a.moment }) })}. Keep its size and purpose, and check the stress of the result.`);
           }} />
       )}
 

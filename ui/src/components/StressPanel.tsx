@@ -22,6 +22,8 @@ type Props = {
   busy: boolean;
   /** The wind tunnel has run on this very model. */
   windy: boolean;
+  /** The movement of this very model: how long it is and which parts move. Null when it has not run. */
+  moving: { end: number; parts: string[] } | null;
   onRun: () => void;
   onStop: () => void;
   onStrengthen: (what: string) => void;
@@ -31,7 +33,7 @@ const DETAIL: [string, string, string][] = [["quick", "Quick", "A second or two,
 const WAYS: [Way, string][] = [["in", "Straight into the face"], ["out", "Straight out of the face"], ["-z", "Down (−z)"], ["+z", "Up (+z)"], ["-x", "Left (−x)"], ["+x", "Right (+x)"], ["-y", "To the front (−y)"], ["+y", "To the back (+y)"]];
 const place = (p: number[]) => p.map((v) => +v.toFixed(1)).join(", ").replaceAll("-", "−");
 
-export function StressPanel({ head, model, material, stress, stale, busy, windy, onRun, onStop, onStrengthen }: Props) {
+export function StressPanel({ head, model, material, stress, stale, busy, windy, moving, onRun, onStop, onStrengthen }: Props) {
   const { setup: s, picking, look, times } = useSyncExternalStore(stressStore.subscribe, stressStore.get), set = stressStore.set;
   const [stuff, setStuff] = useState<string[]>([]);
   useEffect(() => { void call<string[]>("stress_materials").then(setStuff, () => {}); }, []);
@@ -42,16 +44,24 @@ export function StressPanel({ head, model, material, stress, stale, busy, windy,
   if (run && !began.current) began.current = Date.now();
   if (!run) began.current = 0;
   const parts = model?.parts.filter((p) => !p.aid) ?? [], lacks = missing(s), size = model ? Math.hypot(...model.max.map((v, k) => v - model.min[k])) : 100;
-  const held = s.holds.length + +s.floor, pushed = s.pushes.length + +s.weight + +s.wind, count = (n: number, one: string) => `${n} ${one}${n === 1 ? "" : "s"}`;
+  const held = s.holds.length + +s.floor, pushed = s.pushes.length + +(s.weight && s.moment === null) + +s.wind, count = (n: number, one: string) => `${n} ${one}${n === 1 ? "" : "s"}`;
   return (
     <section className="panel side" aria-label="Stress">
       {head}
       <div className="panel-body">
-        <Section id="stress-setup" title="Holds and pushes" open={setup} onOpen={setSetup} summary={lacks ?? `${count(held, "hold")}, ${count(pushed, "push").replace("pushs", "pushes")}, in ${s.material || r && stress?.material?.name || "its own material"}.`}>
+        <Section id="stress-setup" title="Holds and pushes" open={setup} onOpen={setSetup} summary={lacks ?? (s.moment !== null ? `${s.part}, ${s.moment.toFixed(2)} s into the movement.` : null) ?? `${count(held, "hold")}, ${count(pushed, "push").replace("pushs", "pushes")}, in ${s.material || r && stress?.material?.name || "its own material"}.`}>
           {!any && <p className="note">Say where the part is held and what pushes on it, to see whether it holds and how far it bends.</p>}
           {parts.length > 1 && <Select label="Check" value={s.part || "*"} onChange={(v) => set({ part: v === "*" ? "" : v })} options={[{ value: "*", label: "All parts as one piece" }, ...parts.map((p) => ({ value: p.name, label: p.name }))]} />}
 
-          <Field label="Held at" hint={s.holds.length ? "Everything inside a blue box is held still." : undefined}>
+          {(moving || s.moment !== null) && (
+            <Field label="As the machine runs">
+              <Switch size="sm" placement="end" label="Take its loads from the movement" description={moving ? "What its joints do to it, its weight, and how it speeds up and turns" : "Run the movement of this model first"} checked={s.moment !== null} disabled={!moving && s.moment === null}
+                onChange={(e) => set(e.target.checked ? { moment: 0, part: moving!.parts.includes(s.part) ? s.part : moving!.parts[0] } : { moment: null })} />
+              {s.moment !== null && moving && <Slider label="Moment" unit="s" value={Math.min(s.moment, moving.end)} min={0} max={moving.end} step={moving.end > 2 ? 0.01 : 0.001} onCommit={(v) => set({ moment: v })} />}
+              {s.moment !== null && <p className="note small">These loads balance by themselves, so it needs no holds.</p>}
+            </Field>
+          )}
+          {(s.moment === null || held > 0) && <Field label="Held at" hint={s.holds.length ? "Everything inside a blue box is held still." : undefined}>
             <Switch size="sm" placement="end" label="The bottom" description="It stands on something, or is glued down" checked={s.floor} onChange={(e) => set({ floor: e.target.checked })} />
             {s.holds.map((h, i) => (
               <div className="pick" key={h.id}><i data-kind="hold" /><span>Face {i + 1}<small>round {place(h.lo.map((v, k) => (v + h.hi[k]) / 2))} mm</small></span>
@@ -59,7 +69,7 @@ export function StressPanel({ head, model, material, stress, stale, busy, windy,
             ))}
             <Button variant="secondary" size="sm" icon={Icons.face} aria-pressed={picking === "hold"} disabled={!model || run} onClick={() => stressStore.pick(picking === "hold" ? null : "hold")}>{picking === "hold" ? "Done choosing" : "Choose a held face"}</Button>
             {picking === "hold" && <p className="note small" role="status">Click each face that is held still, such as the insides of the screw holes.</p>}
-          </Field>
+          </Field>}
 
           <Field label="Pushed by">
             {s.pushes.map((p, i) => {
@@ -76,7 +86,7 @@ export function StressPanel({ head, model, material, stress, stale, busy, windy,
             })}
             <Button variant="secondary" size="sm" icon={Icons.pull} aria-pressed={picking === "push"} disabled={!model || run} onClick={() => stressStore.pick(picking === "push" ? null : "push")}>{picking === "push" ? "Never mind" : "Add a push"}</Button>
             {picking === "push" && <p className="note small" role="status">Click the spot on the part where it is pushed.</p>}
-            <Switch size="sm" placement="end" label="Its own weight" checked={s.weight} onChange={(e) => set({ weight: e.target.checked })} />
+            <Switch size="sm" placement="end" label="Its own weight" description={s.moment !== null ? "In the loads of the movement already" : undefined} checked={s.weight || s.moment !== null} disabled={s.moment !== null} onChange={(e) => set({ weight: e.target.checked })} />
             <Switch size="sm" placement="end" label="The wind" description={windy ? "The pressure from the last wind tunnel run" : "Run the wind tunnel on this model first"} checked={s.wind} disabled={!windy && !s.wind} onChange={(e) => set({ wind: e.target.checked })} />
           </Field>
 
@@ -86,6 +96,7 @@ export function StressPanel({ head, model, material, stress, stale, busy, windy,
 
         {run && <Running title="Working out the stress" progress={stress!.progress} since={began.current} />}
         {stale && !run && stress?.report && <Notice level="warn">The model changed after the last check. Run it again to see how it does now.</Notice>}
+        {r && stress!.careful.map((c) => <Notice key={c} level="warn">{c}</Notice>)}
         {r && <StressResult stress={stress!} busy={busy} onStrengthen={onStrengthen} />}
         {r && (
           <Section id="stress-show" title="In the view">

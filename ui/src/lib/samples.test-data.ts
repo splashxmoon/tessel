@@ -9,10 +9,10 @@ export const motion: MotionState = {
   track: { times, parts: ["base", "arm"], poses: times.map((t) => [pose(0), pose(Math.sin(t * Math.PI))]) },
   report: {
     joints: [
-      { name: "elbow", kind: "hinge", a: "base", b: "arm", angle_or_mm: wave(57.3), speed: wave(30), force_n: wave(4), torque_nm: wave(0.42), power_w: wave(1.3) },
-      { name: "slide", kind: "slider", a: "arm", b: "rod", angle_or_mm: wave(12), speed: wave(38), force_n: wave(2), torque_nm: wave(0), power_w: wave(0.2) },
+      { name: "elbow", kind: "hinge", a: "base", b: "arm", angle_or_mm: wave(57.3), speed: wave(30), force_n: wave(4), torque_nm: wave(0.42), power_w: wave(1.3), motor: wave(0.42), slide_mm: [] },
+      { name: "slide", kind: "slider", a: "arm", b: "rod", angle_or_mm: wave(12), speed: wave(38), force_n: wave(2), torque_nm: wave(0), power_w: wave(0.2), motor: [], slide_mm: [] },
     ],
-    hits: [{ a: "arm", b: "stop", time: 0.5, depth_mm: 0.4 }], energy_drift: 0.004, seconds: 3, notes: ["Parts are stiff."], withheld: [],
+    hits: [{ a: "arm", b: "stop", time: 0.5, depth_mm: 0.4 }], energy_drift: 0.004, seconds: 3, notes: ["Parts are stiff."], withheld: [], parts: [{ name: "arm", kg: 0.02 }], motors: ["elbow"], track: ["base", "arm"],
   },
 };
 export const spinners: Spinner[] = [{ name: "propeller", axis: [0, 0, 1], centre_mm: [0, 0, 10], rpm: -9000, inertia_kg_m2: null }];

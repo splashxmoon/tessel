@@ -6,10 +6,18 @@ import type { Vec3 } from "./api";
 /** The core's shapes, as agreed with the motion solver. */
 export type Pose = [number, number, number, number, number, number, number];
 export type Track = { times: number[]; parts: string[]; /** [time][part]: x, y, z in mm, then a quaternion x, y, z, w about the model's origin. */ poses: Pose[][] };
-export type JointSeries = { name: string; kind: string; a: string; b: string; angle_or_mm: number[]; speed: number[]; force_n: number[]; torque_nm: number[]; power_w: number[] };
+export type JointSeries = { name: string; kind: string; a: string; b: string; angle_or_mm: number[]; speed: number[]; force_n: number[]; torque_nm: number[]; power_w: number[]; /** The motor's own torque in N m, or its force along a slide in N. */ motor: number[]; slide_mm: number[] };
 export type Hit = { a: string; b: string; time: number; depth_mm: number };
-export type MotionReport = { joints: JointSeries[]; hits: Hit[]; energy_drift: number; seconds: number; notes: string[]; withheld: string[] };
+export type MotionReport = { joints: JointSeries[]; hits: Hit[]; energy_drift: number; seconds: number; notes: string[]; withheld: string[]; parts: { name: string; kg: number }[]; /** The joints with a motor. */ motors: string[]; /** The parts in the order of the track. */ track: string[] };
 export type MotionState = { running: boolean; progress: number; report: MotionReport | null; track: Track | null; error: string | null; fits: boolean };
+
+/** The core's bulk numbers: how many moments and parts, the times, then seven numbers for each part at each moment. */
+export function readTrack(data: ArrayBuffer, parts: string[]): Track {
+  const [n, p] = new Uint32Array(data, 0, 2), all = new Float32Array(data, 8);
+  if (p !== parts.length || all.length !== n + n * p * 7) throw new Error("the movement and its parts do not match");
+  const at = (t: number, i: number) => Array.from(all.subarray(n + (t * p + i) * 7, n + (t * p + i + 1) * 7)) as Pose;
+  return { times: Array.from(all.subarray(0, n)), parts, poses: Array.from({ length: n }, (_, t) => parts.map((_, i) => at(t, i))) };
+}
 
 /** The last sample at or before `t`, and how far it is to the next, 0 to 1. */
 export function sampleAt(times: ArrayLike<number>, t: number): [number, number] {

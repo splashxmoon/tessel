@@ -4,6 +4,7 @@
 use crate::engineering;
 use crate::mesh::Mesh;
 use crate::script::Model;
+use crate::simulate;
 use crate::stress::{self, Field, Hold, Load, Material, Report, Settings};
 use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
@@ -22,11 +23,15 @@ pub struct Ask {
     pub loads: Vec<Load>,
     /// Add the pressure of the last wind tunnel run.
     pub wind: bool,
+    /// Seconds into the last motion run: add what the part bears then.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub moment: Option<f32>,
     /// "quick", "normal" or "fine".
     pub detail: String,
 }
 
 /// A check ready to run.
+#[derive(Clone)]
 pub struct Job {
     /// What is checked, in words.
     pub what: String,
@@ -38,6 +43,10 @@ pub struct Job {
     pub settings: Settings,
     /// What to say about the choice, beside the solver's own notes.
     pub notes: Vec<String>,
+    /// What to say right beside the answer, as it leans on a guess.
+    pub careful: Vec<String>,
+    /// Figures the loads cannot support, each "name: why".
+    pub withheld: Vec<String>,
 }
 
 /// The names of the materials that can be checked.
@@ -142,12 +151,18 @@ pub fn job(m: &Model, ask: &Ask, printing: &str) -> Result<Job, String> {
         parts,
         mesh,
         notes,
+        careful: Vec::new(),
+        withheld: Vec::new(),
     })
 }
 
 /// The figures of a report that must not be read as numbers, each "name: why".
 /// The names are the report's own fields.
-pub fn withheld(r: &Report, mesh: &Mesh) -> Vec<String> {
+pub fn withheld(r: &Report, job: &Job) -> Vec<String> {
+    [&job.withheld[..], &r.withheld, &unfit(r, &job.mesh)].concat()
+}
+
+fn unfit(r: &Report, mesh: &Mesh) -> Vec<String> {
     let all = |why: &str| {
         ["max_move_mm", "max_stress_mpa", "safety"]
             .map(|n| format!("{n}: {why}"))
@@ -184,11 +199,7 @@ pub fn verdict(safety: f64) -> &'static str {
 /// What an agent is told about a check.
 pub fn describe(r: &Report, job: &Job, held_back: &[String]) -> String {
     let m = &job.settings.material;
-    let why = |name: &str| {
-        held_back
-            .iter()
-            .find_map(|w| w.strip_prefix(name)?.strip_prefix(": "))
-    };
+    let why = |name: &str| simulate::why(held_back, name);
     let at = |p: [f32; 3]| format!("({:.1}, {:.1}, {:.1})", p[0], p[1], p[2]);
     let mut s = match why("safety") {
         Some(w) => format!("Safety factor withheld: {w}."),
@@ -231,6 +242,9 @@ pub fn describe(r: &Report, job: &Job, held_back: &[String]) -> String {
         "\nThe pushes add up to ({:.3}, {:.3}, {:.3}) N. Cells of {:.2} mm, {} x {} x {}.",
         r.load_n[0], r.load_n[1], r.load_n[2], r.cell_mm, r.grid[0], r.grid[1], r.grid[2]
     );
+    for n in &job.careful {
+        let _ = write!(s, "\nCAREFUL: {n}");
+    }
     for n in job.notes.iter().chain(&r.notes) {
         let _ = write!(s, "\n- {n}");
     }
@@ -401,7 +415,7 @@ mod tests {
             "{} against {there}",
             r.max_stress_mpa
         );
-        assert!(withheld(&r, &j.mesh).is_empty());
+        assert!(withheld(&r, &j).is_empty());
         let s = describe(&r, &j, &[]);
         assert!(s.starts_with("Safety factor against yield 5."), "{s}");
         assert!(s.contains("in PLA") && s.contains("30.0 MPa"), "{s}");
@@ -415,7 +429,7 @@ mod tests {
                 "loads": [{"Force": {"at": [50, 0, 1], "newtons": [0, 0, -40], "spread_mm": 4}}]}"#,
         );
         assert!(r.max_move_mm > 10.0);
-        let w = withheld(&r, &j.mesh);
+        let w = withheld(&r, &j);
         assert_eq!(w.len(), 3);
         let s = describe(&r, &j, &w);
         assert!(s.starts_with("Safety factor withheld"), "{s}");
@@ -424,7 +438,7 @@ mod tests {
         // The same when it did not settle.
         let mut r = r;
         (r.settled, r.max_move_mm) = (false, 0.1);
-        assert!(withheld(&r, &j.mesh)[0].contains("not settled"));
+        assert!(withheld(&r, &j)[0].contains("not settled"));
     }
 
     #[test]
@@ -441,7 +455,7 @@ mod tests {
             ..j.settings.clone()
         };
         let (r, _) = stress::run(&j.mesh, &s, None, &AtomicBool::new(false), &|_| {}).unwrap();
-        let w = withheld(&r, &j.mesh);
+        let w = withheld(&r, &j);
         assert_eq!(w.len(), 2, "{:?}", r.notes);
         assert!(w[1].starts_with("safety: "));
     }

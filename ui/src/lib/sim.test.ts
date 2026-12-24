@@ -47,3 +47,18 @@ test("the verdict turns where the core's does", () => {
   assert.deepEqual([0.9, 1.2, 2, 5].map((s) => S.safetyWords(s).level), ["bad", "warn", "good", "good"]);
   assert.deepEqual([0.456, 1.26, 14.2, 400].map(S.safetyText), ["0.46", "1.3", "14", "Over 100"]);
 });
+
+test("a reason covers every figure it names, and all stands for any", () => {
+  assert.equal(S.heldBack(["force_n, torque_nm: shared"], "torque_nm"), "shared");
+  assert.equal(S.heldBack(["force_n, torque_nm: shared"], "torque"), null);
+  assert.equal(S.heldBack(["all: it flew apart"], "hz"), "it flew apart");
+});
+
+test("a part taken out of the movement needs no holds and brings its weight along", () => {
+  const s = { ...S.STRESS, weight: true, moment: 0.25 };
+  assert.match(S.missing(s)!, /which part/);
+  assert.equal(S.missing({ ...s, part: "rod" }), null);
+  assert.deepEqual(S.askOf({ ...s, part: "rod" }).loads, []);
+  assert.equal(S.askOf({ ...s, part: "rod" }).moment, 0.25);
+  assert.ok(!("moment" in S.askOf(S.STRESS)));
+});

@@ -154,6 +154,10 @@ pub trait Workshop: Sync {
     fn stress(&self, _ask: &str) -> Result<String, String> {
         Err("Stress cannot be checked here.".into())
     }
+    /// Any other test on the last built model, by its kind, as asked in JSON.
+    fn simulate(&self, _kind: &str, _ask: &str) -> Result<String, String> {
+        Err("That test cannot be run here.".into())
+    }
     /// Run commands in the drawing window; also saves a picture of it.
     fn draw(&self, _commands: &str, _picture: &Path) -> Result<String, String> {
         Err("There is no drawing window here.".into())
@@ -804,6 +808,17 @@ struct Test {
 
 const TESTS: &[Test] = &[
     Test {
+        kind: "motion",
+        step: "Motion",
+        line: "Moving the parts",
+        status: "Working out the movement",
+        says: "Motion run",
+        run: |shop, ask| shop.simulate("motion", ask),
+        how: r#"Run the movement of the last model that built: one sentence, then a ```motion block with JSON such as {"seconds": 1}. The joints, motors, springs and loads come from the script (see MOTION in the language); seconds is how long to run, and {} keeps the script's own motion_time(). It takes seconds. You get, for every joint, how far and how fast it goes, the force and torque through it, what its motor must give, and every collision with its time and depth."#,
+        trust: "- Run the movement whenever parts are meant to turn, slide or be driven, before you finish: it proves that the joints let it move, that nothing collides through the whole cycle, and how large the motor must be. Give moving parts their material first, as weight sets the torque. A COLLISION is a fault to fix unless the parts are meant to touch; then say so with contact(). Take the hardest moment of a part to the stress check with \"moment\".
+- It takes parts as rigid and joints as without play, and friction as one figure; quick or thin parts can slip through each other between two pictures, so ask for more frames when a clearance is close. Choose a motor with half again the torque and power it gives, at least.",
+    },
+    Test {
         kind: "flow",
         step: "Airflow",
         line: "In the wind tunnel",
@@ -820,7 +835,7 @@ const TESTS: &[Test] = &[
         status: "Checking the stress",
         says: "Stress check",
         run: |shop, ask| shop.stress(ask),
-        how: r#"Check whether the last model that built holds a load, and how far it bends: one sentence, then a ```stress block with JSON such as {"part": "bracket", "holds": [{"Box": {"lo": [-25, -1, 0], "hi": [25, 0.5, 50]}}], "loads": [{"Force": {"at": [0, -40, 5], "newtons": [0, 0, -50], "spread_mm": 6}}, {"Weight": {"g": 1}}]}. All places are in the model's own axes, mm. part is one part's name; leave it out to check the only part, or all of them joined as one piece. holds says where it cannot move, each a Box that takes in the held patch of surface, or "Floor" for everything at its lowest point. loads push: Force puts newtons along x, y, z on the surface within spread_mm of a point, so make spread_mm the size of the patch that really carries it; Weight is its own weight times g. "wind": true adds the pressure of your last ```flow run. The material is the part's made_of(), or the printing material; "material" overrides it. "detail" is quick, normal or fine: seconds, up to half a minute, a minute or more. You get the safety factor, the highest stress and where, and the movement."#,
+        how: r#"Check whether the last model that built holds a load, and how far it bends: one sentence, then a ```stress block with JSON such as {"part": "bracket", "holds": [{"Box": {"lo": [-25, -1, 0], "hi": [25, 0.5, 50]}}], "loads": [{"Force": {"at": [0, -40, 5], "newtons": [0, 0, -50], "spread_mm": 6}}, {"Weight": {"g": 1}}]}. All places are in the model's own axes, mm. part is one part's name; leave it out to check the only part, or all of them joined as one piece. holds says where it cannot move, each a Box that takes in the held patch of surface, or "Floor" for everything at its lowest point. loads push: Force puts newtons along x, y, z on the surface within spread_mm of a point, so make spread_mm the size of the patch that really carries it; Weight is its own weight times g. "wind": true adds the pressure of your last ```flow run. "moment": 0.25 adds what the part bears that many seconds into your last ```motion run, with its weight and how it speeds up and turns; it needs part, and no holds or Weight. The material is the part's made_of(), or the printing material; "material" overrides it. "detail" is quick, normal or fine: seconds, up to half a minute, a minute or more. You get the safety factor, the highest stress and where, and the movement."#,
         trust: "- Use the stress check whenever the request names a load, a weight to carry or a stiffness, and after thinning a part that carries something. Size it first with material_data() and plain formulas (bending stress = M c / I; a cantilever bends F L^3 / (3 E I)), then check; if the two are far apart, find out why before you believe either.
 - Hold only what is really held (the screw holes or the clamped face, not the whole back), and say in your finish what you held, what you pushed with and the material.
 - It is good to 2 or 3% for straight walls along the axes. Slanted, curved or thin walls can be 10 to 30% out, and a peak beside a small hole reads up to a fifth too low: ask for fine when it is close. Aim for a safety factor of 2 for a steady, known load in metal, 3 or more for a print, and more for shocks or anything people rely on.
@@ -1677,13 +1692,19 @@ mod tests {
             let from = t.how.find('{').unwrap();
             let mut example = serde_json::Deserializer::from_str(&t.how[from..]).into_iter();
             let ask: serde_json::Value = example.next().unwrap().unwrap();
+            assert!(
+                ["flow", "stress"].contains(&t.kind) || crate::simulate::KINDS.contains(&t.kind)
+            );
             if t.kind == "stress" {
                 serde_json::from_value::<crate::stressdata::Ask>(ask).unwrap();
             }
             let part = format!("Trying.\n```{}\n{{", t.kind);
             assert_eq!(writing(&part), ("Trying.", Some((t.kind, "{"))));
         }
-        let (act, end) = (s.find("\n5. Act on"), s.find("\n6. Finish"));
+        let (act, end) = (
+            s.find(&format!("\n{}. Act on", TESTS.len() + 3)),
+            s.find(&format!("\n{}. Finish", TESTS.len() + 4)),
+        );
         assert!(act.is_some() && act < end);
         assert!(s.contains("never a number for it"));
     }
