@@ -254,12 +254,18 @@ fn the_cpu_takes_over() {
 
 /// One case at the cells asked for, for the table in the last lines of the
 /// module's description:
-/// CASE=cube CELLS=120 cargo test --release --test cfd_gpu -- --ignored --nocapture finer
+/// CASE=cube CELLS=120 BITS=32 cargo test --release --test cfd_gpu -- --ignored --nocapture finer
 #[test]
 #[ignore = "slow: one row of a table"]
 fn finer() {
     let _one = one();
     let read = |name: &str, or: &str| std::env::var(name).unwrap_or(or.into());
+    if read("BITS", "32") == "16" {
+        gpu::REHEARSE.store(3, Ordering::Relaxed);
+    }
+    if read("CAP", "").as_str() == "cpu" {
+        gpu::REHEARSE.store(4, Ordering::Relaxed);
+    }
     let case = read("CASE", "cube");
     let cells: u32 = read("CELLS", "60").parse().unwrap();
     let wing = |code: &str, angle: f64| {
@@ -267,6 +273,7 @@ fn finer() {
     };
     let planform = Some(80.0 * 120.0);
     let (src, speed, passes, area, reference) = match case.as_str() {
+        "sphere1e2" => ("sphere(50)".into(), 0.01516, 2.0, None, "cd 1.09"),
         "sphere1e3" => ("sphere(50)".into(), 0.1516, 3.0, None, "cd 0.47"),
         "sphere1e4" => ("sphere(50)".into(), 1.516, 3.0, None, "cd 0.41"),
         "sphere1e5" => ("sphere(50)".into(), 15.16, 3.0, None, "cd 0.47"),

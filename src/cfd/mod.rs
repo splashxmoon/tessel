@@ -1741,7 +1741,11 @@ fn tunnel(
     let slender = size[0] >= SLENDER * thickness;
     let mut tight = 0;
     let mut boxes = layout(lo, hi, length, h, datum, ground, tight);
-    while count(&boxes) > most_cells as f64 {
+    // The graphics chip has room for more, but takes the shells the CPU would:
+    // the same question gets the same grid on both, and the room goes into
+    // smaller cells. How far out the fine cells reach changes a wing's lift.
+    let shells = |tight, count| tight < TIGHT && count > MAX_CELLS as f64;
+    while shells(tight, count(&boxes)) || count(&boxes) > most_cells as f64 {
         if tight < TIGHT {
             tight += 1;
         } else {

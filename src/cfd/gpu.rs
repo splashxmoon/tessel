@@ -50,7 +50,8 @@ const LEFT_FREE: u64 = 3 << 30;
 const LARGEST_BUFFER: u64 = u32::MAX as u64;
 
 /// For the tests: 1 pretends there is no graphics chip, 2 lets a run fail
-/// after a few rounds.
+/// after a few rounds, 3 keeps the populations as 16-bit numbers, 4 allows no
+/// more cells than the CPU gets.
 #[doc(hidden)]
 pub static REHEARSE: AtomicU32 = AtomicU32::new(0);
 
@@ -114,7 +115,8 @@ pub(super) struct Lease {
 impl Lease {
     /// Hand the grids to the chip.
     pub fn start(&self, levels: &[Level]) -> Result<Runner, String> {
-        Runner::with(&self.chip, levels, PLAIN)
+        let half = REHEARSE.load(Ordering::Relaxed) == 3;
+        Runner::with(&self.chip, levels, Storage { half, ..PLAIN })
     }
 }
 
@@ -144,6 +146,9 @@ pub(super) fn attempt<T>(
             Err(why) => return Ok(Attempt::Left(Some(why))),
         };
         most = most.min(chip.most_cells());
+        if REHEARSE.load(Ordering::Relaxed) == 4 {
+            most = super::MAX_CELLS;
+        }
         let lease = Lease {
             chip,
             most_cells: most,
