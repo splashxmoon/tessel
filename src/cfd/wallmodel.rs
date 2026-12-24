@@ -43,6 +43,10 @@ const SHAPE_GONE: f64 = 3.55;
 /// The share of the wind's push below which the air beside the wall belongs
 /// to a wake. Chosen on the wings at 8 degrees and the sphere at a million.
 const WAKE: f64 = 0.1;
+/// The least share of the eddy viscosity kept beside the wall. With none, a
+/// ripple from cell to cell grows over some ten body lengths in smooth flow;
+/// a tenth stopped it on the wings, this leaves a margin.
+const FLOOR: f32 = 0.25;
 /// How far out the speed is read, in cells.
 const OUT: f32 = 2.5;
 
@@ -67,6 +71,8 @@ struct Cell {
     drag: f32,
     /// 1 where the model rules, 0 where the wall holds the air.
     free: f32,
+    /// 1 where the air is still arriving, 0 past the front.
+    front: f32,
 }
 
 /// What is carried along the skin.
@@ -234,7 +240,9 @@ impl Skin {
             let k = c.x as usize - x;
             // Eddy viscosity only for strain beyond the mean: the shear-improved
             // model of Leveque, Toschi, Shao and Bertoglio (2007). The steady
-            // strain beside the wall is the model's own business.
+            // strain beside the wall is the model's own business. Where the
+            // air is still arriving the strain is steady too, but there it
+            // is the flow's, and without any eddy viscosity thin noses blow up.
             let kept = &self.strain[self.base[z] + *next - 1];
             let now = {
                 let g = |i: usize| f[i][k];
@@ -263,7 +271,7 @@ impl Skin {
             let mean = f32::from_bits(kept.load(Relaxed));
             kept.store((mean + self.slow * (now - mean)).to_bits(), Relaxed);
             let beyond = (1.0 - mean / now.max(1e-12)).max(0.0);
-            held[k] = 1.0 - c.free + c.free * beyond;
+            held[k] = 1.0 - c.free + c.free * beyond.max(c.front).max(FLOOR);
             let here = z * level.slab() + y * nx + c.x as usize;
             let links = &level.links[z][c.first as usize..(c.first + c.count) as usize];
             let read = |at: usize| [0, 1, 2].map(|a| src[at + (VEL + a) * plane]);
@@ -537,6 +545,7 @@ impl Skin {
                 } else {
                     hold
                 };
+                c.front = (cp[i] / FRONT).clamp(0.0, 1.0) as f32;
                 let rules = left > WAKE && gone < 0.5;
                 c.free += 0.3 * (rules as u8 as f32 - c.free);
                 if c.free < 0.01 {
@@ -682,6 +691,7 @@ fn cell(
             height: height.max(0.5),
             drag: 0.0,
             free: 0.0,
+            front: 1.0,
         });
     }
     None
