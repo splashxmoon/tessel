@@ -6,7 +6,7 @@ use crate::cfd::{self, Spinner};
 use crate::engine::{self, Engine};
 use crate::mesh::Mesh;
 use crate::script::Model;
-use crate::{inspect, motion, stress, stressdata};
+use crate::{heat, inspect, motion, stress, stressdata};
 use manifold_rust::manifold::Manifold;
 use manifold_rust::types::OpType;
 use serde::Deserialize;
@@ -17,7 +17,7 @@ use std::fmt::Write;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 
-pub const KINDS: [&str; 2] = ["motion", "engine"];
+pub const KINDS: [&str; 5] = ["motion", "engine", "heat", "shake", "buckle"];
 
 type Progress<'a> = &'a (dyn Fn(f32) + Sync);
 /// A test ready to run: what was asked made sense for this model.
@@ -36,6 +36,9 @@ struct Done {
 #[derive(Clone)]
 enum Kept {
     Motion(Arc<(motion::Report, motion::Track)>),
+    Heat(Arc<Warmed>),
+    /// Shapes the part moves in, one picture each.
+    Shapes(Arc<Vec<stressdata::Shown>>),
     /// The report says it all.
     Nothing,
 }
@@ -229,8 +232,10 @@ impl Lab {
 
     /// Bulk numbers for the 3D view, little-endian. "motion": how many
     /// moments and parts, then the times, then x y z and a quaternion for
-    /// each part at each moment.
-    pub fn bin(&self, kind: &str) -> Result<Vec<u8>, String> {
+    /// each part at each moment. "heat", and "shake/2" for the third shape:
+    /// a grid as the stress check packs it.
+    pub fn bin(&self, name: &str) -> Result<Vec<u8>, String> {
+        let (kind, nth) = name.split_once('/').unwrap_or((name, "0"));
         let kept = lock(&self.at(kind)?.state).kept.clone();
         let mut out = Vec::new();
         match kept.ok_or("That test has not run yet.")? {
@@ -242,18 +247,160 @@ impl Lab {
                 let all = t.times.iter().chain(t.poses.iter().flatten().flatten());
                 all.for_each(|v| out.extend(v.to_le_bytes()));
             }
+            Kept::Heat(k) => out = k.shown.bytes(),
+            Kept::Shapes(l) => {
+                let l = nth.parse::<usize>().ok().and_then(|i| l.get(i));
+                out = l.ok_or("There is no such shape.")?.bytes();
+            }
             Kept::Nothing => return Err("There is nothing to draw of that test.".into()),
         }
         Ok(out)
     }
 
     /// Settle what was asked, before anything runs.
-    fn job(&self, kind: &str, m: &Arc<Model>, ask: &Value, _printing: &str) -> Result<Job, String> {
+    fn job(&self, kind: &str, m: &Arc<Model>, ask: &Value, printing: &str) -> Result<Job, String> {
         match kind {
             "motion" => move_it(m, read(ask)?),
             "engine" => fire(m, read(ask)?),
+            "heat" => warm_up(m, read(ask)?, printing),
+            "shake" => self.shake(m, ask, printing),
+            "buckle" => self.buckle(m, ask, printing),
             _ => Err(format!("There is no test called \"{kind}\".")),
         }
+    }
+
+    /// What the last heat run does to the part a check is about, if asked for.
+    pub fn warmth(
+        &self,
+        m: &Arc<Model>,
+        ask: &stressdata::Ask,
+        job: &stressdata::Job,
+    ) -> Result<Option<Warmth>, String> {
+        if !ask.heat {
+            return Ok(None);
+        }
+        let Some(Kept::Heat(run)) = self.kept("heat", m) else {
+            return Err("Run the heat on this model first, then add what it does.".into());
+        };
+        if let Some(why) = &run.held_back {
+            return Err(format!("That heat run cannot be built on: {why}"));
+        }
+        let made = &job.settings.material.name;
+        if run.parts != job.parts || &run.material != made {
+            return Err(format!(
+                "The heat was worked out for {} in {}. Run it again for {} in {made}.",
+                run.what, run.material, job.what
+            ));
+        }
+        let hot = stress::hot(made, run.start_c)?;
+        Ok(Some(Warmth { run, hot }))
+    }
+
+    /// A stress check's ask, settled for a sum that builds on the same holds
+    /// and loads.
+    fn strained(
+        &self,
+        m: &Arc<Model>,
+        ask: &Value,
+        printing: &str,
+    ) -> Result<(stressdata::Job, Option<Warmth>), String> {
+        let ask: stressdata::Ask = read(ask)?;
+        if ask.wind {
+            return Err(
+                "The wind can be added to the stress check only. Put a Force where it pushes."
+                    .into(),
+            );
+        }
+        let mut job = stressdata::job(m, &ask, printing)?;
+        self.moving_loads(m, &ask, &mut job)?;
+        let warm = self.warmth(m, &ask, &job)?;
+        Ok((job, warm))
+    }
+
+    /// The speeds a part rings at, and with "turning" how they change as it
+    /// turns.
+    fn shake(&self, m: &Arc<Model>, ask: &Value, printing: &str) -> Result<Job, String> {
+        let mut ask = ask.clone();
+        let mut take = |name: &str| ask.as_object_mut().and_then(|o| o.remove(name));
+        let count = take("count").map_or(Ok(6), |v| read::<usize>(&v))?;
+        if !(1..=12).contains(&count) {
+            return Err("count is how many ways of shaking to find, from 1 to 12.".into());
+        }
+        let turning = take("turning").filter(|v| !v.is_null());
+        let turning: Option<Turning> = turning.map(|v| read(&v)).transpose()?;
+        if turning
+            .as_ref()
+            .is_some_and(|t| t.rpm.is_nan() || t.rpm <= 0.0)
+        {
+            return Err("turning needs an rpm above nought: the fastest it runs.".into());
+        }
+        let (job, warm) = self.strained(m, &ask, printing)?;
+        Ok(Box::new(move |stop, progress| {
+            let options = stress::Options {
+                wind: None,
+                heat: warm.as_ref().map(Warmth::on),
+            };
+            let share = if turning.is_some() { 0.3 } else { 1.0 };
+            let (mut modes, shapes) =
+                stress::vibrate(&job.mesh, &job.settings, &options, count, stop, &|p| {
+                    progress(p * share)
+                })?;
+            let spin = turning.map(|t| {
+                let mut orders = vec![1, 2];
+                orders.extend(t.nudges.filter(|n| *n > 2));
+                // Some way past the top speed: a crossing just above it is
+                // felt below it too.
+                let rotor = stress::Rotor {
+                    axis: t.axis,
+                    centre: t.centre_mm,
+                    rpms: (0..=6).map(|i| t.rpm * 1.3 * f64::from(i) / 6.0).collect(),
+                    orders,
+                    modes: count.min(4),
+                };
+                stress::campbell(&job.mesh, &job.settings, &options, &rotor, stop, &|p| {
+                    progress(share + p * (1.0 - share))
+                })
+            });
+            let spin = spin.transpose()?;
+            for w in &job.withheld {
+                let why = w.split_once(": ").map_or("", |w| w.1);
+                modes.withheld.push(format!("hz: {why}"));
+            }
+            modes.notes.splice(0..0, job.notes.iter().cloned());
+            let shapes: Vec<_> = shapes.iter().map(stressdata::shown).collect();
+            Ok(Done {
+                said: shaken(&modes, spin.as_ref(), &job),
+                report: json!({"modes": modes, "spin": spin, "most": shapes.iter().map(furthest).collect::<Vec<_>>(),
+                    "what": job.what, "parts": job.parts, "material": job.settings.material.name, "careful": job.careful}),
+                kept: Kept::Shapes(Arc::new(shapes)),
+            })
+        }))
+    }
+
+    /// How far the loads are from folding the part sideways.
+    fn buckle(&self, m: &Arc<Model>, ask: &Value, printing: &str) -> Result<Job, String> {
+        let (job, warm) = self.strained(m, ask, printing)?;
+        Ok(Box::new(move |stop, progress| {
+            let options = stress::Options {
+                wind: None,
+                heat: warm.as_ref().map(Warmth::on),
+            };
+            let (mut b, shape) =
+                stress::buckling(&job.mesh, &job.settings, &options, stop, progress)?;
+            for w in &job.withheld {
+                let why = w.split_once(": ").map_or("", |w| w.1);
+                b.withheld.push(format!("factor: {why}"));
+            }
+            b.withheld.dedup();
+            b.notes.splice(0..0, job.notes.iter().cloned());
+            let shown = stressdata::shown(&shape);
+            Ok(Done {
+                said: folded(&b, &job),
+                report: json!({"buckling": b, "most": [furthest(&shown)],
+                    "what": job.what, "parts": job.parts, "material": job.settings.material.name, "careful": job.careful}),
+                kept: Kept::Shapes(Arc::new(vec![shown])),
+            })
+        }))
     }
 
     /// Add what a moving part bears at the moment asked for to a stress check.
@@ -354,6 +501,250 @@ fn few(v: f64) -> String {
         a if a < 100.0 => format!("{v:.1}"),
         _ => format!("{v:.0}"),
     }
+}
+
+// ---- Heat, vibration and folding ----
+
+/// What a heat run leaves for the stress check.
+pub struct Warmed {
+    field: heat::Field,
+    parts: Vec<usize>,
+    what: String,
+    material: String,
+    start_c: f64,
+    /// Why its temperatures are not to be built on.
+    held_back: Option<String>,
+    shown: stressdata::Shown,
+}
+
+/// That, with what the heat does to the material.
+pub struct Warmth {
+    run: Arc<Warmed>,
+    hot: stress::Hot,
+}
+
+impl Warmth {
+    pub fn on(&self) -> stress::Heat<'_> {
+        stress::Heat {
+            field: &self.run.field,
+            hot: self.hot.clone(),
+        }
+    }
+}
+
+/// How it turns, for the speeds that set it ringing.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Turning {
+    axis: [f32; 3],
+    #[serde(default)]
+    centre_mm: [f32; 3],
+    /// The fastest it runs.
+    rpm: f64,
+    /// How many times a turn something nudges it, such as vanes it passes.
+    #[serde(default)]
+    nudges: Option<u32>,
+}
+
+#[derive(Deserialize)]
+#[serde(default, deny_unknown_fields)]
+struct HeatAsk {
+    part: String,
+    material: String,
+    /// Heat made in it, spread evenly through all of it.
+    watts: f64,
+    sources: Vec<heat::Source>,
+    surfaces: Vec<heat::Surface>,
+    start_c: f64,
+    seconds: Option<f64>,
+    steps: u32,
+    detail: String,
+}
+
+impl Default for HeatAsk {
+    fn default() -> Self {
+        HeatAsk {
+            part: String::new(),
+            material: String::new(),
+            watts: 0.0,
+            sources: Vec::new(),
+            surfaces: Vec::new(),
+            start_c: 20.0,
+            seconds: None,
+            steps: 40,
+            detail: String::new(),
+        }
+    }
+}
+
+fn warm_up(m: &Arc<Model>, ask: HeatAsk, printing: &str) -> Result<Job, String> {
+    if !(1..=400).contains(&ask.steps) {
+        return Err("steps goes from 1 to 400.".into());
+    }
+    let which = stressdata::Ask {
+        part: ask.part,
+        material: ask.material,
+        detail: ask.detail,
+        ..Default::default()
+    };
+    let job = stressdata::job(m, &which, printing)?;
+    let mut sources = ask.sources;
+    if ask.watts != 0.0 {
+        let (lo, hi) = job.mesh.bounds();
+        sources.push(heat::Source {
+            lo: lo.map(|v| v - 1.0),
+            hi: hi.map(|v| v + 1.0),
+            watts: ask.watts,
+        });
+    }
+    let settings = heat::Settings {
+        cells: job.settings.cells,
+        material: heat::material(&job.settings.material.name)?,
+        surfaces: ask.surfaces,
+        sources,
+        start_c: ask.start_c,
+        seconds: ask.seconds,
+        steps: ask.steps,
+    };
+    Ok(Box::new(move |stop, progress| {
+        let (mut r, field) = heat::run(&job.mesh, &settings, stop, progress)?;
+        // It says "temperatures" for all it found.
+        for w in &mut r.withheld {
+            if let Some(why) = w.strip_prefix("temperatures: ") {
+                *w = format!("all: {why}");
+            }
+        }
+        r.notes.splice(0..0, job.notes.iter().cloned());
+        let shown = stressdata::shown(&stress::Field {
+            origin: field.origin,
+            cell: field.cell,
+            dims: field.dims,
+            data: (field.data.iter())
+                .map(|t| [0.0, 0.0, 0.0, warmth_of(*t, &r)])
+                .collect(),
+        });
+        let mut report = json!(r);
+        report["what"] = json!(job.what);
+        report["parts"] = json!(job.parts);
+        report["material"] = json!(settings.material.name);
+        // "seconds" is how long the sums took.
+        report["after_s"] = json!(settings.seconds);
+        Ok(Done {
+            said: warmed(&r, &job, settings.seconds),
+            report,
+            kept: Kept::Heat(Arc::new(Warmed {
+                field,
+                held_back: why(&r.withheld, "max_c").map(String::from),
+                parts: job.parts,
+                what: job.what,
+                material: settings.material.name,
+                start_c: settings.start_c,
+                shown,
+            })),
+        })
+    }))
+}
+
+/// How far a cell is from the coolest to the hottest, for the colours. Never
+/// quite nought, which stands for no material.
+fn warmth_of(t: f32, r: &heat::Report) -> f32 {
+    if t == 0.0 {
+        return 0.0;
+    }
+    let share = (f64::from(t) - r.min_c) / (r.max_c - r.min_c).max(1e-9);
+    share.clamp(1e-4, 1.0) as f32
+}
+
+/// The furthest any cell of a picture moves.
+fn furthest(s: &stressdata::Shown) -> f32 {
+    let far = |v: &[f32; 4]| (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt();
+    s.data.iter().map(far).fold(0.0, f32::max)
+}
+
+fn warmed(r: &heat::Report, job: &stressdata::Job, after: Option<f64>) -> String {
+    let when = after.map_or("once nothing changes any more".into(), |s| {
+        format!("after {} s", few(s))
+    });
+    let at = |p: [f32; 3]| format!("({:.1}, {:.1}, {:.1})", p[0], p[1], p[2]);
+    let mut s = format!(
+        "Heat in {}, in {}, {when}: hottest {}, coolest {}. Heat put in {}, heat given off {}.",
+        job.what,
+        job.settings.material.name,
+        or_why(
+            &r.withheld,
+            "max_c",
+            format!("{:.1} C at {}", r.max_c, at(r.max_at))
+        ),
+        or_why(
+            &r.withheld,
+            "min_c",
+            format!("{:.1} C at {}", r.min_c, at(r.min_at))
+        ),
+        or_why(&r.withheld, "in_w", format!("{} W", few(r.in_w))),
+        or_why(&r.withheld, "out_w", format!("{} W", few(r.out_w))),
+    );
+    told(&mut s, &r.withheld, &r.notes);
+    s
+}
+
+fn shaken(m: &stress::Modes, spin: Option<&stress::Campbell>, job: &stressdata::Job) -> String {
+    let list: Vec<String> = m.hz.iter().map(|h| few(*h)).collect();
+    let mut s = format!(
+        "{} in {} rings at {}.",
+        job.what,
+        job.settings.material.name,
+        or_why(&m.withheld, "hz", format!("{} Hz", list.join(", ")))
+    );
+    for c in &job.careful {
+        let _ = write!(s, "\nCAREFUL: {c}");
+    }
+    told(&mut s, &m.withheld, &m.notes);
+    let Some(c) = spin else { return s };
+    let top = c.rpm.last().copied().unwrap_or(0.0);
+    if why(&c.withheld, "hz").is_some() {
+        s.push_str("\nThe speeds to avoid are withheld.");
+    } else if c.crossings.is_empty() {
+        let _ = write!(s, "\nTurning does not set it ringing up to {top:.0} rpm.");
+    } else {
+        let _ = write!(s, "\nSpeeds to avoid, looked at up to {top:.0} rpm:");
+        for x in &c.crossings {
+            let _ = write!(
+                s,
+                " {:.0} rpm ({} nudges a turn meet {} Hz);",
+                x.rpm,
+                x.order,
+                few(x.hz)
+            );
+        }
+    }
+    told(&mut s, &c.withheld, &c.notes);
+    s
+}
+
+fn folded(b: &stress::Buckling, job: &stressdata::Job) -> String {
+    let mut s = match why(&b.withheld, "factor") {
+        Some(_) => "How much load would fold it sideways is withheld.".into(),
+        None if b.factor >= 1000.0 => format!(
+            "{} folds sideways only at over 1000 times this load.",
+            job.what
+        ),
+        None => format!(
+            "{} in {} folds sideways at {:.2} times this load{}.",
+            job.what,
+            job.settings.material.name,
+            b.factor,
+            if b.factor < 1.0 {
+                ": it FOLDS under it"
+            } else {
+                ""
+            }
+        ),
+    };
+    for c in &job.careful {
+        let _ = write!(s, "\nCAREFUL: {c}");
+    }
+    told(&mut s, &b.withheld, &b.notes);
+    s
 }
 
 // ---- Airflow ----
@@ -859,6 +1250,108 @@ mod tests {
         let bracket = Arc::new(build_simple(r#"part("bracket", box(10, 10, 10))"#).unwrap());
         let e = go(&lab, "engine", &bracket, json!({})).unwrap_err();
         assert!(e.contains("told apart by their names"), "{e}");
+    }
+
+    #[test]
+    fn heat_warms_a_bar_and_the_stress_check_takes_it() {
+        let m = Arc::new(
+            build_simple(
+                r#"part("bar", box(100, 10, 10).move(50, 0, 5)); made_of("bar", "6061");"#,
+            )
+            .unwrap(),
+        );
+        let lab = Lab::default();
+        let check = |heat: bool| {
+            let ask = stressdata::Ask {
+                heat,
+                holds: vec![stress::Hold::Box {
+                    lo: [-1.0, -6.0, -1.0],
+                    hi: [0.1, 6.0, 11.0],
+                }],
+                ..Default::default()
+            };
+            let job = stressdata::job(&m, &ask, "PLA").unwrap();
+            lab.warmth(&m, &ask, &job).map(|w| (job, w))
+        };
+        assert!(check(false).unwrap().1.is_none());
+        assert!(check(true).err().unwrap().contains("Run the heat"));
+        // 10 W in at one end, the other kept at 20 C: they differ by P L / (k A).
+        let ask = json!({"detail": "quick",
+            "surfaces": [{"Fixed": {"on": {"Box": {"lo": [-1, -9, -9], "hi": [0.01, 9, 19]}}, "celsius": 20}},
+                {"Flux": {"on": {"Box": {"lo": [99.99, -9, -9], "hi": [101, 9, 19]}}, "w_m2": 100000}}]});
+        let said = go(&lab, "heat", &m, ask).unwrap();
+        let r = lab.report("heat").unwrap();
+        let k = heat::material("6061").unwrap().conductivity[0][1];
+        let rise = 10.0 * 0.1 / (k * 1e-4);
+        let got = r["max_c"].as_f64().unwrap() - 20.0;
+        assert!((got / rise - 1.0).abs() < 0.05, "{got} for {rise}");
+        assert!(
+            said.contains("hottest") && said.contains("once nothing"),
+            "{said}"
+        );
+        assert!(lab.bin("heat").unwrap().len() > 28);
+        // It swells by the mean rise.
+        let (job, warm) = check(true).unwrap();
+        let options = stress::Options {
+            wind: None,
+            heat: warm.as_ref().map(Warmth::on),
+        };
+        let stop = AtomicBool::new(false);
+        let (s, _) = stress::run_with(&job.mesh, &job.settings, &options, &stop, &|_| {}).unwrap();
+        let swell = 23.6e-6 * rise / 2.0 * 100.0;
+        assert!(
+            (s.max_move_mm / swell - 1.0).abs() < 0.1,
+            "{} {swell}",
+            s.max_move_mm
+        );
+        // Nothing for the heat to leave by is an error, not a number.
+        assert!(go(&lab, "heat", &m, json!({"watts": 5})).is_err());
+        assert!(go(&lab, "heat", &m, json!({"wats": 5})).is_err());
+    }
+
+    #[test]
+    fn a_strut_rings_and_folds_as_the_textbook_says() {
+        let m = Arc::new(
+            build_simple(r#"part("strut", box(6, 10, 200)); made_of("strut", "6061");"#).unwrap(),
+        );
+        let lab = Lab::default();
+        let mat = stress::material("6061").unwrap();
+        let (e, rho) = (mat.stiffness_mpa * 1e6, mat.density_g_cm3 * 1000.0);
+        let (w, t, l) = (0.010, 0.006, 0.2f64);
+        let i = w * t * t * t / 12.0;
+        let said = go(
+            &lab,
+            "shake",
+            &m,
+            json!({"detail": "quick", "holds": ["Floor"], "count": 2,
+                "turning": {"axis": [0, 0, 1], "rpm": 5000}}),
+        )
+        .unwrap();
+        let r = lab.report("shake").unwrap();
+        let hz = r["modes"]["hz"][0].as_f64().unwrap();
+        let book = 1.8751f64.powi(2) / (2.0 * std::f64::consts::PI)
+            * (e * i / (rho * w * t * l.powi(4))).sqrt();
+        assert!((hz / book - 1.0).abs() < 0.05, "{hz} for {book}");
+        assert!(said.contains("Speeds to avoid"), "{said}");
+        assert_eq!(r["most"].as_array().unwrap().len(), 2);
+        assert!(lab.bin("shake/1").is_ok() && lab.bin("shake/2").is_err());
+
+        // Past where it runs away with itself nothing is told as a number.
+        let fast = json!({"detail": "quick", "holds": ["Floor"], "count": 1,
+            "turning": {"axis": [0, 0, 1], "rpm": 9000}});
+        let said = go(&lab, "shake", &m, fast).unwrap();
+        assert!(said.contains("speeds to avoid are withheld"), "{said}");
+
+        let ask = json!({"detail": "quick", "holds": ["Floor"],
+            "loads": [{"Force": {"at": [0, 0, 200], "newtons": [0, 0, -500], "spread_mm": 9}}]});
+        go(&lab, "buckle", &m, ask.clone()).unwrap();
+        let r = lab.report("buckle").unwrap();
+        let factor = r["buckling"]["factor"].as_f64().unwrap();
+        let book = std::f64::consts::PI.powi(2) * e * i / (4.0 * l * l) / 500.0;
+        assert!((factor / book - 1.0).abs() < 0.05, "{factor} for {book}");
+        let mut windy = ask;
+        windy["wind"] = json!(true);
+        assert!(go(&lab, "buckle", &m, windy).unwrap_err().contains("wind"));
     }
 
     #[test]

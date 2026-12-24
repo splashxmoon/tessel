@@ -841,12 +841,7 @@ impl App {
             // dims, origin, cell, then movement (mm) and stress (MPa) per cell
             "stress" => {
                 let f = (lock(&self.stress).shown.clone()).ok_or("No stress check yet.")?;
-                f.dims
-                    .iter()
-                    .for_each(|d| out.extend((*d as u32).to_le_bytes()));
-                floats(&mut out, f.origin);
-                floats(&mut out, [f.cell]);
-                floats(&mut out, f.data.iter().flatten().copied());
+                out = f.bytes();
             }
             // lines, then per line: point count, x y z speed per point
             "streamlines" => {
@@ -1012,6 +1007,7 @@ impl App {
         let wind = ask.wind.then(|| self.wind(m, job)).transpose()?;
         let mut job = job.clone();
         self.lab.moving_loads(m, ask, &mut job)?;
+        let warm = self.lab.warmth(m, ask, &job)?;
         let job = &job;
         {
             let mut st = lock(&self.stress);
@@ -1032,7 +1028,11 @@ impl App {
                 field,
                 pascals: *pascals,
             });
-            stress::run(&job.mesh, &job.settings, wind, stop, &|p| {
+            let options = stress::Options {
+                wind,
+                heat: warm.as_ref().map(simulate::Warmth::on),
+            };
+            stress::run_with(&job.mesh, &job.settings, &options, stop, &|p| {
                 if mine() {
                     lock(&self.stress).progress = p;
                 }
@@ -1080,6 +1080,7 @@ impl App {
             self.wind(&m, &job)?;
         }
         self.lab.moving_loads(&m, &ask, &mut job.clone())?;
+        self.lab.warmth(&m, &ask, &job)?;
         let stop = renew(&self.stress_stop);
         lock(&self.stress).running = true;
         let app = self.clone();
@@ -2071,10 +2072,15 @@ impl Workshop for Bench {
         }
         let mut job = stressdata::job(m, &ask, MATERIALS[0].name)?;
         self.1.moving_loads(m, &ask, &mut job)?;
-        let (r, _) = stress::run(
+        let warm = self.1.warmth(m, &ask, &job)?;
+        let options = stress::Options {
+            wind: None,
+            heat: warm.as_ref().map(simulate::Warmth::on),
+        };
+        let (r, _) = stress::run_with(
             &job.mesh,
             &job.settings,
-            None,
+            &options,
             &AtomicBool::new(false),
             &|_| {},
         )?;

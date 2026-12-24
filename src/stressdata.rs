@@ -26,6 +26,9 @@ pub struct Ask {
     /// Seconds into the last motion run: add what the part bears then.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub moment: Option<f32>,
+    /// Add what the last heat run does to the part: it swells, softens and
+    /// weakens where it is warm.
+    pub heat: bool,
     /// "quick", "normal" or "fine".
     pub detail: String,
 }
@@ -265,6 +268,19 @@ pub struct Shown {
     pub origin: [f32; 3],
     pub cell: f32,
     pub data: Vec<[f32; 4]>,
+}
+
+impl Shown {
+    /// As the window reads it, little-endian.
+    pub fn bytes(&self) -> Vec<u8> {
+        let head = self.dims.map(|d| (d as u32).to_le_bytes());
+        let at = self.origin.iter().chain([&self.cell]);
+        let all = at.chain(self.data.iter().flatten());
+        (head.into_iter())
+            .chain(all.map(|v| v.to_le_bytes()))
+            .flatten()
+            .collect()
+    }
 }
 
 const EMPTY: [f32; 4] = [0.0; 4];

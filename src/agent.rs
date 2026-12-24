@@ -846,11 +846,42 @@ const TESTS: &[Test] = &[
         status: "Checking the stress",
         says: "Stress check",
         run: |shop, ask| shop.stress(ask),
-        how: r#"Check whether the last model that built holds a load, and how far it bends: one sentence, then a ```stress block with JSON such as {"part": "bracket", "holds": [{"Box": {"lo": [-25, -1, 0], "hi": [25, 0.5, 50]}}], "loads": [{"Force": {"at": [0, -40, 5], "newtons": [0, 0, -50], "spread_mm": 6}}, {"Weight": {"g": 1}}]}. All places are in the model's own axes, mm. part is one part's name; leave it out to check the only part, or all of them joined as one piece. holds says where it cannot move, each a Box that takes in the held patch of surface, or "Floor" for everything at its lowest point. loads push: Force puts newtons along x, y, z on the surface within spread_mm of a point, so make spread_mm the size of the patch that really carries it; Weight is its own weight times g. "wind": true adds the pressure of your last ```flow run. "moment": 0.25 adds what the part bears that many seconds into your last ```motion run, with its weight and how it speeds up and turns; it needs part, and no holds or Weight. The material is the part's made_of(), or the printing material; "material" overrides it. "detail" is quick, normal or fine: seconds, up to half a minute, a minute or more. You get the safety factor, the highest stress and where, and the movement."#,
+        how: r#"Check whether the last model that built holds a load, and how far it bends: one sentence, then a ```stress block with JSON such as {"part": "bracket", "holds": [{"Box": {"lo": [-25, -1, 0], "hi": [25, 0.5, 50]}}], "loads": [{"Force": {"at": [0, -40, 5], "newtons": [0, 0, -50], "spread_mm": 6}}, {"Weight": {"g": 1}}]}. All places are in the model's own axes, mm. part is one part's name; leave it out to check the only part, or all of them joined as one piece. holds says where it cannot move, each a Box that takes in the held patch of surface, or "Floor" for everything at its lowest point. loads push: Force puts newtons along x, y, z on the surface within spread_mm of a point, so make spread_mm the size of the patch that really carries it; Weight is its own weight times g. "wind": true adds the pressure of your last ```flow run. "heat": true adds what your last ```heat run on the same part does: it swells, softens and weakens. "moment": 0.25 adds what the part bears that many seconds into your last ```motion run, with its weight and how it speeds up and turns; it needs part, and no holds or Weight. The material is the part's made_of(), or the printing material; "material" overrides it. "detail" is quick, normal or fine: seconds, up to half a minute, a minute or more. You get the safety factor, the highest stress and where, and the movement."#,
         trust: "- Use the stress check whenever the request names a load, a weight to carry or a stiffness, and after thinning a part that carries something. Size it first with material_data() and plain formulas (bending stress = M c / I; a cantilever bends F L^3 / (3 E I)), then check; if the two are far apart, find out why before you believe either.
 - Hold only what is really held (the screw holes or the clamped face, not the whole back), and say in your finish what you held, what you pushed with and the material.
 - It is good to 2 or 3% for straight walls along the axes. Slanted, curved or thin walls can be 10 to 30% out, and a peak beside a small hole reads up to a fifth too low: ask for fine when it is close. Aim for a safety factor of 2 for a steady, known load in metal, 3 or more for a print, and more for shocks or anything people rely on.
-- It takes the part as solid, and does not see sparse infill, layers peeling, buckling of slender parts, wear, repeated loading (fatigue), heat, or creep in plastic under a steady load. Say which of these matters here. Its answer is a calculation, never proof or certification.",
+- It takes the part as solid, and does not see sparse infill, layers peeling, wear, repeated loading (fatigue), or creep in plastic under a steady load. Say which of these matters here. Its answer is a calculation, never proof or certification.
+- A slender or thin part under a push along it can fold long before the material gives way: run ```buckle on it too, with the same holds and loads.",
+    },
+    Test {
+        kind: "heat",
+        step: "Heat",
+        line: "Following the heat",
+        status: "Working out the heat",
+        says: "Heat run",
+        run: |shop, ask| shop.simulate("heat", ask),
+        how: r#"Work out how warm a part of the last model that built gets: one sentence, then a ```heat block with JSON such as {"part": "sink", "watts": 0, "sources": [{"lo": [-5, -5, 0], "hi": [5, 5, 2], "watts": 10}], "surfaces": [{"Film": {"on": "All", "w_m2k": 8, "celsius": 25}}]}. watts is heat made evenly all through it; sources is heat made in what lies inside a box. surfaces say what happens at the outside, on "All" or on {"Box": {"lo": [x, y, z], "hi": [x, y, z]}}: Film is air or water running along it (still air 5 to 10 W/m2K, a fan 20 to 100, water hundreds to thousands), Fixed {"on", "celsius"} is kept at a temperature, Radiate {"on", "emissivity", "celsius"} glows (0.05 polished metal, 0.9 paint and plastic), Flux {"on", "w_m2"} puts heat in. Without "seconds" you get the temperatures in the end; with "seconds": 60 those after a minute, from "start_c". part, material and detail are as in ```stress. It takes seconds."#,
+        trust: "- Use the heat run when a part carries, makes or sits beside heat. The conduction is good to under 1%; what goes in is not: a film figure for air is easily out by a third, so give a range from two runs, and say which figure you assumed. It does not follow the air, joints between parts are taken as perfect, and melting takes no heat. Hold the hottest spot against the material's limits yourself.",
+    },
+    Test {
+        kind: "shake",
+        step: "Vibration",
+        line: "Finding how it shakes",
+        status: "Finding how it shakes",
+        says: "Vibration check",
+        run: |shop, ask| shop.simulate("shake", ask),
+        how: r#"Find the speeds at which a part of the last model that built rings: one sentence, then a ```shake block with JSON such as {"part": "arm", "holds": ["Floor"], "count": 6}. part, material, holds, loads, moment, heat and detail are as in ```stress; loads are only needed when they pull it taut or press it slack. For a part that turns add "turning": {"axis": [0, 0, 1], "centre_mm": [0, 0, 0], "rpm": 6000, "nudges": 5}: rpm is the fastest it runs, nudges how many times a turn something disturbs it, such as vanes it passes; you then also get the speeds to avoid. It takes from seconds to a few minutes."#,
+        trust: "- Run the vibration check for anything a motor, engine, propeller or wheel shakes, and for slender arms. Keep the lowest ringing speed a fifth or more away from what shakes it. It gives where it rings, never how far it swings: that takes damping, which is not in it. Real holds give a little, so real parts ring somewhat lower than this says.",
+    },
+    Test {
+        kind: "buckle",
+        step: "Folding",
+        line: "Seeing if it folds",
+        status: "Checking if it folds",
+        says: "Folding check",
+        run: |shop, ask| shop.simulate("buckle", ask),
+        how: r#"Check whether a thin part of the last model that built folds sideways under its load (buckling): one sentence, then a ```buckle block with JSON such as {"part": "strut", "holds": ["Floor"], "loads": [{"Force": {"at": [0, 0, 200], "newtons": [0, 0, -100], "spread_mm": 5}}]}. All of it is as in ```stress, without wind. You get how many times the load could grow before it folds. It takes from seconds to a few minutes."#,
+        trust: "- The folding figure is for a perfectly straight part pushed perfectly straight. Real ones fold sooner: ask for 3 or more, and more still for thin shells, which can fold at a fifth of it. It says nothing about the material giving way, so run ```stress as well.",
     },
 ];
 
