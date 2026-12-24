@@ -3,6 +3,7 @@
 use crate::faces::{self, cross, dot, size, unit};
 use crate::live;
 use crate::mesh::{Mesh, facets};
+use crate::motion::{self, Drive, Kind, Start};
 use manifold_rust::cross_section::CrossSection;
 use manifold_rust::linalg::{Mat3x4, Vec2, Vec3};
 use manifold_rust::manifold::Manifold;
@@ -148,6 +149,8 @@ pub struct Model {
     pub mesh: Mesh,
     pub params: Vec<Param>,
     pub log: Vec<String>,
+    /// How the parts move, when the script says so.
+    pub motion: Option<motion::Setup>,
 }
 
 type Res<T> = Result<T, Box<EvalAltResult>>;
@@ -1043,6 +1046,7 @@ struct State {
     aids: Vec<String>,
     /// Parts named with what they are made of.
     made: Vec<(String, String)>,
+    motion: Option<motion::Setup>,
 }
 
 fn engine(state: Arc<Mutex<State>>, set: HashMap<String, f64>, cancel: Arc<AtomicBool>) -> Engine {
@@ -1181,6 +1185,12 @@ fn engine(state: Arc<Mutex<State>>, set: HashMap<String, f64>, cancel: Arc<Atomi
             if let Some(m) = st.made.iter().find(|m| m.0 == name).map(|m| m.1.clone()) {
                 st.made.push((to.into(), m));
             }
+            // With another part still called that, motion means the other one.
+            if !st.parts.iter().any(|p| p.0 == name)
+                && let Some(m) = &mut st.motion
+            {
+                m.rename(name, to);
+            }
             Ok(())
         },
     );
@@ -1204,6 +1214,7 @@ fn engine(state: Arc<Mutex<State>>, set: HashMap<String, f64>, cancel: Arc<Atomi
         st.lock().unwrap().made.push((name.into(), m.name.into()));
         Ok(())
     });
+    moving(&mut e, &state);
     // A mark the app puts around a piece to find it in the model again.
     e.register_fn("keep__", |id: i64, d: Dynamic| -> Dynamic {
         let Some(s) = d.clone().try_cast::<Solid>() else {
@@ -1755,6 +1766,360 @@ fn shaping(e: &mut Engine) {
     });
 }
 
+/// How parts move: joints, motors, springs, loads and contact, by part name.
+fn moving(e: &mut Engine, state: &Arc<Mutex<State>>) {
+    type Say = Arc<dyn Fn(&dyn Fn(&mut motion::Setup)) + Send + Sync>;
+    let st = state.clone();
+    let say: Say = Arc::new(move |f| f(st.lock().unwrap().motion.get_or_insert_default()));
+    let three = |a: &Array| point(a).map(|p| [p.x, p.y, p.z]);
+    /// Zero or more.
+    fn least(d: &Dynamic, what: &str) -> Res<f64> {
+        let v = num(d)?;
+        if v >= 0.0 {
+            Ok(v)
+        } else {
+            err(format!("{what} cannot be below zero (got {v})"))
+        }
+    }
+
+    let s = say.clone();
+    e.register_fn("fix", move |part: &str| {
+        s(&|m| m.fixed.push(part.into()));
+    });
+    for (word, kind) in [
+        ("hinge", Kind::Hinge),
+        ("slider", Kind::Slider),
+        ("cylindrical", Kind::Cylindrical),
+        ("weld", Kind::Fixed),
+        ("ball", Kind::Ball),
+    ] {
+        let s = say.clone();
+        let join = move |name: &str, a: &str, b: &str, p: [f64; 3], axis: [f64; 3]| {
+            s(&|m| {
+                m.joints.push(motion::Joint {
+                    name: name.into(),
+                    kind,
+                    a: a.into(),
+                    b: b.into(),
+                    at_mm: p,
+                    axis,
+                });
+            });
+        };
+        if matches!(kind, Kind::Fixed | Kind::Ball) {
+            e.register_fn(
+                word,
+                move |name: &str, a: &str, b: &str, p: Array| -> Res<()> {
+                    join(name, a, b, three(&p)?, [0.0, 0.0, 1.0]);
+                    Ok(())
+                },
+            );
+        } else {
+            e.register_fn(
+                word,
+                move |name: &str, a: &str, b: &str, p: Array, axis: Array| -> Res<()> {
+                    join(name, a, b, three(&p)?, three(&axis)?);
+                    Ok(())
+                },
+            );
+        }
+    }
+
+    let link = |say: &Say| {
+        let s = say.clone();
+        move |kind: &str, a: &str, b: &str, ratio: f64| {
+            s(&|m| {
+                m.links.push(motion::Link {
+                    kind: kind.into(),
+                    a: a.into(),
+                    b: b.into(),
+                    ratio,
+                });
+            });
+        }
+    };
+    let l = link(&say);
+    e.register_fn(
+        "gear_pair",
+        move |a: &str, b: &str, ta: Dynamic, tb: Dynamic| -> Res<()> {
+            let (ta, tb) = (num(&ta)?, num(&tb)?);
+            if ta == 0.0 || tb == 0.0 {
+                return err("gear_pair() takes the teeth of both gears");
+            }
+            l("gears", a, b, -ta / tb);
+            Ok(())
+        },
+    );
+    let l = link(&say);
+    e.register_fn(
+        "belt_pair",
+        move |a: &str, b: &str, da: Dynamic, db: Dynamic| -> Res<()> {
+            let ratio = pos(&da, "a pulley's diameter")? / pos(&db, "a pulley's diameter")?;
+            l("belt", a, b, ratio);
+            Ok(())
+        },
+    );
+    let l = link(&say);
+    e.register_fn(
+        "rack_pair",
+        move |a: &str, b: &str, r: Dynamic| -> Res<()> {
+            l("rack", a, b, num(&r)?.to_radians());
+            Ok(())
+        },
+    );
+    let l = link(&say);
+    e.register_fn("screw_pair", move |a: &str, lead: Dynamic| -> Res<()> {
+        l("screw", a, &format!("{a}:slide"), num(&lead)? / 360.0);
+        Ok(())
+    });
+
+    let motor = |say: &Say| {
+        let s = say.clone();
+        move |joint: &str, drive: Drive| {
+            s(&|m| {
+                m.motors.push(motion::Motor {
+                    joint: joint.into(),
+                    drive: drive.clone(),
+                });
+            });
+        }
+    };
+    let d = motor(&say);
+    e.register_fn("motor_speed", move |j: &str, v: Dynamic| -> Res<()> {
+        let speed = num(&v)?;
+        d(
+            j,
+            Drive::Speed {
+                speed,
+                ramp_s: 0.0,
+                most: None,
+            },
+        );
+        Ok(())
+    });
+    let d = motor(&say);
+    e.register_fn(
+        "motor_speed",
+        move |j: &str, v: Dynamic, ramp: Dynamic| -> Res<()> {
+            let (speed, ramp_s) = (num(&v)?, least(&ramp, "a motor's ramp")?);
+            d(
+                j,
+                Drive::Speed {
+                    speed,
+                    ramp_s,
+                    most: None,
+                },
+            );
+            Ok(())
+        },
+    );
+    let d = motor(&say);
+    e.register_fn(
+        "motor_speed",
+        move |j: &str, v: Dynamic, ramp: Dynamic, most: Dynamic| -> Res<()> {
+            let (speed, ramp_s) = (num(&v)?, least(&ramp, "a motor's ramp")?);
+            let most = Some(pos(&most, "a motor's largest torque")?);
+            d(
+                j,
+                Drive::Speed {
+                    speed,
+                    ramp_s,
+                    most,
+                },
+            );
+            Ok(())
+        },
+    );
+    let d = motor(&say);
+    e.register_fn("motor_torque", move |j: &str, t: Dynamic| -> Res<()> {
+        let value = num(&t)?;
+        d(j, Drive::Push { value });
+        Ok(())
+    });
+    let d = motor(&say);
+    e.register_fn("motor_curve", move |j: &str, l: Array| -> Res<()> {
+        let mut points = Vec::new();
+        for p in l {
+            match p.into_array().as_deref() {
+                Ok([v, t]) => points.push([num(v)?, num(t)?]),
+                _ => return err("motor_curve() takes a list of [speed, torque], slowest first"),
+            }
+        }
+        d(j, Drive::Curve { points });
+        Ok(())
+    });
+
+    let s = say.clone();
+    e.register_fn(
+        "joint_limits",
+        move |j: &str, lo: Dynamic, hi: Dynamic| -> Res<()> {
+            let (lo, hi) = (num(&lo)?, num(&hi)?);
+            s(&|m| {
+                m.limits.push(motion::Limit {
+                    joint: j.into(),
+                    lo,
+                    hi,
+                });
+            });
+            Ok(())
+        },
+    );
+    let s = say.clone();
+    e.register_fn("joint_friction", move |j: &str, f: Dynamic| -> Res<()> {
+        let most = least(&f, "friction")?;
+        s(&|m| {
+            m.friction.push(motion::Friction {
+                joint: j.into(),
+                most,
+            });
+        });
+        Ok(())
+    });
+    let s = say.clone();
+    e.register_fn(
+        "joint_spring",
+        move |j: &str, k: Dynamic, rest: Dynamic, c: Dynamic| -> Res<()> {
+            let k = least(&k, "a spring's stiffness")?;
+            let (rest, c) = (num(&rest)?, least(&c, "damping")?);
+            s(&|m| {
+                m.joint_springs.push(motion::JointSpring {
+                    joint: j.into(),
+                    stiffness: k,
+                    rest,
+                    damping: c,
+                });
+            });
+            Ok(())
+        },
+    );
+    let s = say.clone();
+    e.register_fn(
+        "spring_between",
+        move |a: &str,
+              p: Array,
+              b: &str,
+              q: Array,
+              k: Dynamic,
+              free: Dynamic,
+              c: Dynamic|
+              -> Res<()> {
+            let (p, q) = (three(&p)?, three(&q)?);
+            let k = least(&k, "a spring's stiffness")?;
+            let (free, c) = (least(&free, "a length")?, least(&c, "damping")?);
+            s(&|m| {
+                m.springs.push(motion::Spring {
+                    a: a.into(),
+                    at_a_mm: p,
+                    b: b.into(),
+                    at_b_mm: q,
+                    stiffness: k,
+                    free_mm: free,
+                    damping: c,
+                });
+            });
+            Ok(())
+        },
+    );
+    let s = say.clone();
+    e.register_fn("push_on", move |a: &str, p: Array, f: Array| -> Res<()> {
+        let (p, f) = (three(&p)?, three(&f)?);
+        s(&|m| {
+            m.loads.push(motion::Load {
+                part: a.into(),
+                at_mm: p,
+                newtons: f,
+                newton_metres: [0.0; 3],
+            });
+        });
+        Ok(())
+    });
+    let s = say.clone();
+    e.register_fn("twist_on", move |a: &str, t: Array| -> Res<()> {
+        let t = three(&t)?;
+        s(&|m| {
+            m.loads.push(motion::Load {
+                part: a.into(),
+                at_mm: [0.0; 3],
+                newtons: [0.0; 3],
+                newton_metres: t,
+            });
+        });
+        Ok(())
+    });
+    let touch = |say: &Say| {
+        let s = say.clone();
+        move |a: &str, b: &str, friction: f64, bounce: f64| {
+            s(&|m| {
+                m.contacts.push(motion::Contact {
+                    a: a.into(),
+                    b: b.into(),
+                    friction,
+                    bounce,
+                });
+            });
+        }
+    };
+    let c = touch(&say);
+    e.register_fn("contact", move |a: &str, b: &str, f: Dynamic| -> Res<()> {
+        c(a, b, least(&f, "friction")?, 0.0);
+        Ok(())
+    });
+    let c = touch(&say);
+    e.register_fn(
+        "contact",
+        move |a: &str, b: &str, f: Dynamic, bounce: Dynamic| -> Res<()> {
+            c(a, b, least(&f, "friction")?, num(&bounce)?);
+            Ok(())
+        },
+    );
+    let s = say.clone();
+    e.register_fn("start_speed", move |j: &str, v: Dynamic| -> Res<()> {
+        let speed = num(&v)?;
+        s(&|m| {
+            m.starts.push(Start::Joint {
+                joint: j.into(),
+                speed,
+            });
+        });
+        Ok(())
+    });
+    let s = say.clone();
+    e.register_fn("launch", move |a: &str, v: Array, w: Array| -> Res<()> {
+        let (v, w) = (three(&v)?, three(&w)?);
+        s(&|m| {
+            m.starts.push(Start::Part {
+                part: a.into(),
+                mm_s: v,
+                rpm: w,
+            });
+        });
+        Ok(())
+    });
+    let s = say.clone();
+    e.register_fn("gravity", move |g: Array| -> Res<()> {
+        let g = three(&g)?;
+        s(&|m| m.gravity = g);
+        Ok(())
+    });
+    let s = say.clone();
+    e.register_fn("motion_time", move |t: Dynamic| -> Res<()> {
+        let t = pos(&t, "the time")?;
+        s(&|m| m.seconds = t);
+        Ok(())
+    });
+    let s = say.clone();
+    e.register_fn("motion_time", move |t: Dynamic, f: Dynamic| -> Res<()> {
+        let (t, f) = (pos(&t, "the time")?, pos(&f, "frames per second")?);
+        s(&|m| (m.seconds, m.frames_per_second) = (t, f));
+        Ok(())
+    });
+    e.register_fn("motion_step", move |ms: Dynamic| -> Res<()> {
+        let h = pos(&ms, "the step")? / 1000.0;
+        say(&|m| m.step_s = Some(h));
+        Ok(())
+    });
+}
+
 fn spin(s: &Sketch, angle: f64) -> Res<Solid> {
     if s.0.is_empty() || s.0.bounds().max.x <= 0.0 {
         return err("revolve() spins the part of a sketch at x > 0; this one has none");
@@ -1860,6 +2225,10 @@ fn run(src: &str, set: &HashMap<String, f64>, cancel: Arc<AtomicBool>) -> Result
             "The script made no solid. End it with a shape, or call part(\"name\", shape).".into(),
         );
     }
+    if let Some(m) = &st.motion {
+        let names: Vec<&str> = st.parts.iter().map(|p| p.0.as_str()).collect();
+        m.check(&names)?;
+    }
     Ok(st)
 }
 
@@ -1916,6 +2285,7 @@ pub fn build(
         solid: whole,
         params: st.params,
         log: st.log,
+        motion: st.motion,
     })
 }
 
@@ -1939,6 +2309,8 @@ impl Model {
             solid: whole,
             params: self.params.clone(),
             log: self.log.clone(),
+            // It may speak of parts that are left out here.
+            motion: None,
         })
     }
 }
