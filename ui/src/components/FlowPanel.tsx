@@ -408,7 +408,6 @@ export function FlowPanel({ runs, onForget, prefs, setPrefs, flow: told, stale, 
           <Switch size="sm" placement="end" label="Moving ground" description={up ? "Only when the air goes sideways" : "For things that drive: the floor moves with the air"} checked={s.ground && !up} disabled={up} onChange={(e) => set({ ground: e.target.checked })} />
           <Switch size="sm" placement="end" label="Run longer" description="Twice the time, for shapes whose drag keeps changing" checked={s.passes > 2} onChange={(e) => set({ passes: e.target.checked ? 4 : 2 })} />
           <Switch size="sm" placement="end" label="Fast preview" description="Rougher, on the graphics chip: it leaves out the thin layer of slow air along the surface" checked={fast} onChange={(e) => onFast(e.target.checked)} />
-          {gaps > 1.5 && !spinners.length && <Notice level="warn">Air has to squeeze through narrow gaps in this model. They get finer cells, so the run takes about {Math.round(gaps)} times as long as usual. {s.cells > 20 ? "Quick detail shortens it." : ""}</Notice>}
         </Section>
 
         <SpinSetup parts={parts} spinners={spinners} onChange={onSpin} />
@@ -453,6 +452,7 @@ export function FlowPanel({ runs, onForget, prefs, setPrefs, flow: told, stale, 
         )}
       </div>
       <footer className="panel-foot">
+        {!run && gaps > 1.5 && !spinners.length && <Notice level="warn">Air has to squeeze through narrow gaps in this model. They get finer cells, so the run takes about {Math.round(gaps)} times as long as usual. {s.cells > 20 ? "Quick detail shortens it." : ""}</Notice>}
         {flow?.error && !run && <Notice level="bad">{flow.error}</Notice>}
         {run ? <Button variant="secondary" icon={Icons.stop} onClick={onStop}>Stop</Button>
           : <Button icon={Icons.wind} onClick={() => onRun()} disabled={busy || sweeping}>{r ? "Run again" : "Run wind tunnel"}</Button>}
