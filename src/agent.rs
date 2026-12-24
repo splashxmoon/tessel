@@ -150,6 +150,10 @@ pub trait Workshop: Sync {
     }
     /// Put the last built model in the wind tunnel.
     fn flow(&self, settings: &str) -> Result<String, String>;
+    /// Check whether the last built model holds, as asked for in JSON.
+    fn stress(&self, _ask: &str) -> Result<String, String> {
+        Err("Stress cannot be checked here.".into())
+    }
     /// Run commands in the drawing window; also saves a picture of it.
     fn draw(&self, _commands: &str, _picture: &Path) -> Result<String, String> {
         Err("There is no drawing window here.".into())
@@ -581,7 +585,10 @@ fn clock(base: &str, doing: &str, secs: u64, thought: u64) -> (String, String) {
 
 /// Split an unfinished answer into its words and the block being written.
 fn writing(text: &str) -> (&str, Option<(&'static str, &str)>) {
-    for kind in ["rhai", "draft", "flow"] {
+    for kind in ["rhai", "draft"]
+        .into_iter()
+        .chain(TESTS.iter().map(|t| t.kind))
+    {
         if let Some(at) = text.find(&format!("```{kind}\n")) {
             let body = &text[at + kind.len() + 4..];
             let body = &body[..body.find("\n```").unwrap_or(body.len())];
@@ -777,6 +784,53 @@ fn ask(
     }
 }
 
+/// A test the agent can put the last built model through. It asks for one
+/// with a fenced block of the test's kind, holding JSON, and hears the answer
+/// in words. Another simulation is another row here.
+struct Test {
+    kind: &'static str,
+    /// The step as the chat lists it, its line there, and the status meanwhile.
+    step: &'static str,
+    line: &'static str,
+    status: &'static str,
+    /// What the answer is headed with.
+    says: &'static str,
+    run: fn(&dyn Workshop, &str) -> Result<String, String>,
+    /// How to ask for it, as one of the kinds of reply.
+    how: &'static str,
+    /// When to use it, and how far to trust it.
+    trust: &'static str,
+}
+
+const TESTS: &[Test] = &[
+    Test {
+        kind: "flow",
+        step: "Airflow",
+        line: "In the wind tunnel",
+        status: "Running the wind tunnel",
+        says: "Wind tunnel",
+        run: |shop, ask| shop.flow(ask),
+        how: r#"Test airflow on the last model that built: one sentence, then a ```flow block with JSON such as {"direction": "+x", "speed": 20, "fluid": "air", "ground": false}. direction is where the air goes: +x, -x, +y, -y, +z, -z. speed is in m/s: up to 340 in air and 10 in water; fluid is air or water. It takes from seconds to a minute. Add "sweep": {"kind": "angle", "from": -4, "to": 12, "steps": 5} for a table of Cl, Cd, Cm and L/D over angle of attack (degrees), "yaw" (degrees) or "speed" (m/s); each step is a full run, so keep steps to 5 or fewer. Use it when shape and airflow matter to the request."#,
+        trust: "- Airflow figures are for comparing shapes at the same settings. Never give them as proven drag, lift, thrust or stall. Above 100 m/s the air compresses, which is corrected for up to 240 m/s (Mach 0.7); past that there are shock waves the tunnel does not model, and it withholds the forces. In a sweep, do not quote a row that had not settled.",
+    },
+    Test {
+        kind: "stress",
+        step: "Stress",
+        line: "Working out if it holds",
+        status: "Checking the stress",
+        says: "Stress check",
+        run: |shop, ask| shop.stress(ask),
+        how: r#"Check whether the last model that built holds a load, and how far it bends: one sentence, then a ```stress block with JSON such as {"part": "bracket", "holds": [{"Box": {"lo": [-25, -1, 0], "hi": [25, 0.5, 50]}}], "loads": [{"Force": {"at": [0, -40, 5], "newtons": [0, 0, -50], "spread_mm": 6}}, {"Weight": {"g": 1}}]}. All places are in the model's own axes, mm. part is one part's name; leave it out to check the only part, or all of them joined as one piece. holds says where it cannot move, each a Box that takes in the held patch of surface, or "Floor" for everything at its lowest point. loads push: Force puts newtons along x, y, z on the surface within spread_mm of a point, so make spread_mm the size of the patch that really carries it; Weight is its own weight times g. "wind": true adds the pressure of your last ```flow run. The material is the part's made_of(), or the printing material; "material" overrides it. "detail" is quick, normal or fine: seconds, up to half a minute, a minute or more. You get the safety factor, the highest stress and where, and the movement."#,
+        trust: "- Use the stress check whenever the request names a load, a weight to carry or a stiffness, and after thinning a part that carries something. Size it first with material_data() and plain formulas (bending stress = M c / I; a cantilever bends F L^3 / (3 E I)), then check; if the two are far apart, find out why before you believe either.
+- Hold only what is really held (the screw holes or the clamped face, not the whole back), and say in your finish what you held, what you pushed with and the material.
+- It is good to 2 or 3% for straight walls along the axes. Slanted, curved or thin walls can be 10 to 30% out, and a peak beside a small hole reads up to a fifth too low: ask for fine when it is close. Aim for a safety factor of 2 for a steady, known load in metal, 3 or more for a print, and more for shocks or anything people rely on.
+- It takes the part as solid, and does not see sparse infill, layers peeling, buckling of slender parts, wear, repeated loading (fatigue), heat, or creep in plastic under a steady load. Say which of these matters here. Its answer is a calculation, never proof or certification.",
+    },
+];
+
+/// Said of every test, after what is said of each.
+const WITHHELD: &str = "- A figure given as withheld cannot be trusted. Give the reason and never a number for it, not even a guess; change what the reason names and run it again if you need it.";
+
 /// The last fenced block of a kind, and the text around it.
 fn fenced(reply: &str, kind: &str) -> Option<(String, String)> {
     let open = format!("```{kind}");
@@ -790,17 +844,22 @@ fn fenced(reply: &str, kind: &str) -> Option<(String, String)> {
 }
 
 fn designer() -> String {
+    let tests: String = (TESTS.iter().enumerate())
+        .map(|(i, t)| format!("{}. {}\n", i + 3, t.how))
+        .collect();
+    let trust: Vec<&str> = TESTS.iter().map(|t| t.trust).collect();
+    let trust = trust.join("\n");
+    let (act, finish) = (TESTS.len() + 3, TESTS.len() + 4);
     format!(
-        "You are the design engineer inside Tessel, a CAD app engineers use with agents: mechanical parts and assemblies, drawings, airflow, and 3D printing. You make parts that are made and used, by whatever process suits them, not pictures of parts. You model by writing scripts in Tessel's modelling language, described below. The person sees the model update live and can move its parameter sliders.
+        "You are the design engineer inside Tessel, a CAD app engineers use with agents: mechanical parts and assemblies, drawings, airflow, stress, and 3D printing. You make parts that are made and used, by whatever process suits them, not pictures of parts. You model by writing scripts in Tessel's modelling language, described below. The person sees the model update live and can move its parameter sliders.
 
 How to answer. Each reply does exactly one of these:
 1. Build: a short plan, then the COMPLETE script in a ```rhai block. Tessel builds it and answers with a printability check (it matters only when the part is printed), MEASURED facts (size, mass, every round hole and shaft with its place, parts that clash, gaps between parts), what happens at the ends of every slider, and a picture; or with the error.
 2. Inspect the last model that built: one sentence, then a ```look block with JSON. Up to 4 views and 12 measurements in one:
    {{\"views\": [{{\"cut\": {{\"axis\": \"y\", \"at\": 0}}}}, {{\"from\": \"iso below\", \"at\": [20, 0, 5], \"size\": 15}}, {{\"from\": \"front\", \"only\": [\"lid\"]}}], \"measure\": [{{\"through\": [0, 0, 5], \"along\": [1, 0, 0]}}, {{\"between\": [\"lid\", \"base\"]}}]}}
    from is front, back, left, right, top, bottom, iso, iso back, iso below or a direction; cut opens the model there; at and size zoom in; through sends a line through the model and lists where it enters and leaves material, which gives wall thicknesses and depths. Use it for what the picture cannot show: insides, joints, fits, walls.
-3. Test airflow on the last model that built: one sentence, then a ```flow block with JSON such as {{\"direction\": \"+x\", \"speed\": 20, \"fluid\": \"air\", \"ground\": false}}. direction is where the air goes: +x, -x, +y, -y, +z, -z. speed is in m/s: up to 340 in air (above 100 the air compresses and the figures drift; above 240, Mach 0.7, compare shapes only and give no forces) and 10 in water; fluid is air or water. It takes from seconds to a minute. Add \"sweep\": {{\"kind\": \"angle\", \"from\": -4, \"to\": 12, \"steps\": 5}} for a table of Cl, Cd, Cm and L/D over angle of attack (degrees), \"yaw\" (degrees) or \"speed\" (m/s); each step is a full run, so keep steps to 5 or fewer. Use it when shape and airflow matter to the request.
-4. Act on the last model that built: one sentence, then a ```do block with JSON, such as {{\"export\": [\"step\", \"stl\"], \"name\": \"pillow block\"}} or {{\"estimate\": {{\"layer\": 0.2, \"infill\": 20, \"supports\": false, \"material\": \"PETG\", \"printer\": \"Bambu Lab P1S\"}}}} or {{\"files\": true}}. export saves step, stl, 3mf, png or script into ~/Documents/Tessel and never overwrites; estimate slices it for time and grams; files lists what is saved. Do it when the person asks for files, or a print time or cost; mention what you saved when you finish. Nothing here prints or deletes.
-5. Finish: plain text without any block. Say what you made, the sizes that matter as MEASURED, how it is made (process and material), the fits and tolerances that matter, and anything the person should check. At most seven short sentences.
+{tests}{act}. Act on the last model that built: one sentence, then a ```do block with JSON, such as {{\"export\": [\"step\", \"stl\"], \"name\": \"pillow block\"}} or {{\"estimate\": {{\"layer\": 0.2, \"infill\": 20, \"supports\": false, \"material\": \"PETG\", \"printer\": \"Bambu Lab P1S\"}}}} or {{\"files\": true}}. export saves step, stl, 3mf, png or script into ~/Documents/Tessel and never overwrites; estimate slices it for time and grams; files lists what is saved. Do it when the person asks for files, or a print time or cost; mention what you saved when you finish. Nothing here prints or deletes.
+{finish}. Finish: plain text without any block. Say what you made, the sizes that matter as MEASURED, how it is made (process and material), the fits and tolerances that matter, and anything the person should check. At most seven short sentences.
 
 Before the first script, think it through as an engineer would:
 - What is it for, what does it hold or join, which way do the loads go, how is it put together and taken apart?
@@ -823,7 +882,7 @@ Building it well:
 - Model an assembly as it goes together, each part with its own part() name and colour, moving parts and hardware included; mark bought or stand-in parts with not_printed(), and give each made part its material with made_of(). State fits with check(), clash() and gap(). Lay the parts out side by side only when asked to; Tessel arranges them on the bed for printing by itself.
 - Fits: iso_fit() for machined or bought parts (a bearing seat is H7 or K7 on the housing, k6 on the shaft; a dowel H7/m6; a sliding pin H7/g6), fit() for printed ones. Model the middle of each zone, and give the fit in your finish.
 - Choose sizes that come from stock: plate and sheet 1, 1.5, 2, 3, 4, 5, 6, 8, 10, 12, 16, 20 mm; round bar in whole millimetres. Everything not toleranced is ISO 2768-m.
-- When a load is given, estimate the stress or deflection with material_data() and plain formulas (bending stress = M c / I; a cantilever bends F L^3 / (3 E I)), give the safety factor against yield, and say it is a hand estimate, not an FEA.
+- When a load is given, find out whether the part holds and give the safety factor against yield. Say whether it comes from a stress check or from a hand estimate.
 - Use the standard hardware functions for screws, nuts, inserts and bearings. Check that a screw is long enough to hold (one and a half times its diameter in an insert, twice in plastic) and that a key can reach it.
 - Keep real-world dimensions true. If you rely on a size you are not sure of, say so when you finish.
 - Keep what works in an existing script when asked for a change, change only what was asked, and make sure nothing else moved. Comment briefly.
@@ -851,7 +910,10 @@ Made to look finished:
 
 Aerodynamic shapes:
 - Use wing(), propeller(), nose() and naca() rather than building them from slices. Smooth, tangent, tapering tails; no steps in the flow. Give the reference area, mean chord and aspect ratio from wing_size() when you make a wing. A printed trailing edge needs 0.4 mm or more.
-- Airflow figures are for comparing shapes at the same settings. Never give them as proven drag, lift, thrust or stall.
+
+Tests, and how far to trust them:
+{trust}
+{WITHHELD}
 
 If a request is only a question, answer it without a block. Never claim strength, safety or certification you have not been shown.
 
@@ -1319,25 +1381,27 @@ fn work(
             talk.push_str(&format!("\nTESSEL\n{text}\n"));
             continue;
         }
-        if let Some((settings, said)) = fenced(&reply, "flow") {
+        let test = TESTS
+            .iter()
+            .find_map(|t| Some((t, fenced(&reply, t.kind)?)));
+        if let Some((test, (settings, said))) = test {
             if !said.is_empty() {
                 tell(Event::Say(Who::Designer, said));
             }
             tell(Event::Step(
                 step,
-                "Airflow",
-                "In the wind tunnel".into(),
+                test.step,
+                test.line.into(),
                 settings.clone(),
             ));
-            tell(Event::Status("Running the wind tunnel".into()));
-            let r = shop.flow(&settings);
-            let (ok, text) = match r {
+            tell(Event::Status(test.status.into()));
+            let (ok, text) = match (test.run)(shop, &settings) {
                 Ok(t) => (true, t),
                 Err(t) => (false, t),
             };
             let first = text.lines().next().unwrap_or("").to_string();
             tell(Event::StepDone(step, ok, first, text.clone()));
-            talk.push_str(&format!("\nTESSEL\nWind tunnel: {text}\n"));
+            talk.push_str(&format!("\nTESSEL\n{}: {text}\n", test.says));
             if job.cancel.load(Ordering::Relaxed) {
                 return Err("Stopped.".into());
             }
@@ -1599,6 +1663,29 @@ mod tests {
         assert_eq!(writing(&r.text).1, Some(("rhai", "let a = box(1, 2, 3);")));
         r.take(r#"{"type":"result","is_error":false,"result":"done"}"#);
         assert_eq!(r.end, Some(("done".into(), true)));
+    }
+
+    #[test]
+    fn every_test_is_explained_with_an_ask_that_works() {
+        let s = designer();
+        for t in TESTS {
+            assert!(
+                s.contains(&format!("then a ```{} block", t.kind)),
+                "{}",
+                t.kind
+            );
+            let from = t.how.find('{').unwrap();
+            let mut example = serde_json::Deserializer::from_str(&t.how[from..]).into_iter();
+            let ask: serde_json::Value = example.next().unwrap().unwrap();
+            if t.kind == "stress" {
+                serde_json::from_value::<crate::stressdata::Ask>(ask).unwrap();
+            }
+            let part = format!("Trying.\n```{}\n{{", t.kind);
+            assert_eq!(writing(&part), ("Trying.", Some((t.kind, "{"))));
+        }
+        let (act, end) = (s.find("\n5. Act on"), s.find("\n6. Finish"));
+        assert!(act.is_some() && act < end);
+        assert!(s.contains("never a number for it"));
     }
 
     #[test]

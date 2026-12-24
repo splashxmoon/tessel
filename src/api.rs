@@ -9,7 +9,7 @@ use crate::mesh::Mesh;
 use crate::print::{self, Check, MACHINES, MATERIALS, machine, material};
 use crate::script::{self, Model, Param};
 use crate::skills;
-use crate::{bambu, cfd, export, flowdata, inspect, raster, slicer};
+use crate::{bambu, cfd, export, flowdata, inspect, raster, slicer, stress, stressdata};
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
@@ -80,6 +80,24 @@ struct Flow {
     /// A series of runs for a polar, which a single run leaves alone.
     sweep: flowdata::Sweeping,
 }
+/// The last stress check, or the one at work.
+#[derive(Default)]
+struct Strain {
+    running: bool,
+    progress: f32,
+    report: Option<stress::Report>,
+    /// Figures of the report that must not be shown as numbers, "name: why".
+    withheld: Vec<String>,
+    error: Option<String>,
+    ask: Option<stressdata::Ask>,
+    /// What was checked: in words, and as places in the model's list of parts.
+    what: String,
+    parts: Vec<usize>,
+    material: Option<stress::Material>,
+    notes: Vec<String>,
+    shown: Option<Arc<stressdata::Shown>>,
+    rev: u64,
+}
 #[derive(Default)]
 struct Chat {
     running: bool,
@@ -130,6 +148,8 @@ pub struct App {
     slice_stop: Mutex<Arc<AtomicBool>>,
     flow: Mutex<Flow>,
     flow_stop: Mutex<Arc<AtomicBool>>,
+    stress: Mutex<Strain>,
+    stress_stop: Mutex<Arc<AtomicBool>>,
     chat: Mutex<Chat>,
     chat_stop: Mutex<Arc<AtomicBool>>,
     /// The model an agent is writing, while one is at work.
@@ -169,14 +189,32 @@ pub fn describe_check(c: &Check) -> String {
     s
 }
 
+/// Why a figure of a wind tunnel run is withheld, if it is.
+fn held_back<'a>(r: &'a cfd::Report, field: &str) -> Option<&'a str> {
+    r.withheld
+        .iter()
+        .find_map(|w| w.strip_prefix(field)?.strip_prefix(": "))
+}
+
 pub fn describe_flow(r: &cfd::Report) -> String {
+    // A figure the run cannot support is told with the reason, not the number.
+    let one = |name: &str, field: &str, told: String| match held_back(r, field) {
+        Some(why) => format!("{name} withheld ({why})"),
+        None => told,
+    };
     let mut s = format!(
-        "Drag {:.4} N (Cd {:.2}), lift {:.4} N (Cl {:.2}), side force {:.4} N.\nFrontal area {:.1} cm², Reynolds number {:.0} (simulated at {:.0}), drag varies by {:.0}%, {}.",
-        r.drag_n,
-        r.cd,
-        r.lift_n,
-        r.cl,
-        r.side_n,
+        "{}, {}, {}.\nFrontal area {:.1} cm², Reynolds number {:.0} (simulated at {:.0}), drag varies by {:.0}%, {}.",
+        one(
+            "Drag",
+            "cd",
+            format!("Drag {:.4} N (Cd {:.2})", r.drag_n, r.cd)
+        ),
+        one(
+            "lift",
+            "cl",
+            format!("lift {:.4} N (Cl {:.2})", r.lift_n, r.cl)
+        ),
+        one("side force", "cs", format!("side force {:.4} N", r.side_n)),
         r.frontal_area_mm2 / 100.0,
         r.reynolds,
         r.reynolds_simulated,
@@ -223,6 +261,8 @@ impl App {
             slice_stop: Default::default(),
             flow: Default::default(),
             flow_stop: Default::default(),
+            stress: Default::default(),
+            stress_stop: Default::default(),
             chat: Mutex::new(chat),
             chat_stop: Default::default(),
             live: Default::default(),
@@ -285,6 +325,7 @@ impl App {
             &self.try_stop,
             &self.slice_stop,
             &self.flow_stop,
+            &self.stress_stop,
             &self.chat_stop,
         ] {
             lock(s).store(true, Ordering::Relaxed);
@@ -498,6 +539,11 @@ impl App {
                     },
                 )
             }
+            "stress" => self.start_stress(a),
+            "stress_stop" => Ok(json!(
+                lock(&self.stress_stop).store(true, Ordering::Relaxed)
+            )),
+            "stress_materials" => Ok(json!(stressdata::materials())),
             "accounts" => Ok(json!(agent::accounts())),
             "skills" => Ok(json!(skills::all(&arg::<String>(a, "dir")?))),
             "sign_in" => agent::sign_in(&arg::<String>(a, "tool")?, &arg::<String>(a, "dir")?)
@@ -731,6 +777,16 @@ impl App {
                 floats(&mut out, [f.cell]);
                 floats(&mut out, f.data.iter().flatten().copied());
             }
+            // dims, origin, cell, then movement (mm) and stress (MPa) per cell
+            "stress" => {
+                let f = (lock(&self.stress).shown.clone()).ok_or("No stress check yet.")?;
+                f.dims
+                    .iter()
+                    .for_each(|d| out.extend((*d as u32).to_le_bytes()));
+                floats(&mut out, f.origin);
+                floats(&mut out, [f.cell]);
+                floats(&mut out, f.data.iter().flatten().copied());
+            }
             // lines, then per line: point count, x y z speed per point
             "streamlines" => {
                 let (f, dir, mesh) = {
@@ -845,6 +901,113 @@ impl App {
         let app = self.clone();
         std::thread::spawn(move || {
             let _ = app.run_flow(&m.mesh, &s, &stop);
+        });
+        Ok(Value::Null)
+    }
+
+    /// The wind of the last tunnel run, to push on the model with.
+    fn wind(&self, m: &Model, job: &stressdata::Job) -> Result<(Arc<cfd::Field>, f64), String> {
+        if !job.whole {
+            return Err(
+                "The wind can only push on the whole model, as the tunnel saw it. Check all parts at once, or leave the wind out."
+                    .into(),
+            );
+        }
+        let f = lock(&self.flow);
+        let same = f.mesh.as_ref().is_some_and(|k| k.verts == m.mesh.verts);
+        match (&f.field, &f.report, &f.settings) {
+            (Some(field), Some(r), Some(s)) if same && !f.running => {
+                if let Some(w) = r.withheld.iter().find(|w| w.starts_with("cp_vertex")) {
+                    let why = w.split_once(": ").map_or("", |w| w.1);
+                    return Err(format!(
+                        "The wind tunnel holds its pressures back for that run: {why}."
+                    ));
+                }
+                let (density, _) = flowdata::fluid(&s.fluid).ok_or("unknown fluid")?;
+                Ok((field.clone(), 0.5 * density * s.speed * s.speed))
+            }
+            _ => Err("Run the wind tunnel on this model first, then add its wind.".into()),
+        }
+    }
+
+    /// Check a part and keep the answer for the window. `stop` is in place as
+    /// the current switch; when another takes its place this one keeps quiet.
+    fn run_stress(
+        &self,
+        m: &Model,
+        ask: &stressdata::Ask,
+        job: &stressdata::Job,
+        stop: &Arc<AtomicBool>,
+    ) -> Result<String, String> {
+        let wind = ask.wind.then(|| self.wind(m, job)).transpose()?;
+        {
+            let mut st = lock(&self.stress);
+            *st = Strain {
+                running: true,
+                rev: st.rev,
+                ask: Some(ask.clone()),
+                what: job.what.clone(),
+                parts: job.parts.clone(),
+                material: Some(job.settings.material.clone()),
+                ..Default::default()
+            };
+        }
+        let mine = || Arc::ptr_eq(stop, &lock(&self.stress_stop));
+        let r = guard(|| {
+            let wind = wind.as_ref().map(|(field, pascals)| stress::Wind {
+                field,
+                pascals: *pascals,
+            });
+            stress::run(&job.mesh, &job.settings, wind, stop, &|p| {
+                if mine() {
+                    lock(&self.stress).progress = p;
+                }
+            })
+            .map(|(r, f)| (r, stressdata::shown(&f)))
+        });
+        if !mine() {
+            return Err("Stopped.".into());
+        }
+        let mut st = lock(&self.stress);
+        st.running = false;
+        match r {
+            Ok((report, shown)) => {
+                let withheld = stressdata::withheld(&report, &job.mesh);
+                let said = stressdata::describe(&report, job, &withheld);
+                st.progress = 1.0;
+                st.notes = [job.notes.clone(), report.notes.clone()].concat();
+                st.withheld = withheld;
+                st.report = Some(report);
+                st.shown = Some(Arc::new(shown));
+                st.rev += 1;
+                Ok(said)
+            }
+            Err(e) => {
+                // The solver has its own words for this; the window knows ours.
+                let e = if stop.load(Ordering::Relaxed) {
+                    "Stopped.".into()
+                } else {
+                    e
+                };
+                st.error = Some(e.clone());
+                Err(e)
+            }
+        }
+    }
+
+    fn start_stress(self: &Arc<Self>, a: &Value) -> Result<Value, String> {
+        let m = self.model()?;
+        let ask: stressdata::Ask = arg(a, "settings")?;
+        let printing: String = arg::<Option<String>>(a, "material")?.unwrap_or_default();
+        let job = stressdata::job(&m, &ask, &printing)?;
+        if ask.wind {
+            self.wind(&m, &job)?;
+        }
+        let stop = renew(&self.stress_stop);
+        lock(&self.stress).running = true;
+        let app = self.clone();
+        std::thread::spawn(move || {
+            let _ = app.run_stress(&m, &ask, &job, &stop);
         });
         Ok(Value::Null)
     }
@@ -1157,6 +1320,12 @@ impl App {
                    "report": f.report, "error": f.error, "direction": f.direction,
                    "settings": f.settings, "numbers": numbers, "sweep": f.sweep})
         };
+        let stress = {
+            let s = lock(&self.stress);
+            json!({"running": s.running, "progress": s.progress, "field": s.rev, "report": s.report,
+                   "withheld": s.withheld, "error": s.error, "settings": s.ask, "what": s.what,
+                   "parts": s.parts, "material": s.material, "notes": s.notes})
+        };
         let chat = {
             let c = lock(&self.chat);
             // Steps change after they appear, so resend from the oldest live one.
@@ -1180,7 +1349,7 @@ impl App {
                    "typing": c.typing, "kind": c.kind, "sketching": c.sketching,
                    "live": if c.kind == "rhai" { self.live().map(|l| live_json(&l)) } else { None }})
         };
-        json!({"slice": slice, "flow": flow, "chat": chat, "printer": self.printer_json()})
+        json!({"slice": slice, "flow": flow, "stress": stress, "chat": chat, "printer": self.printer_json()})
     }
 
     fn printer_json(&self) -> Value {
@@ -1388,6 +1557,19 @@ struct Shop<'a> {
     built: Mutex<Option<Arc<Model>>>,
 }
 
+impl Shop<'_> {
+    /// Stopping the agent stops the test it runs: they share the switch. It
+    /// may still be in place from this agent's last test, so press only
+    /// someone else's.
+    fn share(&self, switch: &Mutex<Arc<AtomicBool>>) {
+        let mut g = lock(switch);
+        if !Arc::ptr_eq(&g, self.cancel) {
+            g.store(true, Ordering::Relaxed);
+            *g = self.cancel.clone();
+        }
+    }
+}
+
 impl Workshop for Shop<'_> {
     fn build(&self, src: &str, picture: &Path) -> Result<String, String> {
         let m = Arc::new(script::build(src, &HashMap::new(), self.cancel.clone())?);
@@ -1431,16 +1613,7 @@ impl Workshop for Shop<'_> {
             .clone()
             .map_or_else(|| self.app.model(), Ok)?;
         let (s, sweep) = air_test(settings, &m.mesh)?;
-        // Stopping the agent stops its wind tunnel: they share the switch. It
-        // may still be in place from this agent's last test, so press only
-        // someone else's.
-        {
-            let mut g = lock(&self.app.flow_stop);
-            if !Arc::ptr_eq(&g, self.cancel) {
-                g.store(true, Ordering::Relaxed);
-                *g = self.cancel.clone();
-            }
-        }
+        self.share(&self.app.flow_stop);
         if let Some(sw) = sweep {
             return flowdata::sweep(&m.mesh, &s, &sw, self.cancel, &|p, table| {
                 let mut f = lock(&self.app.flow);
@@ -1456,6 +1629,16 @@ impl Workshop for Shop<'_> {
         self.app
             .run_flow(&m.mesh, &s, self.cancel)
             .map(|r| told_flow(&r, &s))
+    }
+
+    fn stress(&self, settings: &str) -> Result<String, String> {
+        let m = lock(&self.built)
+            .clone()
+            .map_or_else(|| self.app.model(), Ok)?;
+        let ask = stress_ask(settings)?;
+        let job = stressdata::job(&m, &ask, &self.material)?;
+        self.share(&self.app.stress_stop);
+        self.app.run_stress(&m, &ask, &job, self.cancel)
     }
 
     /// The drawing lives in the window, so leave the commands there and wait.
@@ -1750,10 +1933,43 @@ impl Workshop for Bench {
         }
         cfd::run(&m.mesh, &ask, &stop, &|_, _, _| {}).map(|(r, _)| told_flow(&r, &ask))
     }
+    fn stress(&self, settings: &str) -> Result<String, String> {
+        let g = lock(&self.0);
+        let m = g.as_ref().ok_or("Build a model first.")?;
+        let ask = stress_ask(settings)?;
+        if ask.wind {
+            return Err("The wind can only be added inside the app.".into());
+        }
+        let job = stressdata::job(m, &ask, MATERIALS[0].name)?;
+        let (r, _) = stress::run(
+            &job.mesh,
+            &job.settings,
+            None,
+            &AtomicBool::new(false),
+            &|_| {},
+        )?;
+        let withheld = stressdata::withheld(&r, &job.mesh);
+        Ok(stressdata::describe(&r, &job, &withheld))
+    }
+}
+
+/// An agent's stress check, as it wrote it.
+fn stress_ask(settings: &str) -> Result<stressdata::Ask, String> {
+    serde_json::from_str(settings).map_err(|e| format!("those settings are not right: {e}"))
 }
 
 /// What an agent is told about a run: the figures the window shows.
 fn told_flow(r: &cfd::Report, s: &cfd::Settings) -> String {
+    // The second lot is worked out from the first, so it goes when any of it does.
+    if ["cd", "cl", "cs", "cm", "ld"]
+        .iter()
+        .any(|f| held_back(r, f).is_some())
+    {
+        return format!(
+            "{}\nThe coefficients and forces worked out from the withheld figures are withheld too.",
+            describe_flow(r)
+        );
+    }
     format!("{}\n{}", describe_flow(r), flowdata::describe(r, s))
 }
 
@@ -1893,6 +2109,116 @@ mod tests {
         // Its switch must still stop it afterwards.
         cancel.store(true, Ordering::Relaxed);
         assert!(shop.flow(r#"{"direction": "+x", "speed": 0.1}"#).is_err());
+    }
+
+    const HELD_BAR: &str = r#"{"detail": "quick", "holds": [{"Box": {"lo": [-31, -6, -1], "hi": [-30, 6, 11]}}],
+        "loads": [{"Force": {"at": [30, 0, 5], "newtons": [0, 0, -5], "spread_mm": 4}}]}"#;
+
+    #[test]
+    fn a_stress_check_runs_reports_and_is_drawn() {
+        let a = app();
+        let ask: Value = serde_json::from_str(HELD_BAR).unwrap();
+        let go = json!({"settings": ask, "material": "PETG"});
+        assert!(a.call("stress", &go).is_err(), "there is no model yet");
+        a.call("build", &json!({"script": "box(60, 10, 10)"}))
+            .unwrap();
+        assert!(a.bin("stress").is_err());
+        a.call("stress", &go).unwrap();
+        let s = wait(&a, "stress");
+        assert_eq!(
+            (&s["error"], &s["field"], &s["withheld"]),
+            (&Value::Null, &json!(1), &json!([]))
+        );
+        assert_eq!(
+            (&s["material"]["name"], &s["parts"]),
+            (&json!("PETG"), &json!([0]))
+        );
+        assert!(s["report"]["safety"].as_f64().unwrap() > 1.0);
+        let b = a.bin("stress").unwrap();
+        let dims: Vec<usize> = (0..3)
+            .map(|i| u32::from_le_bytes(b[i * 4..i * 4 + 4].try_into().unwrap()) as usize)
+            .collect();
+        assert_eq!(b.len(), 28 + dims.iter().product::<usize>() * 16);
+        // What cannot be checked says why, and leaves nothing running.
+        let none = json!({"settings": {"loads": ask["loads"]}, "material": "PLA"});
+        a.call("stress", &none).unwrap();
+        assert!(
+            wait(&a, "stress")["error"]
+                .as_str()
+                .unwrap()
+                .contains("holds the part")
+        );
+        let rubber = json!({"settings": ask, "material": "TPU"});
+        assert!(
+            a.call("stress", &rubber)
+                .unwrap_err()
+                .contains("no strength figures")
+        );
+    }
+
+    #[test]
+    fn the_wind_pushes_only_on_the_model_that_was_in_the_tunnel() {
+        let a = app();
+        a.call("build", &json!({"script": "box(10, 40, 40)"}))
+            .unwrap();
+        let go = json!({"settings": {"holds": ["Floor"], "wind": true, "detail": "quick"}, "material": "PLA"});
+        assert!(a.call("stress", &go).unwrap_err().contains("wind tunnel"));
+        a.call("flow", &json!({"settings": {"direction": "+x", "speed": 10.0, "fluid": "air", "cells": 12, "ground": false, "passes": 1.0}})).unwrap();
+        wait(&a, "flow");
+        a.call("stress", &go).unwrap();
+        let s = wait(&a, "stress");
+        assert!(s["report"]["load_n"][0].as_f64().unwrap() > 0.0, "{s}");
+        a.call("build", &json!({"script": "box(10, 40, 50)"}))
+            .unwrap();
+        assert!(a.call("stress", &go).unwrap_err().contains("wind tunnel"));
+    }
+
+    #[test]
+    fn an_agent_checks_stress_and_stopping_it_stops_the_check() {
+        let a = app();
+        a.call("build", &json!({"script": "box(60, 10, 10)"}))
+            .unwrap();
+        let cancel = Arc::new(AtomicBool::new(false));
+        let shop = Shop {
+            app: &a,
+            machine: String::new(),
+            material: "PLA".into(),
+            cancel: &cancel,
+            built: Mutex::new(None),
+        };
+        for _ in 0..2 {
+            let r = shop.stress(HELD_BAR).unwrap();
+            assert!(r.starts_with("Safety factor against yield"), "{r}");
+        }
+        assert!(
+            shop.stress(r#"{"hold": []}"#)
+                .unwrap_err()
+                .contains("not right")
+        );
+        cancel.store(true, Ordering::Relaxed);
+        assert_eq!(shop.stress(HELD_BAR).unwrap_err(), "Stopped.");
+        assert_eq!(wait(&a, "stress")["running"], false);
+    }
+
+    #[test]
+    fn withheld_airflow_figures_are_told_with_the_reason_not_the_number() {
+        let m = script::build_simple("sphere(10)").unwrap();
+        let s = cfd::Settings {
+            direction: "+x".into(),
+            speed: 10.0,
+            fluid: "air".into(),
+            cells: 12,
+            ground: false,
+            passes: 1.0,
+        };
+        let (mut r, _) = cfd::run(&m.mesh, &s, &AtomicBool::new(false), &|_, _, _| {}).unwrap();
+        (r.drag_n, r.cd, r.withheld) = (7.1234, 7.77, vec!["cd: shock waves".into()]);
+        let t = told_flow(&r, &s);
+        assert!(t.starts_with("Drag withheld (shock waves), lift"), "{t}");
+        assert!(!t.contains("7.12") && !t.contains("7.77"), "{t}");
+        assert!(!t.contains("Lift over drag"), "{t}");
+        r.withheld.clear();
+        assert!(told_flow(&r, &s).starts_with("Drag 7.1234 N (Cd 7.77)"));
     }
 
     #[test]
