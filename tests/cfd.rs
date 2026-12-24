@@ -217,9 +217,18 @@ fn the_skin_is_read_at_every_corner() {
 fn a_narrow_gap_to_the_floor_is_owned_up_to() {
     let mut s = settings("+x", 30.0, 20, 0.3);
     s.ground = true;
-    // A slab 2 mm off the floor on two rails: 1 cell of gap.
-    let slab = "box(40, 30, 6).move(0, 0, 2) + box(40, 2, 2).move(0, -14, 0) + box(40, 2, 2).move(0, 14, 0)";
-    let (r, _) = blow(slab, &s);
+    // A slab on two rails, off the floor by a cell, which gets cells an
+    // eighth the size and so has enough.
+    let slab = |gap: f64| {
+        format!(
+            "box(40, 30, 6).move(0, 0, {gap}) + box(40, 2, {gap}).move(0, -14, 0) + box(40, 2, {gap}).move(0, 14, 0)"
+        )
+    };
+    let (r, _) = blow(&slab(2.0), &s);
+    assert!(r.notes.iter().any(|n| n.contains("finer cells")));
+    assert!(!r.withheld.iter().any(|w| w.starts_with("cl: the gap")));
+    // By a fifth of one: too thin for those as well.
+    let (r, _) = blow(&slab(0.4), &s);
     assert!(r.notes.iter().any(|n| n.contains("gap between the floor")));
     assert!(r.withheld.iter().any(|w| w.starts_with("cl: the gap")));
 }
@@ -1235,7 +1244,11 @@ fn b4_70_run(j: f64, cells: u32, passes: f64) {
         100.0 * (kq / rq - 1.0)
     );
     let (thrust, torque) = as_the_cells_gave_it(p);
-    for behind in [0.3, 0.5] {
+    // What the shaft puts in is what the wake carries off. Close behind, the
+    // blades' own wakes still pass by one after another, and the product of
+    // averages is not the average of the product; a diameter on they have
+    // mixed. That far the wake must have come: a whole pass.
+    for behind in [0.3, 0.5, 1.0] {
         let (push, turn) = carried(
             &f,
             -behind * 1e3 * diameter,
@@ -1248,11 +1261,9 @@ fn b4_70_run(j: f64, cells: u32, passes: f64) {
             push / thrust,
             turn / -torque
         );
-        // What the shaft puts in is what the wake carries off. Lightly
-        // loaded, the push is a small difference of large numbers.
-        if j < 0.7 {
-            assert!((push / thrust - 1.0).abs() < 0.2, "{push} of {thrust}");
-            assert!((turn / -torque - 1.0).abs() < 0.2, "{turn} of {torque}");
+        if behind == 1.0 && passes >= 1.0 {
+            assert!((push / thrust - 1.0).abs() < 0.15, "{push} of {thrust}");
+            assert!((turn / -torque - 1.0).abs() < 0.15, "{turn} of {torque}");
         }
     }
     assert!(p.thrust_n * s.speed < p.power_w, "more out than in");
@@ -1279,7 +1290,7 @@ fn b4_70_run(j: f64, cells: u32, passes: f64) {
 #[ignore = "slow"]
 fn validate_propeller() {
     let get = |k: &str, or: f64| std::env::var(k).map_or(or, |v| v.parse().unwrap());
-    b4_70_run(get("J", 0.6), get("CELLS", 96.0) as u32, get("PASSES", 0.7));
+    b4_70_run(get("J", 0.6), get("CELLS", 64.0) as u32, get("PASSES", 1.0));
 }
 
 /// The bluff body with a diffuser of Mahon, Zhang and Gage, "The evolution of
@@ -1311,7 +1322,7 @@ body.move(0, 0, {gap})"#
 fn validate_diffuser_near_the_road() {
     // Their figure 2: downforce 0.731 at 50 mm (given to four figures), and
     // about 1.18 at 20 mm, 30 m/s, on the frontal area.
-    let cells = std::env::var("CELLS").map_or(80, |v| v.parse().unwrap());
+    let cells = std::env::var("CELLS").map_or(60, |v| v.parse().unwrap());
     for (gap, down, drag) in [(50.0, 0.731, 0.304), (20.0, 1.18, 0.35)] {
         if std::env::var("GAP").is_ok_and(|g| g != format!("{gap}")) {
             continue;
@@ -1327,23 +1338,29 @@ fn validate_diffuser_near_the_road() {
         for n in &r.notes {
             println!("    {n}");
         }
+        // Without finer cells under it: -0.47 and +0.16.
+        assert!((r.cl / -down - 1.0).abs() < 0.25, "{} against {down}", r.cl);
+        assert!((r.cd / drag - 1.0).abs() < 0.2, "{} against {drag}", r.cd);
+        assert!(r.withheld.iter().all(|w| !w.starts_with("cl")));
     }
 }
 
 /// A flat floor with two venturi tunnels under it, as on a ground-effect
 /// car: 1 m long, 500 mm wide, each tunnel 180 mm wide, 60 mm high at its
-/// mouth, 25 mm over the road at the throat and 120 mm where it ends.
+/// mouth, 25 mm over the road at the throat and 120 mm where it ends. Its
+/// edges ride 20 mm off the road.
 const VENTURI: &str = r#"
 let roof = [[-1, 60], [100, 45], [250, 28], [330, 25], [420, 25], [520, 30], [1001, 120], [1001, 0], [-1, 0]];
 let tunnel = polygon(roof).extrude(180).rotate(90, 0, 0);
-let floor = box(1000, 500, 130).move(500, 0, 85);
+let floor = box(1000, 500, 130).move(500, 0, 20);
 floor - tunnel.move(0, 210, 0) - tunnel.move(0, -30, 0)"#;
 
 #[test]
 #[ignore = "slow"]
 fn validate_venturi_floor() {
-    // At 60 cells the throat is one and a half cells high. No tunnel figures
-    // for this shape: air must rush through, so it must be pulled down.
+    // At 60 cells the throat is one and a half cells high, and without finer
+    // ones the floor was lifted: +0.12. No tunnel figures for this shape, but
+    // air rushes through a throat, so it must be pulled down.
     let cells = std::env::var("CELLS").map_or(60, |v| v.parse().unwrap());
     let mut s = settings("+x", 40.0, cells, 1.0);
     s.ground = true;
@@ -1351,6 +1368,9 @@ fn validate_venturi_floor() {
     for n in r.notes.iter().chain(&r.withheld) {
         println!("    {n}");
     }
+    assert!(r.cl < -1.0, "{}", r.cl);
+    let choked = |w: &String| w.contains("the gap under the body");
+    assert!(!r.withheld.iter().any(choked), "{:?}", r.withheld);
 }
 
 /// Lift on a sphere turning about an axis across the wind.

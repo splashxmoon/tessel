@@ -6,7 +6,8 @@
 //! Passages are found from the shape itself, not from its cells, so one too
 //! thin for the grid to see at all is found too. Each gets a patch: a box of
 //! cells half, a quarter or an eighth the size, one inside the other, as far
-//! as the budget of cells and of time goes.
+//! as the budget of cells and of time goes. The finer ones cover only the
+//! narrower parts of the passage.
 
 use super::{B, Level, body, cast, rim};
 
@@ -16,8 +17,10 @@ const ROOMY: f64 = 8.0;
 pub(super) const DEEPEST: usize = 3;
 /// The most cells in all patches together.
 const PATCH_CELLS: f64 = 4_000_000.0;
-/// The most work the patches may add, as a multiple of the work without.
-const PATCH_WORK: f64 = 3.0;
+/// The most work the patches may add, as a multiple of the work without. A
+/// gap of one cell needs 6 to get its 8: with 3, a body 20 mm off the road
+/// had 0.82 of downforce where 1.18 was measured, with 7 it has 1.06.
+const PATCH_WORK: f64 = 7.0;
 /// Cells of the coarser grid kept between a patch and anything else.
 const APART: i64 = 4;
 
@@ -28,15 +31,21 @@ pub(super) struct Clear {
     pub gap: f64,
 }
 
-/// A box that wants finer cells, in tunnel axes and mm.
+/// A place that wants finer cells, in tunnel axes and mm.
 #[derive(Clone, Debug)]
 pub(super) struct Want {
-    pub lo: [f64; 3],
-    pub hi: [f64; 3],
-    /// How many times to halve the cells.
-    pub halvings: usize,
+    /// The box that wants its cells halved once, the part of it that wants
+    /// them halved again, and so on: a tunnel's throat needs finer cells
+    /// than its mouth.
+    pub boxes: Vec<[[f64; 3]; 2]>,
     /// A turning part is in it, so it cannot be left out.
     pub must: bool,
+}
+
+impl Want {
+    pub fn halvings(&self) -> usize {
+        self.boxes.len()
+    }
 }
 
 /// One stretch of air between two walls along a ray.
@@ -112,24 +121,30 @@ pub(super) fn passages(
             if halvings == 0 {
                 continue;
             }
-            let mut want = Want {
-                lo: [f64::MAX; 3],
-                hi: [f64::MIN; 3],
-                halvings: halvings.min(DEEPEST),
+            let box_of = |halvings: i32| {
+                // Cells before this halving, and what they are too coarse for.
+                let cell = h / 2f64.powi(halvings - 1);
+                let mut b = [[f64::MAX; 3], [f64::MIN; 3]];
+                for s in group.iter().map(|i| &found[*i]) {
+                    if s.to - s.from >= ROOMY * cell {
+                        continue;
+                    }
+                    let across = [0, 1].map(|k| origin[k] + s.ray[k] as f64 * h);
+                    for (k, from, to) in [
+                        (turn[0], s.from - 2.0 * cell, s.to + 2.0 * cell),
+                        (turn[1], across[0] - 3.0 * cell, across[0] + 3.0 * cell),
+                        (turn[2], across[1] - 3.0 * cell, across[1] + 3.0 * cell),
+                    ] {
+                        b[0][k] = b[0][k].min(from);
+                        b[1][k] = b[1][k].max(to);
+                    }
+                }
+                b
+            };
+            let want = Want {
+                boxes: (1..=halvings.min(DEEPEST) as i32).map(box_of).collect(),
                 must: false,
             };
-            for i in &group {
-                let s = &found[*i];
-                let across = [0, 1].map(|k| origin[k] + s.ray[k] as f64 * h);
-                for (k, a, b) in [
-                    (turn[0], s.from - 2.0 * h, s.to + 2.0 * h),
-                    (turn[1], across[0] - 3.0 * h, across[0] + 3.0 * h),
-                    (turn[2], across[1] - 3.0 * h, across[1] + 3.0 * h),
-                ] {
-                    want.lo[k] = want.lo[k].min(a);
-                    want.hi[k] = want.hi[k].max(b);
-                }
-            }
             wants.push(want);
         }
     }
@@ -190,21 +205,18 @@ pub(super) struct Trunk {
 /// in the trunk.
 fn boxes(t: &Trunk, w: &Want) -> Option<Vec<Cells>> {
     let mut out: Vec<Cells> = Vec::new();
-    for level in (1..=w.halvings).rev() {
+    for level in (1..=w.halvings()).rev() {
+        let [lo, hi] = w.boxes[level - 1];
         let cell = t.h / (1u64 << level) as f64;
         let mut b = [[0i64; 3]; 2];
         for k in 0..3 {
-            let (from, to) = match out.last() {
-                None => (
-                    ((w.lo[k] - t.datum[k]) / cell / 2.0).floor() as i64,
-                    ((w.hi[k] - t.datum[k]) / cell / 2.0).ceil() as i64,
-                ),
+            let mut from = ((lo[k] - t.datum[k]) / cell / 2.0).floor() as i64;
+            let mut to = ((hi[k] - t.datum[k]) / cell / 2.0).ceil() as i64;
+            if let Some(finer) = out.last() {
                 // Room for the border and a few cells more around the finer.
-                Some(finer) => (
-                    (finer[0][k] / 2 - APART).div_euclid(2),
-                    -(-(finer[1][k] / 2 + APART)).div_euclid(2),
-                ),
-            };
+                from = from.min((finer[0][k] / 2 - APART).div_euclid(2));
+                to = to.max(-(-(finer[1][k] / 2 + APART)).div_euclid(2));
+            }
             (b[0][k], b[1][k]) = (2 * from, 2 * to);
             // Inside the trunk, with cells to spare.
             let halves = 1i64 << level;
@@ -291,7 +303,7 @@ pub(super) fn plan(t: &Trunk, mut wants: Vec<Want>) -> (Vec<(Want, Vec<Cells>)>,
                 Some(b) if !b.is_empty() && (w.must || !kept.iter().any(|k| touch(k, &b[0]))) => {
                     laid.push((w, b))
                 }
-                _ => short |= w.halvings > 0,
+                _ => short |= w.halvings() > 0,
             }
         }
         // Two that touch: one box around both.
@@ -303,11 +315,16 @@ pub(super) fn plan(t: &Trunk, mut wants: Vec<Want>) -> (Vec<(Want, Vec<Cells>)>,
         if let Some((i, j)) = pair {
             let b = laid.remove(j).0;
             let a = &mut laid[i].0;
-            for k in 0..3 {
-                a.lo[k] = a.lo[k].min(b.lo[k]);
-                a.hi[k] = a.hi[k].max(b.hi[k]);
+            for (i, other) in b.boxes.into_iter().enumerate() {
+                let Some(mine) = a.boxes.get_mut(i) else {
+                    a.boxes.push(other);
+                    continue;
+                };
+                for k in 0..3 {
+                    mine[0][k] = mine[0][k].min(other[0][k]);
+                    mine[1][k] = mine[1][k].max(other[1][k]);
+                }
             }
-            a.halvings = a.halvings.max(b.halvings);
             a.must |= b.must;
             wants = laid.into_iter().map(|l| l.0).collect();
             continue;
@@ -328,18 +345,18 @@ pub(super) fn plan(t: &Trunk, mut wants: Vec<Want>) -> (Vec<(Want, Vec<Cells>)>,
             .or(laid
                 .iter()
                 .enumerate()
-                .filter(|(_, l)| l.0.halvings > 1)
+                .filter(|(_, l)| l.0.halvings() > 1)
                 .max_by(|a, b| cost(&a.1.1).1.total_cmp(&cost(&b.1.1).1)))
             .map(|(i, _)| i);
         let Some(i) = dearest else {
             return (laid, short);
         };
-        laid[i].0.halvings -= 1;
+        laid[i].0.boxes.pop();
         short = true;
         wants = laid
             .into_iter()
             .map(|l| l.0)
-            .filter(|w| w.halvings > 0)
+            .filter(|w| w.halvings() > 0)
             .collect();
     }
 }

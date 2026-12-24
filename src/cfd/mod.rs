@@ -28,7 +28,7 @@
 //! - Thin passages (`gaps.rs`). Air has to get through under a car's floor,
 //!   and a gap of three cells does not let it. Passages less than 8 cells
 //!   wide get patches of cells half, a quarter or an eighth the size, up to 4
-//!   million cells and three times the work of the rest. The body runs through
+//!   million cells and seven times the work of the rest. The body runs through
 //!   the edges of a patch.
 //! - Turning parts (`spin.rs`, `run_moving`): fans, propellers, turbines,
 //!   wheels, at a given speed or turned by the air. The part's true surface
@@ -57,16 +57,19 @@
 //! | NACA 2412 wing, 0, 4, 8 deg, lift (planform) | 120 | 0.07, 0.16, 0.33 | 0.08, 0.22, 0.37 |
 //! | The same, drag (planform)                | 120   | 0.029, 0.035, 0.073 | 0.016, 0.027, 0.047 |
 //! | Cylinder 8 diameters long, Re 150, Strouhal | 80 | 0.12  | 0.13 to 0.18 |
-//! | Ahmed body, 25 degree slant, drag        | 96    | 0.44  | 0.285        |
-//! | Ahmed body, 35 degree slant, drag        | 96    | 0.44  | 0.26         |
-//! | Body with a diffuser 50 mm off the road, lift | 60 | -0.68 | -0.73       |
-//! | The same, drag                           | 60    | 0.28  | 0.30         |
+//! | Ahmed body, 25 degree slant, drag        | 96    | 0.45  | 0.285        |
+//! | Ahmed body, 35 degree slant, drag        | 96    | 0.45  | 0.26         |
+//! | Body with a diffuser 50 mm off the road, lift | 60 | -0.87 | -0.73       |
+//! | The same, drag                           | 60    | 0.27  | 0.30         |
+//! | The same 20 mm off the road, lift        | 60    | -1.06 | about -1.18  |
+//! | The same, drag                           | 60    | 0.28  | about 0.35   |
 //! | Ball turning in a hollow one, torque     | 32    | 0.98 of it | exact   |
 //! | Ball at Re 100, surface at 0.5 and 1 of the wind, lift | 24 | 0.49, 0.72 | 0.50, 0.72 |
 //! | The same, drag                           | 24    | 1.26, 1.42 | 1.22, 1.38 |
 //! | Propeller B4-70, J 0.3, 0.6, 0.9, thrust KT | 96 | 0.296, 0.169, 0.019 | 0.355, 0.226, 0.080 |
 //! | The same, torque 10 KQ                   | 96    | 0.54, 0.36, 0.16 | 0.55, 0.37, 0.17 |
 //! | The same at J 0.6 with 64 and 144 cells, KT | -  | 0.138, 0.188 | 0.226     |
+//! | Swirl in its wake over shaft torque      | 64    | 1.07  | 1            |
 //!
 //! Cells are along the longest side. The cube's reference is Hoerner's, from
 //! a test on a floor, so it is a weak one. The wings' are Helmbold's formula
@@ -94,6 +97,8 @@
 //! - A gap to the floor of fewer than four cells chokes, and the body is
 //!   lifted by it. Where the budget for finer cells does not reach, the
 //!   report says so and withholds the lift.
+//! - Downforce near the road is within about 20%, not better: on a floor with
+//!   two venturi tunnels it was 1.97 with 60 cells and 1.66 with 90.
 //! - Fast air: the run is of air that cannot be squeezed. From Mach 0.3 to
 //!   0.7 pressures are scaled by Prandtl and Glauert's rule; above 0.7 the
 //!   coefficients are withheld, because shock waves are not modelled.
@@ -2093,9 +2098,7 @@ fn tunnel(
             halvings => {
                 let room = 6.0 * h / (1u64 << halvings) as f64;
                 wants.push(gaps::Want {
-                    lo: b[0].map(|v| v - room),
-                    hi: b[1].map(|v| v + room),
-                    halvings,
+                    boxes: vec![[b[0].map(|v| v - room), b[1].map(|v| v + room)]; halvings],
                     must: true,
                 });
             }
@@ -2187,16 +2190,14 @@ fn tunnel(
         let laid: Vec<String> = patches
             .iter()
             .map(|(w, b)| {
+                let (cell, b) = (h / (1u64 << w.halvings()) as f64, b.last().unwrap());
                 let size: [f64; 3] = std::array::from_fn(|m| {
                     let k = fr.axis.iter().position(|a| *a == m).unwrap();
-                    (b[0][1][k] - b[0][0][k]) as f64 * h / 2.0
+                    (b[1][k] - b[0][k]) as f64 * cell
                 });
                 format!(
-                    "{:.3} mm over {:.0} x {:.0} x {:.0} mm",
-                    h / (1u64 << w.halvings) as f64,
-                    size[0],
-                    size[1],
-                    size[2]
+                    "{cell:.3} mm over {:.0} x {:.0} x {:.0} mm",
+                    size[0], size[1], size[2]
                 )
             })
             .collect();
@@ -2216,18 +2217,20 @@ fn tunnel(
     if !under.is_empty() {
         let (mut narrow, mut least) = (0usize, usize::MAX);
         for c in &under {
+            // The finest grid that holds the whole height of it.
             let halved = patches
                 .iter()
-                .filter(|(w, b)| {
-                    let b = b.last().unwrap();
-                    let cell = h / (1u64 << w.halvings) as f64;
+                .flat_map(|(_, b)| b.iter().enumerate())
+                .filter(|(i, b)| {
+                    let cell = h / (2u64 << i) as f64;
                     b[0][2] == 0
+                        && c.gap <= b[1][2] as f64 * cell
                         && (0..2).all(|k| {
                             let at = (c.at[k] - datum[k]) / cell;
                             at >= b[0][k] as f64 && at < b[1][k] as f64
                         })
                 })
-                .map(|(w, _)| w.halvings)
+                .map(|(i, _)| i + 1)
                 .max()
                 .unwrap_or(0);
             let cells = (c.gap / h * (1u64 << halved) as f64).round() as usize;

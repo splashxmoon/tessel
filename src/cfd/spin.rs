@@ -390,7 +390,7 @@ impl Rotor {
         let a = self.axis;
         std::array::from_fn(|i| {
             std::array::from_fn(|j| {
-                let (k, same) = (3 - i.min(2) - j.min(2), i == j);
+                let (k, same) = ((6 - i - j) % 3, i == j);
                 let skew = if same {
                     0.0
                 } else if (i + 1) % 3 == j {
