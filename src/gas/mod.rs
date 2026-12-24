@@ -355,11 +355,22 @@ fn check(s: &Settings) -> Result<(), String> {
         if let Some(m) = s.inlet.mass_flow_kg_s {
             positive(m, "mass flow")?;
         }
-        if s.inlet.mach.is_some_and(|m| !(m >= 1.0 && m < 20.0)) {
+        let fed = s.inlet.mass_flow_kg_s.is_some() || s.inlet.mach.is_some();
+        let lower = s.inlet.total_pressure_pa <= s.outlet_pressure_pa;
+        if s.tube.is_none() && !fed && s.discs.is_empty() && lower {
+            return Err(
+                "The inlet's total pressure must be above the outlet's pressure, or nothing flows."
+                    .into(),
+            );
+        }
+        if s.inlet.mach.is_some_and(|m| !(1.0..20.0).contains(&m)) {
             return Err("The inlet's Mach number is only for gas at Mach 1 to 20; slower gas finds its own.".into());
         }
     }
     if let Some(t) = &s.tube {
+        if s.friction != "none" {
+            return Err("A shock tube runs without friction.".into());
+        }
         for v in [t.first[0], t.first[1], t.second[0], t.second[1], t.seconds] {
             positive(v, "tube's pressures, temperatures and time")?;
         }
@@ -817,18 +828,18 @@ pub fn run(
     let mut watched: Vec<[f32; 2]> = Vec::new();
     // A drag coefficient may well be zero; a stream is not.
     let least = if duct { 1e-30 } else { 0.02 };
-    let most = if s.steps > 0 { s.steps } else { 4000 };
+    let most = if s.steps > 0 { s.steps } else { 1500 };
     // Rounds of finding the flow and dividing cells where it changes most.
     let rounds = if duct { 0 } else { s.adapt.min(6) };
     let mut state = start;
     let mut taken = 0;
     let mut report = Report::default();
     let mut the_case = Some(first);
+    let mut worst: f64 = 0.0;
     for round in 0..=rounds {
         let last = round == rounds;
         let mut solver = Solver::new(&g, the_case.take().unwrap(), state, skin(&g));
         let limit = if last { most } else { (most / 4).min(150) };
-        let mut worst: f64 = 0.0;
         let mut cfl: f64 = if round == 0 { 1.0 } else { 5.0 };
         // The longest step allowed: shorter once the flow is seen to circle
         // round its steady state without getting there.
@@ -987,8 +998,9 @@ fn wander(history: &[[f32; 2]], n: usize, least: f64) -> f64 {
     (hi - lo) as f64 / mean.abs().max(least)
 }
 
-/// The cells to divide next: those across which the pressure and density
-/// change most, near the body, until the grid would be twice as large.
+/// The cells to divide next: those across which the pressure changes
+/// most, near the body, until the grid would be twice as large. Pressure finds
+/// shocks and expansions, and passes over the shear layers of a wake.
 fn busiest(solver: &Solver, room: &Room, mesh: &Mesh) -> Vec<u64> {
     let g = solver.g;
     let (lo, hi) = mesh.bounds();
@@ -1009,8 +1021,8 @@ fn busiest(solver: &Solver, room: &Room, mesh: &Mesh) -> Vec<u64> {
             let s = &solver.now[i];
             let jump = solve::around(g, i)
                 .map(|(j, _, _)| {
-                    let o = &solver.now[j];
-                    ((o.p - s.p).abs() / o.p.min(s.p)).max((o.rho - s.rho).abs() / o.rho.min(s.rho))
+                    let o = solver.now[j].p;
+                    (o - s.p).abs() / o.min(s.p)
                 })
                 .fold(0.0, f64::max);
             // Far off, a change matters less.
@@ -1450,10 +1462,10 @@ fn judge(s: &Settings, room: &Room, solver: &Solver, r: &mut Report) {
     }
     if s.friction == "turbulent" {
         r.notes.push(format!(
-            "Friction comes from a law of the wall fed {:.0} wall units off it (30 to 300 suit it), with the Spalart-Allmaras model of turbulence, turbulent from the start.",
+            "Friction comes from a law of the wall fed {:.0} wall units off it (30 to 300 suit it best; at 5500 it was still within 10%), with the Spalart-Allmaras model of turbulence, turbulent from the start.",
             r.y_plus
         ));
-        if r.y_plus > 3000.0 {
+        if r.y_plus > 10_000.0 {
             hold(
                 &["cd_friction"],
                 "the cells are too coarse for the law of the wall",

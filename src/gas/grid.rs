@@ -227,6 +227,9 @@ pub fn build(cuts: &Cuts, plan: &Plan, cell: f64) -> Result<Grid, String> {
     if leaves.is_empty() {
         return Err("There is no room for gas in this shape at this cell size.".into());
     }
+    if leaves.len() > 30_000_000 {
+        return Err("That is more cells than fit in memory. Use fewer.".into());
+    }
     leaves.par_sort_unstable();
     let number: Map<u32> = leaves
         .iter()

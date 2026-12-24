@@ -458,7 +458,10 @@ fn a_supersonic_cone() {
     let (r, f) = go(
         "cone",
         "cone(26.795, 0, 100).rotate(0, -90, 0)",
-        &supersonic(2.0, 96),
+        &Settings {
+            adapt: 1,
+            ..supersonic(2.0, 64)
+        },
     );
     // The point is at x = -100, the base at x = 0.
     let mut sum = 0.0;
@@ -480,7 +483,13 @@ fn a_supersonic_cone() {
             .max_by(|a, b| (p(a - 1.5) - p(a + 1.5)).total_cmp(&(p(b - 1.5) - p(b + 1.5))))
             .unwrap()
     };
-    let angle = ((shock(-20.0) - shock(-60.0)) / 40.0).atan();
+    // Seen from the point, over several places: the picture's grid is 2 mm.
+    let places = [-50.0, -40.0, -30.0, -20.0, -10.0];
+    let angle = places
+        .iter()
+        .map(|x| (shock(*x) / (x + 100.0)).atan())
+        .sum::<f64>()
+        / places.len() as f64;
     near("shock angle", angle, wave, 0.06);
     settled(&r);
 }
@@ -491,7 +500,14 @@ fn a_supersonic_cone() {
 #[ignore = "about a minute"]
 fn a_bow_shock_stands_off_a_sphere() {
     for mach in [2.0, 3.0] {
-        let (r, f) = go("sphere", "sphere(10)", &supersonic(mach, 64));
+        let (r, f) = go(
+            "sphere",
+            "sphere(10)",
+            &Settings {
+                adapt: 1,
+                ..supersonic(mach, 48)
+            },
+        );
         let p = |x: f64| f.pressure_pa[sample(&f, [x, 0.0, 0.0])] as f64 / 101_325.0;
         let behind = 1.0 + 7.0 / 6.0 * (mach * mach - 1.0);
         let mut x = -30.0;
@@ -599,6 +615,44 @@ fn turbulent_flow_in_a_pipe() {
     settled(&r);
 }
 
+/// Friction of a turbulent layer at Mach 2 along the walls of a duct, on
+/// average over the first metre, against the law of Prandtl and Schlichting
+/// taken at Eckert's reference temperature.
+#[test]
+#[ignore = "about half a minute"]
+fn friction_at_mach_2() {
+    let feed = Inlet {
+        total_pressure_pa: 1e5 * 7.824,
+        total_temperature_k: 300.0 * 1.8,
+        mach: Some(2.0),
+        ..Inlet::default()
+    };
+    let s = Settings {
+        kind: "duct".into(),
+        cells: 200,
+        inlet: feed,
+        outlet_pressure_pa: 1e4,
+        friction: "turbulent".into(),
+        ..textbook()
+    };
+    let (r, _) = go("plate", "box(1000, 120, 120)", &s);
+    // Straight walls: only friction pushes them along.
+    let speed = 2.0 * (G * R * 300.0).sqrt();
+    let (q, rho) = (0.7 * 1e5 * 4.0, 1e5 / (R * 300.0));
+    let here = r.force_n[0] / (q * 0.48);
+    // Reference temperature for a wall that takes no heat, recovery 0.89.
+    let wall = 1.0 + 0.89 * 0.8;
+    let t = 0.5 * (1.0 + wall) + 0.22 * 0.89 * 0.8;
+    let re = rho / t * speed / Air::viscosity(300.0 * t);
+    let law = 0.455 / re.log10().powf(2.58) / t;
+    println!(
+        "  Reynolds {re:.2e} at the reference temperature, y+ {:.0}",
+        r.y_plus
+    );
+    near("friction coefficient", here, law, 0.15);
+    settled(&r);
+}
+
 /// Drag of a sphere at high Reynolds number: Loth's fit to measurements (AIAA
 /// Journal 46, 2008), as printed by Singh et al., arXiv 2012.04813. Its
 /// constant in the first logarithm is 0.1, which makes it 1 for slow air.
@@ -635,13 +689,151 @@ fn sphere_drag_across_the_speed_of_sound() {
         );
     }
 }
+/// A propeller as a disc in open air, against the momentum theory of Rankine
+/// and Froude: half of the speed it adds is there already at the disc.
 #[test]
-fn probe() {
-    let v = |k: &str, d: f64| std::env::var(k).ok().map_or(d, |v| v.parse().unwrap());
-    let mut s = supersonic(v("M", 2.0), v("C", 48.0) as u32);
-    s.adapt = v("A", 0.0) as u32;
-    s.steps = v("N", 300.0) as u32;
-    s.friction = std::env::var("F").unwrap_or("none".into());
-    let src = std::env::var("SRC").unwrap_or("cone(26.795, 0, 100).rotate(0, -90, 0)".into());
-    go("probe", &src, &s);
+fn a_disc_in_the_open_makes_a_slipstream() {
+    let push = 2000.0;
+    let s = Settings {
+        speed: 100.0,
+        cells: 24,
+        discs: vec![Disc {
+            zone: Zone {
+                radius_mm: 40.0,
+                hub_mm: 10.0,
+                length_mm: 6.0,
+                ..Zone::default()
+            },
+            pressure_pa: Some(push),
+            ..Disc::default()
+        }],
+        adapt: 0,
+        ..textbook()
+    };
+    let (r, f) = go(
+        "propeller",
+        "cylinder(10, 60).rotate(0, 90, 0).move(-30, 0, 0)",
+        &s,
+    );
+    let rho = 101_325.0 / (R * 288.15);
+    let behind = (100.0f64.powi(2) + 2.0 * push / rho).sqrt();
+    let at = f.flow.data[sample(&f, [60.0, 0.0, 24.0])][0] as f64 * 100.0;
+    near("speed in the slipstream", at, behind, 0.02);
+    let area = std::f64::consts::PI * (0.04f64.powi(2) - 0.01f64.powi(2));
+    near(
+        "power",
+        r.disc_power_w,
+        push * area * 0.5 * (100.0 + behind),
+        0.03,
+    );
+    assert!(r.converged && !stands(&r, "exit_mach") && stands(&r, "disc_power_w"));
+}
+
+/// The same nozzle pointing down gives the same figures.
+#[test]
+fn every_direction_is_alike() {
+    let along = go("nozzle, +x", NOZZLE, &nozzle(2e4, 80)).0;
+    let turned = format!("let n = {{ {} }}; n.rotate(0, 90, 0)", NOZZLE.trim());
+    let s = Settings {
+        direction: "-z".into(),
+        ..nozzle(2e4, 80)
+    };
+    let down = go("nozzle, -z", &turned, &s).0;
+    near("mass flow", down.mass_in_kg_s, along.mass_in_kg_s, 1e-3);
+    near("thrust", down.thrust_n, along.thrust_n, 1e-3);
+    near("wall force", down.force_n[2], -along.force_n[0], 1e-2);
+    near(
+        "exit Mach",
+        down.stations.last().unwrap().mach,
+        along.stations.last().unwrap().mach,
+        1e-3,
+    );
+}
+
+/// Figures a run cannot stand behind, or does not have, are named.
+#[test]
+fn doubtful_figures_are_withheld() {
+    // Far too few steps.
+    let s = Settings {
+        steps: 30,
+        ..nozzle(2e4, 80)
+    };
+    let (r, _) = go("cut short", NOZZLE, &s);
+    assert!(!r.converged && !r.settled);
+    for name in [
+        "thrust_n",
+        "mass_in_kg_s",
+        "exit_mach",
+        "total_pressure_loss",
+        "cd",
+        "heat_w",
+    ] {
+        assert!(!stands(&r, name), "{name}: {:?}", r.withheld);
+    }
+    // Too few cells across the throat.
+    let (r, _) = go("coarse", NOZZLE, &nozzle(2e4, 40));
+    assert!(!stands(&r, "thrust_n"));
+    // Nonsense is refused in words.
+    let cube = mesh("box(10, 10, 10)");
+    let refuse = |s: &Settings| {
+        run(&cube, s, &AtomicBool::new(false), &|_, _, _| {})
+            .err()
+            .expect("refused")
+    };
+    for s in [
+        Settings {
+            direction: "up".into(),
+            ..Settings::default()
+        },
+        Settings {
+            speed: 0.0,
+            ..Settings::default()
+        },
+        Settings {
+            speed: 9000.0,
+            ..Settings::default()
+        },
+        Settings {
+            kind: "duct".into(),
+            outlet_pressure_pa: 9e5,
+            ..Settings::default()
+        },
+        Settings {
+            discs: vec![Disc::default()],
+            ..Settings::default()
+        },
+    ] {
+        println!("  {}", refuse(&s));
+    }
+    // A ball has no flat ends.
+    let ball = Settings {
+        kind: "duct".into(),
+        ..Settings::default()
+    };
+    assert!(
+        run(
+            &mesh("sphere(5)"),
+            &ball,
+            &AtomicBool::new(false),
+            &|_, _, _| {}
+        )
+        .is_err()
+    );
+    // And a cancelled run ends.
+    let e = run(
+        &cube,
+        &Settings::default(),
+        &AtomicBool::new(true),
+        &|_, _, _| {},
+    );
+    assert_eq!(e.err().unwrap(), "Cancelled.");
+}
+
+#[test]
+fn settings_may_be_left_out() {
+    let s: Settings = serde_json::from_str(
+        r#"{"kind": "duct", "heat": [{"power_w": 5, "zone": {"radius_mm": 3}}]}"#,
+    )
+    .unwrap();
+    assert_eq!((s.cells, s.heat[0].zone.length_mm), (64, 5.0));
 }
