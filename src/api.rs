@@ -388,6 +388,8 @@ impl App {
                 let m = self.model()?;
                 Ok(json!(inspect::facts(&m)))
             }
+            // Views, corners and tables for the drawing window.
+            "drawing" => crate::drawing::call(&*self.model()?, a),
             "bake" => {
                 let src: String = arg(a, "script")?;
                 let p = Param {
