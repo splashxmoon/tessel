@@ -58,6 +58,8 @@ type Props = {
   onImprove: () => void;
   /** The switch between the tests, at the top of the panel. */
   head?: ReactNode;
+  /** The switch between this and the fast air. */
+  choice?: ReactNode;
 };
 
 const WAYS = [["+x", "Left to right"], ["-x", "Right to left"], ["+y", "Front to back"], ["-y", "Back to front"], ["+z", "Upwards"], ["-z", "Downwards"]];
@@ -365,7 +367,7 @@ function Compare({ runs }: { runs: Run[] }) {
   );
 }
 
-export function FlowPanel({ runs, onForget, prefs, setPrefs, flow: told, stale, busy, onRun, onStop, parts, spinners, onSpin, fast, onFast, gaps, onImprove, head }: Props) {
+export function FlowPanel({ runs, onForget, prefs, setPrefs, flow: told, stale, busy, onRun, onStop, parts, spinners, onSpin, fast, onFast, gaps, onImprove, head, choice }: Props) {
   const flow = told as (Poll["flow"] & More) | null;
   const s = prefs.flow, look = useSyncExternalStore(flowStore.subscribe, () => flowStore.get().look);
   const n = flow?.running ? null : flow?.numbers ?? null, sweeping = !!flow?.sweep?.running;
@@ -391,6 +393,7 @@ export function FlowPanel({ runs, onForget, prefs, setPrefs, flow: told, stale, 
     <section className="panel side" aria-label="Airflow">
       {head}
       <div className="panel-body">
+        {choice}
         <Section id="tunnel" title="Wind tunnel" open={setup} onOpen={setSetup}
           summary={`${s.fluid === "water" ? "Water" : "Air"} at ${s.speed} m/s, ${way.toLowerCase()}. ${detail?.[1] ?? `${s.cells} cells`} detail.`}>
           {!any && <p className="note">Put the model in moving air to see how hard it is pushed, and where.</p>}
@@ -399,7 +402,7 @@ export function FlowPanel({ runs, onForget, prefs, setPrefs, flow: told, stale, 
           <div className="field">
             <Slider label="Speed" unit="m/s" value={s.speed} min={0.5} max={s.fluid === "water" ? 10 : 340} step={0.5} onCommit={(v) => set({ speed: v })} />
             <p className="note small">{Math.round(s.speed * 3.6)} km/h, like {pace}{s.fluid === "air" && s.speed >= 34 && `. Mach ${(s.speed / SOUND).toFixed(2)}`}</p>
-            {s.fluid === "air" && s.speed > 100 && <p className="note small">{s.speed / SOUND > 0.7 ? "Past Mach 0.7 shock waves form, which this tunnel does not model: the force numbers are held back." : "Above about Mach 0.3 air compresses: lift, pressure and pressure drag are corrected for it (Prandtl-Glauert)."}</p>}
+            {s.fluid === "air" && s.speed > 100 && <p className="note small">{s.speed / SOUND > 0.7 ? "Past Mach 0.7 shock waves form, which this tunnel does not model: the force numbers are held back. Use Fast air and ducts, above." : "Above about Mach 0.3 air compresses: lift, pressure and pressure drag are corrected for it (Prandtl-Glauert)."}</p>}
           </div>
           <Field label="Detail" hint={detail?.[2]}><SegmentedControl aria-label="Detail" size="sm" fullWidth value={String(s.cells)} onChange={(v) => set({ cells: +v })} options={details.map(([value, label]) => ({ value, label }))} /></Field>
           <Switch size="sm" placement="end" label="Moving ground" description={up ? "Only when the air goes sideways" : "For things that drive: the floor moves with the air"} checked={s.ground && !up} disabled={up} onChange={(e) => set({ ground: e.target.checked })} />

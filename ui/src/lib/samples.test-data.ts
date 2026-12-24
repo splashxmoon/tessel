@@ -1,5 +1,6 @@
 /** Made-up results in the agreed shapes, for the tests alone. Nothing the app loads may import this. */
 import type { MotionState, Pose, Spinner, Spun } from "./motion";
+import type { FastAnswer } from "./fast";
 import type { EngineAnswer, EngineReport, EngineState } from "./engine";
 
 const times = Array.from({ length: 121 }, (_, i) => i / 60), wave = (k: number, by = 1) => times.map((t) => Math.sin(t * Math.PI) * k * by);
@@ -35,3 +36,7 @@ export const modes = { hz: [212, 640, 1310], notes: [], withheld: [], seconds: 4
 export const campbell = { rpm: [0, 6000, 12000], hz: [[212, 640], [220, 645], [241, 655]], crossings: [{ mode: 0, order: 1, rpm: 13100, hz: 218 }], notes: [], withheld: [], seconds: 9 };
 export const buckling = { factor: 0.62, notes: [], withheld: [], seconds: 5 };
 export const heat = { max_c: 86.4, max_at: [0, 0, 5] as [number, number, number], parts: [0], what: "sink", material: "6061", after_s: 300, min_c: 21, in_w: 5, out_w: 4.98, history: [[0, 20, 20, 20], [60, 20.4, 40, 70], [300, 21, 52, 86.4]] as [number, number, number, number][], settled: true, seconds: 3, notes: [], withheld: [] };
+export const fast: FastAnswer = {
+  way: "through", direction: "+z", speed: 612, friction: false, stream_only: "This is not the thrust of an engine.",
+  report: { converged: true, mach: 0, mach_max: 2.2, drag_n: 0, cd: 0, lift_n: 0, side_n: 0, exit_mach: 2.19, exit_velocity_m_s: 612, exit_pressure_pa: 28100, exit_temperature_k: 255, mass_out_kg_s: 0.284, total_pressure_loss: 0.0001, thrust_n: 173.8, stations: [{ at_mm: 0, mach: 0.2, pressure_pa: 290000 }, { at_mm: 40, mach: 2.19, pressure_pa: 28100 }], seconds: 6, notes: [], withheld: ["cd: a duct has no wind to measure it by"] },
+};

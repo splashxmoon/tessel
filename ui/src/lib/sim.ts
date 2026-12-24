@@ -15,10 +15,11 @@ export type TestId = (typeof TESTS)[number]["id"];
 export const isTest = (mode: string): mode is TestId => TESTS.some((t) => t.id === mode);
 
 /** The tests the core runs one way: started, stopped and told of alike. Not all have a place of their own above. */
-export type SimId = "motion" | "engine" | "heat" | "shake" | "buckle";
+export type SimId = "motion" | "engine" | "heat" | "shake" | "buckle" | "gas";
 /** What one is doing while it runs, and the tab it shows in. */
 export const SIMS: Record<SimId, { what: string; tab: TestId }> = {
   motion: { what: "Working out the movement", tab: "motion" }, engine: { what: "Working out the engine", tab: "engine" },
+  gas: { what: "Running the fast air", tab: "flow" },
   heat: { what: "Working out the heat", tab: "stress" }, shake: { what: "Finding how it shakes", tab: "stress" }, buckle: { what: "Checking if it folds", tab: "stress" },
 };
 /** The first one at work. */

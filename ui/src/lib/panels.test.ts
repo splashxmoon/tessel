@@ -81,3 +81,15 @@ test("vibration, folding and heat speak plainly and hold back", async () => {
 test("sample data stays in the tests", () => {
   for (const f of readdirSync(`${root}/src`, { recursive: true }) as string[]) if (/\.tsx?$/.test(f) && !/\.test/.test(f)) assert.ok(!readFileSync(`${root}/src/${f}`, "utf8").includes("samples.test-data"), f);
 });
+
+test("fast air tells its figures, says it is no engine, and quotes nothing that did not converge", async () => {
+  says(await draw("FastPanel", "FastResult", { a: sample.fast }), "Mach 2.19", "faster than sound", "0.284 kg/s", "0.281 bar", "−18 °C", "173.80 N", "This is not the thrust of an engine.");
+  const why = "the run has not converged: the stream still moved", report = { ...sample.fast.report, converged: false, withheld: ["exit_mach", "thrust_n", "stations"].map((n) => `${n}: ${why}`) };
+  const h = await draw("FastPanel", "FastResult", { a: { ...sample.fast, report } });
+  says(h, "Every figure is withheld", "The run has not converged");
+  never(h, "2.19", "0.284", "173", "612", "Along the way", "0.281");
+  const past = { ...sample.fast, way: "past", report: { ...sample.fast.report, mach: 1.5, drag_n: 44.4, lift_n: 3.21, withheld: ["drag_n: the wake makes up too much of it"] } };
+  const p = await draw("FastPanel", "FastResult", { a: past });
+  says(p, "Drag withheld", "The wake makes up too much of it.", "3.21 N", "Mach 2.20");
+  never(p, "44.4", "thrust of an engine");
+});

@@ -273,14 +273,19 @@ pub struct Shown {
 impl Shown {
     /// As the window reads it, little-endian.
     pub fn bytes(&self) -> Vec<u8> {
-        let head = self.dims.map(|d| (d as u32).to_le_bytes());
-        let at = self.origin.iter().chain([&self.cell]);
-        let all = at.chain(self.data.iter().flatten());
-        (head.into_iter())
-            .chain(all.map(|v| v.to_le_bytes()))
-            .flatten()
-            .collect()
+        pack(self.dims, self.origin, self.cell, &self.data)
     }
+}
+
+/// Cells along x, y and z, the centre of the first, the cell size, then four
+/// numbers for each cell, little-endian.
+pub fn pack(dims: [usize; 3], origin: [f32; 3], cell: f32, data: &[[f32; 4]]) -> Vec<u8> {
+    let head = dims.map(|d| (d as u32).to_le_bytes());
+    let all = origin.iter().chain([&cell]).chain(data.iter().flatten());
+    (head.into_iter())
+        .chain(all.map(|v| v.to_le_bytes()))
+        .flatten()
+        .collect()
 }
 
 const EMPTY: [f32; 4] = [0.0; 4];

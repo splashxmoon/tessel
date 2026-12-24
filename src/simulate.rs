@@ -6,7 +6,8 @@ use crate::cfd::{self, Spinner};
 use crate::engine::{self, Engine};
 use crate::mesh::Mesh;
 use crate::script::Model;
-use crate::{heat, inspect, motion, stress, stressdata};
+use crate::{gas, heat, inspect, motion, stress, stressdata};
+use manifold_rust::linalg::Vec3;
 use manifold_rust::manifold::Manifold;
 use manifold_rust::types::OpType;
 use serde::Deserialize;
@@ -17,7 +18,7 @@ use std::fmt::Write;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 
-pub const KINDS: [&str; 5] = ["motion", "engine", "heat", "shake", "buckle"];
+pub const KINDS: [&str; 6] = ["motion", "engine", "heat", "shake", "buckle", "gas"];
 
 type Progress<'a> = &'a (dyn Fn(f32) + Sync);
 /// A test ready to run: what was asked made sense for this model.
@@ -39,6 +40,8 @@ enum Kept {
     Heat(Arc<Warmed>),
     /// Shapes the part moves in, one picture each.
     Shapes(Arc<Vec<stressdata::Shown>>),
+    /// The flow, and the paths of the gas through it.
+    Gas(Arc<(cfd::Field, Vec<Vec<[f32; 4]>>)>),
     /// The report says it all.
     Nothing,
 }
@@ -233,7 +236,8 @@ impl Lab {
     /// Bulk numbers for the 3D view, little-endian. "motion": how many
     /// moments and parts, then the times, then x y z and a quaternion for
     /// each part at each moment. "heat", and "shake.2" for the third shape:
-    /// a grid as the stress check packs it.
+    /// a grid as the stress check packs it. "gas" and "gas.lines" are packed
+    /// as the wind tunnel's field and streamlines are.
     pub fn bin(&self, name: &str) -> Result<Vec<u8>, String> {
         let (kind, nth) = name.split_once('.').unwrap_or((name, "0"));
         let kept = lock(&self.at(kind)?.state).kept.clone();
@@ -252,6 +256,17 @@ impl Lab {
                 let l = nth.parse::<usize>().ok().and_then(|i| l.get(i));
                 out = l.ok_or("There is no such shape.")?.bytes();
             }
+            Kept::Gas(k) if nth == "lines" => {
+                out.extend((k.1.len() as u32).to_le_bytes());
+                for l in &k.1 {
+                    out.extend((l.len() as u32).to_le_bytes());
+                    out.extend(l.iter().flatten().flat_map(|v| v.to_le_bytes()));
+                }
+            }
+            Kept::Gas(k) => {
+                let f = &k.0;
+                out = stressdata::pack(f.dims, f.origin, f.cell, &f.data);
+            }
             Kept::Nothing => return Err("There is nothing to draw of that test.".into()),
         }
         Ok(out)
@@ -264,6 +279,7 @@ impl Lab {
             "engine" => fire(m, read(ask)?),
             "heat" => warm_up(m, read(ask)?, printing),
             "shake" => self.shake(m, ask, printing),
+            "gas" => rush(m, read(ask)?),
             "buckle" => self.buckle(m, ask, printing),
             _ => Err(format!("There is no test called \"{kind}\".")),
         }
@@ -752,6 +768,259 @@ fn folded(b: &stress::Buckling, job: &stressdata::Job) -> String {
     told(&mut s, &b.withheld, &b.notes);
     s
 }
+
+// ---- Fast air ----
+
+/// Air at the speeds where it squeezes together: past the model, or through
+/// a duct in it. The solver can also put discs and heat in the stream, but
+/// never came to rest on a whole engine, so that is not to be asked for.
+#[derive(Deserialize)]
+#[serde(default, deny_unknown_fields)]
+struct GasAsk {
+    /// "past" or "through".
+    way: String,
+    direction: String,
+    /// Through: the part whose walls make the duct. Empty: all of them.
+    part: String,
+    /// Past: m/s.
+    speed: f64,
+    /// Of the air outside, and what a duct lets out into.
+    pressure_pa: f64,
+    temperature_k: f64,
+    /// Through: the gas at rest before it comes in.
+    inlet_pressure_pa: f64,
+    inlet_temperature_k: f64,
+    /// For gas that comes in faster than sound.
+    inlet_mach: Option<f64>,
+    /// Whether it rubs along the walls.
+    friction: bool,
+    cells: u32,
+}
+
+impl Default for GasAsk {
+    fn default() -> Self {
+        GasAsk {
+            way: "past".into(),
+            direction: "+x".into(),
+            part: String::new(),
+            speed: 510.0,
+            pressure_pa: 101_325.0,
+            temperature_k: 288.15,
+            inlet_pressure_pa: 300_000.0,
+            inlet_temperature_k: 288.15,
+            inlet_mach: None,
+            friction: false,
+            cells: 64,
+        }
+    }
+}
+
+/// Said beside the push of a stream.
+pub const STREAM_ONLY: &str = "This is the push of the stream that leaves this duct alone. It is not the thrust of an engine: what the air loses on its way in, the blades and the burning are not in it.";
+
+fn rush(m: &Arc<Model>, ask: GasAsk) -> Result<Job, String> {
+    let duct = match ask.way.as_str() {
+        "past" => false,
+        "through" => true,
+        w => {
+            return Err(format!(
+                "\"{w}\" is not a way. Use past, for air that blows past the model, or through, for a duct or nozzle."
+            ));
+        }
+    };
+    if !(16..=160).contains(&ask.cells) {
+        return Err("cells goes from 16 to 160.".into());
+    }
+    let numbers = [
+        ("speed", ask.speed),
+        ("pressure_pa", ask.pressure_pa),
+        ("temperature_k", ask.temperature_k),
+        ("inlet_pressure_pa", ask.inlet_pressure_pa),
+        ("inlet_temperature_k", ask.inlet_temperature_k),
+    ];
+    if let Some((n, _)) = numbers.iter().find(|n| !(n.1.is_finite() && n.1 > 0.0)) {
+        return Err(format!("{n} must be above nought."));
+    }
+    if duct && ask.inlet_mach.is_none() && ask.inlet_pressure_pa <= ask.pressure_pa {
+        return Err(
+            "Nothing goes through: the pressure at the inlet must be above that outside.".into(),
+        );
+    }
+    let (mesh, note) = if duct {
+        let (gas, note) = room_in(m, &ask.part, &ask.direction)?;
+        (gas, note)
+    } else {
+        (m.mesh.clone(), None)
+    };
+    let settings = gas::Settings {
+        kind: if duct { "duct" } else { "tunnel" }.into(),
+        direction: ask.direction.clone(),
+        cells: ask.cells,
+        speed: ask.speed,
+        pressure_pa: ask.pressure_pa,
+        temperature_k: ask.temperature_k,
+        inlet: gas::Inlet {
+            total_pressure_pa: ask.inlet_pressure_pa,
+            total_temperature_k: ask.inlet_temperature_k,
+            mass_flow_kg_s: None,
+            mach: ask.inlet_mach,
+        },
+        outlet_pressure_pa: ask.pressure_pa,
+        friction: if ask.friction { "turbulent" } else { "none" }.into(),
+        ..Default::default()
+    };
+    Ok(Box::new(move |stop, progress| {
+        let (mut r, field) = gas::run(&mesh, &settings, stop, &|p, _, _| progress(p))?;
+        r.notes.extend(note);
+        r.cp_vertex = Vec::new();
+        let kept = if r.converged {
+            let lines = if duct {
+                cfd::paths_through(&field.flow, None, &seeds(&field.flow, &ask.direction))
+            } else {
+                let wall = crate::wall::Wall::new(&mesh, field.flow.cell);
+                cfd::streamlines_along(&field.flow, Some(&wall), &ask.direction, 150)
+            };
+            Kept::Gas(Arc::new((field.flow, lines)))
+        } else {
+            // A picture of a flow that never was reads like an answer.
+            Kept::Nothing
+        };
+        let speed = if duct { r.exit_velocity_m_s } else { ask.speed };
+        Ok(Done {
+            said: rushed(&r, duct),
+            report: json!({"way": ask.way, "direction": ask.direction, "speed": speed, "friction": ask.friction, "report": r, "stream_only": STREAM_ONLY}),
+            kept,
+        })
+    }))
+}
+
+/// The room a duct leaves for the gas, from one flat end to the other: what
+/// its walls leave of a block round it, without what lies outside them.
+fn room_in(m: &Model, part: &str, direction: &str) -> Result<(Mesh, Option<String>), String> {
+    let k = "xyz"
+        .find(direction.trim_start_matches(['+', '-']))
+        .filter(|_| direction.len() == 2)
+        .ok_or("direction is one of +x, -x, +y, -y, +z, -z.")?;
+    let walls: Vec<Manifold> = (0..m.parts.len())
+        .filter(|i| part.is_empty() || m.parts[*i].name.eq_ignore_ascii_case(part))
+        .map(|i| (*m.solids[i]).clone())
+        .collect();
+    if walls.is_empty() {
+        return Err(format!("There is no part called \"{part}\"."));
+    }
+    let wall = Manifold::batch_boolean(&walls, OpType::Add);
+    let (lo, hi) = Mesh::from_solid(&wall).bounds();
+    let far = (0..3).map(|a| hi[a] - lo[a]).fold(0.0, f32::max);
+    let margin = |a: usize| if a == k { 0.0 } else { 0.1 * far };
+    let from = [0, 1, 2].map(|a| f64::from(lo[a] - margin(a)));
+    let size = [0, 1, 2].map(|a| f64::from(hi[a] - lo[a] + 2.0 * margin(a)));
+    let block = Manifold::cube(Vec3::new(size[0], size[1], size[2]), false)
+        .translate(Vec3::new(from[0], from[1], from[2]));
+    let near = 1e-3 * far;
+    // Pieces are told apart by their skins, so a wall that hangs free inside
+    // the block is one too, turned inside out.
+    let mut rooms: Vec<(f64, Manifold)> = (block.boolean(&wall, OpType::Subtract).decompose())
+        .into_iter()
+        .map(|g| (Mesh::from_solid(&g), g))
+        .filter(|(g, _)| {
+            let (a, b) = g.bounds();
+            let inside = (0..3).all(|i| i == k || (a[i] >= lo[i] - near && b[i] <= hi[i] + near));
+            g.volume() > 0.0 && inside && a[k] <= lo[k] + near && b[k] >= hi[k] - near
+        })
+        .map(|(g, solid)| (g.volume(), solid))
+        .collect();
+    rooms.sort_by(|a, b| b.0.total_cmp(&a.0));
+    let axis = ["x", "y", "z"][k];
+    let more = rooms.len().saturating_sub(1);
+    let (_, room) = rooms.into_iter().next().ok_or_else(|| {
+        format!("There is no closed way through it along {axis}. The walls must go all the way round, be open at both ends, and end flat and level with each other.")
+    })?;
+    let note = (more > 0).then(|| {
+        format!(
+            "There are {} ways through it. The gas goes through the largest only.",
+            more + 1
+        )
+    });
+    // A body that hangs in the duct has a skin of its own, lost above.
+    let room = room.boolean(&wall, OpType::Subtract);
+    Ok((Mesh::from_solid(&room), note))
+}
+
+/// Where to follow the gas from: spread evenly over the middle of a duct.
+fn seeds(f: &cfd::Field, direction: &str) -> Vec<[f32; 3]> {
+    let k = "xyz".find(&direction[1..]).unwrap_or(0);
+    let half = f.dims[k] / 2;
+    let open: Vec<[f32; 3]> = (0..f.data.len())
+        .filter(|i| f.data[*i][..3].iter().any(|v| *v != 0.0))
+        .map(|i| {
+            [
+                i % f.dims[0],
+                i / f.dims[0] % f.dims[1],
+                i / f.dims[0] / f.dims[1],
+            ]
+        })
+        .filter(|c| c[k] == half)
+        .map(|c| [0, 1, 2].map(|a| f.origin[a] + c[a] as f32 * f.cell))
+        .collect();
+    let step = open.len().div_ceil(90).max(1);
+    open.into_iter().step_by(step).collect()
+}
+
+fn rushed(r: &gas::Report, duct: bool) -> String {
+    let told = |name: &str, s: String| or_why(&r.withheld, name, s);
+    let mut s = if !r.converged {
+        "NOT CONVERGED: the flow never came to rest, so there are no figures. Quote none.".into()
+    } else if duct {
+        format!(
+            "Through the duct: leaves at Mach {}, {}, {} C, with a pressure of {}. Mass flow {}. Total pressure lost on the way {}. Push of the stream leaving {}. {STREAM_ONLY}",
+            told("exit_mach", format!("{:.3}", r.exit_mach)),
+            told(
+                "exit_velocity_m_s",
+                format!("{:.0} m/s", r.exit_velocity_m_s)
+            ),
+            told(
+                "exit_temperature_k",
+                format!("{:.0}", r.exit_temperature_k - 273.15)
+            ),
+            told("exit_pressure_pa", format!("{:.0} Pa", r.exit_pressure_pa)),
+            told("mass_out_kg_s", format!("{} kg/s", few(r.mass_out_kg_s))),
+            told(
+                "total_pressure_loss",
+                format!("{:.2}%", r.total_pressure_loss * 100.0)
+            ),
+            told("thrust_n", format!("{} N", few(r.thrust_n))),
+        )
+    } else {
+        format!(
+            "Past the model at Mach {:.2}: drag {}, lift {}, side force {}. Highest Mach number {}.",
+            r.mach,
+            told("drag_n", format!("{} N (Cd {:.3})", few(r.drag_n), r.cd)),
+            told("lift_n", format!("{} N", few(r.lift_n))),
+            told("side_n", format!("{} N", few(r.side_n))),
+            told("mach_max", format!("{:.2}", r.mach_max)),
+        )
+    };
+    // Every run holds back what its kind does not have; only what was asked
+    // for is worth a reason.
+    let mut said = Vec::new();
+    for name in if duct { GAS_THROUGH } else { GAS_PAST } {
+        if let Some(why) = why(&r.withheld, name)
+            && !said.contains(&why)
+        {
+            said.push(why);
+            let _ = write!(s, "\n- WITHHELD {name}: {why}");
+        }
+    }
+    crate::simulate::told(&mut s, &[], &r.notes);
+    s
+}
+const GAS_THROUGH: &[&str] = &[
+    "exit_mach",
+    "exit_temperature_k",
+    "total_pressure_loss",
+    "thrust_n",
+];
+const GAS_PAST: &[&str] = &["drag_n", "lift_n", "side_n", "mach_max"];
 
 // ---- Airflow ----
 
@@ -1358,6 +1627,68 @@ mod tests {
         let mut windy = ask;
         windy["wind"] = json!(true);
         assert!(go(&lab, "buckle", &m, windy).unwrap_err().contains("wind"));
+    }
+
+    #[test]
+    fn a_nozzle_is_blown_through_its_own_walls() {
+        // Walls of 3 mm round a bore that narrows from 20 mm to 12, and out.
+        let m = Arc::new(build_simple(r#"part("nozzle", polygon([[10, 0], [6, 30], [6, 40], [9, 40], [9, 30], [13, 0]]).revolve());"#).unwrap());
+        let (room, note) = room_in(&m, "", "+z").unwrap();
+        assert!(note.is_none());
+        let cone = std::f64::consts::PI * (30.0 / 3.0 * (100.0 + 60.0 + 36.0) + 360.0);
+        assert!(
+            (room.volume().abs() / cone - 1.0).abs() < 0.01,
+            "{} {cone}",
+            room.volume()
+        );
+        let plug = Arc::new(
+            build_simple(
+                r#"part("nozzle", tube(26, 20, 40)); part("plug", sphere(4).move(0, 0, 20));"#,
+            )
+            .unwrap(),
+        );
+        let both = room_in(&plug, "", "+z").unwrap().0.volume().abs();
+        let bare = room_in(&plug, "nozzle", "+z").unwrap().0.volume().abs();
+        assert!((bare - both - 268.0).abs() < 8.0, "{bare} {both}");
+        assert!(
+            room_in(&m, "", "+x")
+                .err()
+                .unwrap()
+                .contains("no closed way")
+        );
+        let lab = Lab::default();
+        let ask = json!({"way": "through", "direction": "+z", "cells": 40,
+            "inlet_pressure_pa": 300000, "inlet_temperature_k": 300});
+        let said = go(&lab, "gas", &m, ask).unwrap();
+        // Choked at its narrowest: 0.0404 p A / sqrt(T).
+        let r = lab.report("gas").unwrap();
+        assert_eq!(r["report"]["converged"], true, "{said}");
+        let kg = r["report"]["mass_out_kg_s"].as_f64().unwrap();
+        let book = 0.040_42 * 3e5 * std::f64::consts::PI * 36e-6 / 300f64.sqrt();
+        assert!((kg / book - 1.0).abs() < 0.03, "{kg} for {book}\n{said}");
+        assert!(said.contains("not the thrust of an engine"), "{said}");
+        assert!(lab.bin("gas").unwrap().len() > 1000 && lab.bin("gas.lines").unwrap().len() > 1000);
+        for bad in [
+            json!({"way": "through", "discs": []}),
+            json!({"way": "up"}),
+            json!({"way": "through", "direction": "+z", "inlet_pressure_pa": 9000}),
+        ] {
+            assert!(go(&lab, "gas", &m, bad).is_err());
+        }
+    }
+
+    #[test]
+    fn a_flow_that_never_came_to_rest_is_not_quoted() {
+        let r = gas::Report {
+            drag_n: 12.345,
+            lift_n: 6.789,
+            mach: 2.0,
+            withheld: vec!["drag_n: the run has not converged".into()],
+            ..Default::default()
+        };
+        let s = rushed(&r, false);
+        assert!(s.starts_with("NOT CONVERGED"), "{s}");
+        assert!(!s.contains("12.3") && !s.contains("6.79"), "{s}");
     }
 
     #[test]
