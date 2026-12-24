@@ -591,7 +591,7 @@ fn shares(g: &Grid, corner: P, z: &Zone) -> Vec<Share> {
         .collect()
 }
 
-fn case(s: &Settings, g: &Grid, corner: P, far: State, along: P) -> Result<Case, String> {
+fn case(s: &Settings, g: &Grid, corner: P, far: State) -> Result<Case, String> {
     let inlet: f64 = g
         .edges
         .iter()
@@ -651,7 +651,6 @@ fn case(s: &Settings, g: &Grid, corner: P, far: State, along: P) -> Result<Case,
             mach: s.inlet.mach,
         },
         outlet_p: s.outlet_pressure_pa,
-        along,
         discs,
         burners,
     })
@@ -725,7 +724,7 @@ pub fn run(
     let mut room = lay_out(mesh, s, axis, sign, mach)?;
     let mut g = grid::build(&room.cuts, &room.plan, room.cell * 1e-3)?;
 
-    let feed = |g: &Grid| -> Result<Case, String> { case(s, g, room.corner, far, along) };
+    let feed = |g: &Grid| -> Result<Case, String> { case(s, g, room.corner, far) };
     let ends = {
         let (lo, hi) = mesh.bounds();
         (lo[axis] as f64, hi[axis] as f64)
@@ -856,7 +855,7 @@ pub fn run(
                 }
             }
             if step % 250 == 249 {
-                if still > 0.5 * earlier && report.residual_drop < 3.0 {
+                if still > 0.8 * earlier && report.residual_drop < 3.0 {
                     top = (0.6 * top).max(1.5);
                 }
                 earlier = still;
@@ -902,12 +901,18 @@ pub fn run(
                     .then(|| field(mesh, &room, &solver, axis, sign, &far, 100_000));
                 progress(share.min(0.99), f, &history);
             }
-            if last && step > 150 && report.residual_drop > 3.0 && wander(&watched, 100) < 1e-3 {
+            let drop = report.residual_drop;
+            let still_enough = (drop > 3.0 && wander(&watched, 100) < 1e-3)
+                || (drop > 2.2 && wander(&watched, 200) < 2e-4);
+            if last && step > 200 && still_enough {
                 break;
             }
         }
         if last {
             solver.refresh();
+            if std::env::var("GAS_TALK").is_ok() {
+                solver.worst();
+            }
             report.steps = taken;
             report.history = std::mem::take(&mut history);
             report.unsteadiness = wander(&watched, 100);
@@ -932,7 +937,7 @@ pub fn run(
             .collect();
         drop(solver);
         g = finer;
-        the_case = Some(case(s, &g, room.corner, far, along)?);
+        the_case = Some(case(s, &g, room.corner, far)?);
     }
     unreachable!("the last round returns")
 }
@@ -1261,40 +1266,136 @@ fn stations(s: &Settings, room: &Room, solver: &Solver, axis: usize, sign: f64, 
     }
 }
 
-/// Decides which figures the run can stand behind.
+/// Says what the run did, and which figures it cannot stand behind or has no
+/// use for.
 fn judge(s: &Settings, room: &Room, solver: &Solver, r: &mut Report) {
     let duct = s.kind == "duct";
     let g = solver.g;
-    if s.tube.is_none() {
-        let calm = r.unsteadiness;
-        r.converged = r.history.len() > 100
+    let mut held: Vec<(&str, String)> = Vec::new();
+    let mut hold = |names: &[&'static str], why: &str| {
+        for n in names {
+            if !held.iter().any(|h| h.0 == *n) {
+                held.push((n, why.to_string()));
+            }
+        }
+    };
+    const FORCES: [&str; 14] = [
+        "drag_n", "lift_n", "side_n", "cd", "cl", "cs", "cm", "ld", "cd_pressure", "cd_friction",
+        "force_n", "moment_nmm", "thrust_n", "cp_vertex",
+    ];
+    const STREAM: [&str; 15] = [
+        "mass_in_kg_s", "mass_out_kg_s", "mass_error", "exit_mach", "exit_velocity_m_s",
+        "exit_pressure_pa", "exit_temperature_k", "total_pressure_in_pa",
+        "total_pressure_out_pa", "total_pressure_loss", "total_temperature_in_k",
+        "total_temperature_out_k", "stations", "thrust_n", "force_n",
+    ];
+    // What this kind of run does not have at all.
+    if duct {
+        let none = "a duct has no wind to measure it by";
+        hold(&["cd", "cl", "cs", "cm", "ld", "cd_pressure", "cd_friction"], none);
+    } else {
+        hold(&STREAM[..13], "only a duct has an inlet and an outlet");
+    }
+    if s.friction == "none" {
+        hold(&["cd_friction", "y_plus"], "the run is without friction");
+    }
+    if s.discs.is_empty() {
+        hold(&["disc_power_w"], "there is no disc");
+    }
+    if s.heat.is_empty() {
+        hold(&["heat_w"], "no heat is added");
+    }
+
+    if s.tube.is_some() {
+        // Its mass error is real: how much gas the walls and the time steps
+        // made or lost.
+        for n in STREAM.iter().filter(|n| !["mass_error", "stations", "force_n"].contains(n)) {
+            hold(&[n], "a shock tube has no openings");
+        }
+        hold(&["residual_drop", "unsteadiness"], "the run is in time, not towards a steady flow");
+    } else {
+        let moved = if duct { "stream leaving" } else { "drag" };
+        r.converged = r.steps > 100
             && r.residual_drop > 2.0
-            && calm < 0.01
+            && r.unsteadiness < 0.01
             && r.mass_error.abs() < 0.005;
         r.settled = r.converged;
         if !r.converged {
             let why = format!(
-                "the run has not converged: over its last 100 steps the {} still moved by {:.1}%, and the imbalance fell by {:.1} powers of ten",
-                if duct { "stream leaving" } else { "drag" },
-                calm * 100.0,
-                r.residual_drop
+                "the run has not converged: over its last 100 steps the {moved} still moved by {:.1}%, the imbalance in the cells fell by {:.1} powers of ten (2 are asked for){}",
+                r.unsteadiness * 100.0,
+                r.residual_drop,
+                if duct {
+                    format!(", and {:.1}% of the mass went missing", r.mass_error.abs() * 100.0)
+                } else {
+                    String::new()
+                }
             );
-            let names: &[&str] = if duct {
-                &[
-                    "mass_in_kg_s",
-                    "exit_mach",
-                    "total_pressure_loss",
-                    "thrust_n",
-                    "force_n",
-                ]
-            } else {
-                &["cd", "cl", "cs", "cm", "force_n"]
-            };
-            r.withheld
-                .extend(names.iter().map(|n| format!("{n}: {why}")));
+            hold(if duct { &STREAM } else { &FORCES }, &why);
+            hold(&["mach_max", "moment_nmm", "cp_vertex"], &why);
         }
     }
-    let _ = (room, g);
+
+    let thin = room.cuts.thin();
+    if thin > 0.03 {
+        let why = format!(
+            "in {:.0}% of the cells at the surface a wall is thinner than a cell of {:.2} mm, and gas leaks through it",
+            thin * 100.0,
+            room.cell
+        );
+        hold(if duct { &STREAM } else { &FORCES }, &why);
+    }
+    if duct && s.tube.is_none() {
+        let narrow = r.stations.iter().map(|s| s.area_mm2).fold(f64::MAX, f64::min);
+        let across = (narrow * 4.0 / std::f64::consts::PI).sqrt() / room.cell;
+        r.notes.push(format!(
+            "The narrowest place is {across:.0} cells across. Ten and more are needed for figures good to 1 or 2%."
+        ));
+        if across < 6.0 {
+            let why = format!("only {across:.1} cells lie across the narrowest place, and 6 are the least");
+            hold(&STREAM, &why);
+        }
+    }
+    if !duct && s.friction == "none" && r.mach < 1.0 {
+        let why = "below the speed of sound the drag of a body comes from friction and the wake it leaves, and this run has no friction";
+        hold(&["drag_n", "cd", "cd_pressure", "ld", "thrust_n"], why);
+    }
+    let hottest = solver.now.iter().map(|s| s.t).fold(0.0, f64::max);
+    if hottest > 2500.0 {
+        r.notes.push(format!(
+            "The gas reaches {hottest:.0} K. From about 2500 K air breaks up and takes in more heat than this solver knows, so the real gas is cooler."
+        ));
+        if r.total_temperature_out_k > 2500.0 {
+            hold(&["exit_temperature_k", "total_temperature_out_k"], "above 2500 K air breaks up, which is not modelled");
+        }
+    }
+    if !s.heat.is_empty() {
+        r.notes.push("Heat is put in evenly over its region. Nothing burns: no fuel is added and the gas stays air.".into());
+    }
+    if !s.discs.is_empty() {
+        r.notes.push("Discs stand in for blades: they push, turn and work on the gas evenly over their area, without wakes, tip leaks or stall.".into());
+    }
+    if s.friction == "turbulent" {
+        r.notes.push(format!(
+            "Friction comes from a law of the wall fed {:.0} wall units off it (30 to 300 suit it), with the Spalart-Allmaras model of turbulence, turbulent from the start.",
+            r.y_plus
+        ));
+        if r.y_plus > 3000.0 {
+            hold(&["cd_friction"], "the cells are too coarse for the law of the wall");
+        }
+    }
+    r.notes.push(format!(
+        "{} cells, the finest {:.3} mm; {} slivers at the surface were joined to a neighbour{}.",
+        g.len(),
+        room.cell,
+        g.joined,
+        if g.pockets > 0 {
+            format!(", and {} cells no air gets to were left out", g.pockets)
+        } else {
+            String::new()
+        }
+    ));
+    r.withheld = held.into_iter().map(|(n, why)| format!("{n}: {why}")).collect();
 }
 
 /// The flow on a regular grid of at most `most` points.

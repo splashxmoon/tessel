@@ -54,8 +54,6 @@ pub struct Case {
     pub far: State,
     pub feed: Feed,
     pub outlet_p: f64,
-    /// The way of the flow at the inlet.
-    pub along: P,
     pub discs: Vec<Actuator>,
     pub burners: Vec<Burner>,
 }
@@ -87,6 +85,9 @@ pub struct Solver<'a> {
     /// Holds the limiter and the shock sensor as they are. Both switch back
     /// and forth in a shock that has found its place, and keep it from rest.
     pub frozen: bool,
+    /// Share of the common step each cell takes: less where a step had to be
+    /// cut short lately, as in the near vacuum behind a sharp edge.
+    pace: Vec<f64>,
     /// Cells whose last step had to be cut short.
     pub held: usize,
 }
@@ -165,6 +166,7 @@ impl<'a> Solver<'a> {
             jump: vec![0.0; n],
             sharp: true,
             frozen: false,
+            pace: vec![1.0; n],
             held: 0,
         }
     }
@@ -188,7 +190,7 @@ impl<'a> Solver<'a> {
     }
 
     fn slopes(&mut self) {
-        let (g, now, inverse) = (self.g, &self.now, &self.inverse);
+        let (g, now, inverse, jump) = (self.g, &self.now, &self.inverse, &self.jump);
         let (air, frozen) = (&self.case.air, self.frozen);
         self.slope
             .par_iter_mut()
@@ -238,15 +240,15 @@ impl<'a> Solver<'a> {
                         }
                     }
                 }
-                *limit = l;
+                // Nothing is smooth where the pressure changes by more than
+                // itself from one cell to the next.
+                let rough = 1.0 / jump[i].max(1.0);
+                *limit = l.map(|v| v * rough);
             });
     }
 
     /// Works out `gain`: what each cell gains per second as things stand.
     fn balance(&mut self) {
-        if self.sharp || self.skin.is_some() {
-            self.slopes();
-        }
         let g = self.g;
         if !self.frozen {
             let now = &self.now;
@@ -263,6 +265,9 @@ impl<'a> Solver<'a> {
                         })
                         .fold(0.0, f64::max);
                 });
+        }
+        if self.sharp || self.skin.is_some() {
+            self.slopes();
         }
         let mut flux = std::mem::take(&mut self.flux);
         let mut wave = std::mem::take(&mut self.wave);
@@ -461,7 +466,7 @@ impl<'a> Solver<'a> {
                 for e in g.edge_first[i]..g.edge_first[i + 1] {
                     s += me.edge_wave[e as usize];
                 }
-                2.0 / (s * (1.0 + 1.0 / cfl))
+                2.0 / (s * (1.0 + 1.0 / (cfl * me.pace[i])))
             })
             .collect();
         let mut step: Vec<Kept> = me
@@ -504,8 +509,9 @@ impl<'a> Solver<'a> {
             .par_iter_mut()
             .zip(&mut self.now)
             .zip(&step)
+            .zip(&mut self.pace)
             .with_min_len(512)
-            .map(|((k, s), d)| {
+            .map(|(((k, s), d), pace)| {
                 // A step that would empty a cell, or more than double what it
                 // holds, is taken part of the way.
                 let mut part = 1.0;
@@ -519,12 +525,18 @@ impl<'a> Solver<'a> {
                             if t.p > 0.5 * s.p && t.p < 2.0 * s.p {
                                 *k = new;
                                 *s = t;
+                                *pace = if tries > 0 {
+                                    (0.5 * *pace).max(0.02)
+                                } else {
+                                    (1.1 * *pace).min(1.0)
+                                };
                                 return (tries > 0) as usize;
                             }
                         }
                     }
                     part *= 0.5;
                 }
+                *pace = 0.02;
                 1
             })
             .sum();
@@ -595,6 +607,17 @@ impl<'a> Solver<'a> {
                 });
         }
         dt
+    }
+
+    pub fn worst(&self) {
+        let mut o: Vec<usize> = (0..self.g.len()).collect();
+        o.sort_by(|a, b| self.gain[*b][0].abs().total_cmp(&self.gain[*a][0].abs()));
+        let all: f64 = self.gain.iter().map(|g| g[0].abs()).sum();
+        eprintln!("all {all:.3e}");
+        for i in o.into_iter().take(12) {
+            let c = self.g.centre[i].map(|v| (v / self.g.cell * 100.0).round() / 100.0);
+            eprintln!("{c:?} size {} vol {:.2} gain {:.2e} p {:.0} T {:.0} u {:.0?} limit {:.2?} edges {} faces {}", self.g.size[i] / self.g.cell, self.g.volume[i] / self.g.cell.powi(3), self.gain[i][0], self.now[i].p, self.now[i].t, self.now[i].u, self.limit[i], self.g.edge_first[i + 1] - self.g.edge_first[i], self.g.first[i + 1] - self.g.first[i]);
+        }
     }
 
     pub fn mass(&self) -> f64 {

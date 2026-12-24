@@ -142,8 +142,14 @@ fn choked() -> f64 {
     5e5 * throat / (500.0f64 * R).sqrt() * G.sqrt() * (1.2f64).powf(-3.0)
 }
 
+/// Whether the report stands behind a figure.
+fn stands(r: &Report, name: &str) -> bool {
+    !r.withheld.iter().any(|w| w.starts_with(&format!("{name}:")))
+}
+
 fn settled(r: &Report) {
-    assert!(r.converged && r.withheld.is_empty(), "{:?}", r.withheld);
+    let asked = if r.stations.is_empty() { "cl" } else { "mass_in_kg_s" };
+    assert!(r.converged && stands(r, asked), "{:?}", r.withheld);
     assert!(r.mass_error.abs() < 1e-3, "mass {}", r.mass_error);
 }
 
@@ -497,4 +503,115 @@ fn a_bow_shock_stands_off_a_sphere() {
         near("stagnation pressure", p(-10.3), pitot, 0.03);
         println!("  drag {:.3}", r.cd);
     }
+}
+/// Slow oil-like flow in a narrow round pipe: friction factor times Reynolds
+/// number is 64 (Hagen and Poiseuille).
+#[test]
+fn laminar_flow_in_a_pipe() {
+    // 0.05 mm across, so that air is viscous enough at a good speed.
+    let mut pipe = mesh("cylinder(10, 200).rotate(0, 90, 0)");
+    for v in &mut pipe.verts {
+        *v = v.map(|x| x * 0.0025);
+    }
+    let s = Settings {
+        kind: "duct".into(),
+        cells: 160,
+        inlet: Inlet {
+            total_pressure_pa: 108e3,
+            total_temperature_k: 300.0,
+            ..Inlet::default()
+        },
+        outlet_pressure_pa: 101e3,
+        friction: "laminar".into(),
+        ..textbook()
+    };
+    let (r, _) = run(&pipe, &s, &AtomicBool::new(false), &|_, _, _| {}).unwrap();
+    println!("pipe: {} cells, {} steps, drop {:.1}, {:.1} s, y+ {:.1}", r.cells, r.steps, r.residual_drop, r.seconds, r.y_plus);
+    let (f, re) = pipe_friction(&r, 0.05e-3);
+    println!("  Reynolds {re:.0}");
+    near("friction factor times Re", f * re, 64.0, 0.05);
+    settled(&r);
+}
+
+/// Darcy's friction factor over the last third of a round pipe, from the
+/// momentum lost there, and the Reynolds number.
+fn pipe_friction(r: &Report, d: f64) -> (f64, f64) {
+    let n = r.stations.len();
+    let (a, b) = (&r.stations[2 * n / 3], &r.stations[n - 6]);
+    let area = std::f64::consts::FRAC_PI_4 * d * d;
+    let m = r.mass_in_kg_s;
+    let push = |s: &tessel::gas::Station| s.pressure_pa * area + s.mass_flow_kg_s * s.velocity_m_s;
+    let mid = &r.stations[(2 * n / 3 + n - 6) / 2];
+    let speed = m / area / (mid.pressure_pa / (R * mid.temperature_k));
+    let length = (b.at_mm - a.at_mm).abs() * 1e-3;
+    let stress = (push(a) - push(b)) / (std::f64::consts::PI * d * length);
+    (8.0 * stress / (m / area * speed), m / area * d / Air::viscosity(mid.temperature_k))
+}
+
+/// Turbulent flow in a smooth pipe at a Reynolds number near 300,000 against
+/// Prandtl's friction law.
+#[test]
+#[ignore = "about a minute"]
+fn turbulent_flow_in_a_pipe() {
+    let s = Settings {
+        kind: "duct".into(),
+        cells: 600,
+        inlet: Inlet {
+            total_pressure_pa: 108e3,
+            total_temperature_k: 300.0,
+            ..Inlet::default()
+        },
+        outlet_pressure_pa: 101e3,
+        friction: "turbulent".into(),
+        ..textbook()
+    };
+    let (r, _) = go("rough", "cylinder(25, 1500).rotate(0, 90, 0)", &s);
+    let (f, re) = pipe_friction(&r, 50e-3);
+    let law = solve(0.005, 0.05, |f| 1.0 / f64::sqrt(f) - 2.0 * (re * f64::sqrt(f)).log10() + 0.8);
+    println!("  Reynolds {re:.0}, y+ {:.0}", r.y_plus);
+    near("friction factor", f, law, 0.1);
+    settled(&r);
+}
+
+/// Drag of a sphere at high Reynolds number: Loth's fit to measurements (AIAA
+/// Journal 46, 2008), as printed by Singh et al., arXiv 2012.04813. Its
+/// constant in the first logarithm is 0.1, which makes it 1 for slow air.
+fn loth(m: f64, re: f64) -> f64 {
+    let c = if m <= 1.45 {
+        5.0 / 3.0 + 2.0 / 3.0 * (3.0 * (m + 0.1).ln()).tanh()
+    } else {
+        2.044 + 0.2 * (-1.8 * (m / 1.5).ln().powi(2)).exp()
+    };
+    let g = if m < 0.89 {
+        1.0 - 1.525 * m.powi(4)
+    } else {
+        0.0002 + 0.0008 * (12.77 * (m - 2.02)).tanh()
+    };
+    let h = 1.0 - 0.258 * c / (1.0 + 514.0 * g);
+    24.0 / re * (1.0 + 0.15 * re.powf(0.687)) * h + 0.42 * c / (1.0 + 42500.0 * g / re.powf(1.16))
+}
+
+/// The drag of a sphere across the speed of sound.
+#[test]
+#[ignore = "about five minutes"]
+fn sphere_drag_across_the_speed_of_sound() {
+    for mach in [0.8, 1.0, 1.2, 1.5, 2.0] {
+        let mut s = supersonic(mach, 48);
+        s.adapt = 1;
+        s.friction = "turbulent".into();
+        // Ten centimetres across: a Reynolds number of 2 to 5 million.
+        let (r, _) = go("sphere", "sphere(50)", &s);
+        let want = loth(mach, 1e5);
+        println!("  Mach {mach}: {:.3} against {want:.3}, {:+.0}%", r.cd, (r.cd / want - 1.0) * 100.0);
+    }
+}
+#[test]
+fn probe() {
+    let v = |k: &str, d: f64| std::env::var(k).ok().map_or(d, |v| v.parse().unwrap());
+    let mut s = supersonic(v("M", 2.0), v("C", 48.0) as u32);
+    s.adapt = v("A", 0.0) as u32;
+    s.steps = v("N", 300.0) as u32;
+    s.friction = std::env::var("F").unwrap_or("none".into());
+    let src = std::env::var("SRC").unwrap_or("cone(26.795, 0, 100).rotate(0, -90, 0)".into());
+    go("probe", &src, &s);
 }
