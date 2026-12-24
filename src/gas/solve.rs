@@ -1,9 +1,9 @@
 //! The flow through the cells: second order in space, implicit in time on
 //! the way to a steady flow, or explicit where the flow in time is wanted.
-use super::air::{Air, Kept, State, speed2};
+use super::air::{Air, Kept, R, State, speed2};
 use super::cut::Kind;
 use super::flux::{Feed, change, hllc, outlet, through};
-use super::grid::Grid;
+use super::grid::{Edge, Grid};
 use super::turb::Skin;
 use rayon::prelude::*;
 
@@ -12,8 +12,10 @@ type P = [f64; 3];
 /// Cells handed to a thread at a time. The implicit sweeps depend on it, so
 /// it is fixed: a run gives the same answer on every computer.
 const BLOCK: usize = 2048;
-/// Sweeps over the cells per implicit step, forwards and backwards in turn.
-const SWEEPS: usize = 4;
+/// Most directions searched per implicit step, and how far the linear system
+/// is to be solved.
+const SEARCH: usize = 10;
+const CLOSE: f64 = 0.1;
 
 /// A cell's share in a marked region.
 pub struct Share {
@@ -58,6 +60,89 @@ pub struct Case {
     pub burners: Vec<Burner>,
 }
 
+/// What went through the edges, summed over steps.
+#[derive(Default)]
+pub struct Tally {
+    out: Vec<Kept>,
+    drag: Vec<P>,
+    count: f64,
+}
+
+/// The linear system is only solved to a tenth, so half the digits do.
+type Low = [f32; 5];
+
+/// What it takes to follow a small change of a cell's state into its flux.
+struct Linear {
+    rho: f32,
+    sound: f32,
+    u: [f32; 3],
+    /// Total enthalpy per mass.
+    heat: f32,
+    /// Change of pressure with density and with energy.
+    by_rho: f32,
+    by_energy: f32,
+}
+
+impl Linear {
+    fn of(air: &Air, s: &State) -> Linear {
+        let ke = 0.5 * speed2(s.u);
+        let e = air.e(s.t);
+        let k = R / air.cv(s.t);
+        Linear {
+            rho: s.rho as f32,
+            sound: air.sound(s.t) as f32,
+            u: s.u.map(|v| v as f32),
+            heat: (e + ke + s.p / s.rho) as f32,
+            by_rho: (R * s.t + k * (ke - e)) as f32,
+            by_energy: k as f32,
+        }
+    }
+
+    /// The same as `flux::change`.
+    #[inline(always)]
+    fn change(&self, d: &Low, axis: usize) -> Low {
+        let u = &self.u;
+        let un = u[axis];
+        let dp =
+            self.by_rho * d[0] + self.by_energy * (d[4] - u[0] * d[1] - u[1] * d[2] - u[2] * d[3]);
+        // Density times the change of the speed through the face.
+        let m = d[1 + axis] - un * d[0];
+        let mut f = [
+            d[1 + axis],
+            d[1] * un + u[0] * m,
+            d[2] * un + u[1] * m,
+            d[3] * un + u[2] * m,
+            (d[4] + dp) * un + self.heat * m,
+        ];
+        f[1 + axis] += dp;
+        f
+    }
+}
+
+impl Case {
+    /// What leaves through an edge when the gas there is in state `s`,
+    /// friction apart.
+    fn edge(&self, e: &Edge, s: &State) -> Kept {
+        let air = &self.air;
+        let size = dot(e.area, e.area).sqrt();
+        let unit = e.area.map(|v| v / size.max(1e-300));
+        match e.kind {
+            Kind::Wall => [0.0, s.p * e.area[0], s.p * e.area[1], s.p * e.area[2], 0.0],
+            Kind::Far => {
+                let axis = (0..3).find(|k| e.area[*k] != 0.0).unwrap_or(0);
+                let a = e.area[axis];
+                if a > 0.0 {
+                    hllc(air, s, &self.far, axis, 0.0).map(|v| v * a)
+                } else {
+                    hllc(air, &self.far, s, axis, 0.0).map(|v| v * a)
+                }
+            }
+            Kind::Inlet => through(air, &self.feed.state(air, s, unit.map(|v| -v)), e.area),
+            Kind::Outlet => through(air, &outlet(air, s, unit, self.outlet_p), e.area),
+        }
+    }
+}
+
 pub struct Solver<'a> {
     pub g: &'a Grid,
     pub case: Case,
@@ -75,7 +160,6 @@ pub struct Solver<'a> {
     /// What each cell gains in a second.
     gain: Vec<Kept>,
     source: Vec<Kept>,
-    step: Vec<Kept>,
     inverse: Vec<[f64; 6]>,
     pub skin: Option<Skin>,
     /// The largest jump in pressure around each cell.
@@ -160,7 +244,6 @@ impl<'a> Solver<'a> {
             edge_wave: vec![0.0; g.edges.len()],
             gain: vec![[0.0; 5]; n],
             source: vec![[0.0; 5]; n],
-            step: vec![[0.0; 5]; n],
             inverse,
             skin,
             jump: vec![0.0; n],
@@ -304,37 +387,16 @@ impl<'a> Solver<'a> {
             .for_each(|(n, ((out, wave), e))| {
                 let i = e.cell as usize;
                 let s = me.seen(i, e.centre);
+                *out = me.case.edge(e, &s);
+                if let (Kind::Wall, Some(skin)) = (e.kind, &me.skin) {
+                    for k in 0..3 {
+                        out[1 + k] += skin.drag[n][k];
+                    }
+                }
                 let size = dot(e.area, e.area).sqrt();
                 let unit = e.area.map(|v| v / size.max(1e-300));
-                *out = match e.kind {
-                    Kind::Wall => {
-                        let mut f = [0.0, s.p * e.area[0], s.p * e.area[1], s.p * e.area[2], 0.0];
-                        if let Some(skin) = &me.skin {
-                            for k in 0..3 {
-                                f[1 + k] += skin.drag[n][k];
-                            }
-                        }
-                        f
-                    }
-                    Kind::Far => {
-                        let axis = (0..3).find(|k| e.area[*k] != 0.0).unwrap_or(0);
-                        let a = e.area[axis];
-                        if a > 0.0 {
-                            hllc(air, &s, &me.case.far, axis, 0.0).map(|v| v * a)
-                        } else {
-                            hllc(air, &me.case.far, &s, axis, 0.0).map(|v| v * a)
-                        }
-                    }
-                    Kind::Inlet => {
-                        let b = me.case.feed.state(air, &s, unit.map(|v| -v));
-                        through(air, &b, e.area)
-                    }
-                    Kind::Outlet => through(air, &outlet(air, &s, unit, me.case.outlet_p), e.area),
-                };
                 let s = &me.now[i];
-                // Twice what a face would add: the ends and walls answer
-                // to the gas next to them, which the sweeps do not see.
-                *wave = 2.0 * (dot(s.u, unit).abs() + air.sound(s.t)) * size
+                *wave = (dot(s.u, unit).abs() + air.sound(s.t)) * size
                     + me.skin.as_ref().map_or(0.0, |k| k.stiff[n]);
             });
         let mut gain = std::mem::take(&mut self.gain);
@@ -448,13 +510,242 @@ impl<'a> Solver<'a> {
         }
     }
 
+    /// Solves the linear system of an implicit step, whose diagonal is one
+    /// over `diagonal`: by GMRES (Saad and Schultz) with a sweep forwards and
+    /// one backwards over the cells as the preconditioner. The sweeps alone
+    /// take hundreds of steps to push a slow stream through a long duct.
+    fn solve(&self, diagonal: &[f64]) -> Vec<Low> {
+        let (g, air) = (self.g, &self.case.air);
+        let diagonal: Vec<f32> = diagonal.iter().map(|d| *d as f32).collect();
+        let near: Vec<Linear> = self
+            .now
+            .par_iter()
+            .with_min_len(1024)
+            .map(|s| Linear::of(air, s))
+            .collect();
+        // Half of each face's area and of its wave.
+        let half: Vec<[f32; 2]> = g
+            .faces
+            .par_iter()
+            .zip(&self.wave)
+            .with_min_len(1024)
+            .map(|(f, w)| [(0.5 * f.area) as f32, (0.5 * w) as f32])
+            .collect();
+        // How the flux through each edge follows the cell, less the half of
+        // the plain flux that the faces around the cell leave over.
+        let ends: Vec<[Low; 5]> = g
+            .edges
+            .par_iter()
+            .with_min_len(256)
+            .map(|e| {
+                let i = e.cell as usize;
+                let (k, s) = (&self.kept[i], &self.now[i]);
+                let c = air.sound(s.t);
+                let base = self.case.edge(e, s);
+                std::array::from_fn(|v| {
+                    let d = 1e-5 * s.rho * [1.0, c, c, c, c * c][v];
+                    let mut moved = *k;
+                    moved[v] += d;
+                    let f = self.case.edge(e, &air.read(&moved));
+                    let mut one = [0.0; 5];
+                    one[v] = 1.0;
+                    let mut row: Kept = std::array::from_fn(|n| (f[n] - base[n]) / d);
+                    for axis in 0..3 {
+                        if e.area[axis] != 0.0 {
+                            let c = change(air, s, &one, axis);
+                            for n in 0..5 {
+                                row[n] -= 0.5 * e.area[axis] * c[n];
+                            }
+                        }
+                    }
+                    row.map(|v| v as f32)
+                })
+            })
+            .collect();
+        // What the neighbours' changes take from a cell.
+        #[inline(always)]
+        fn from(
+            g: &Grid,
+            near: &[Linear],
+            half: &[[f32; 2]],
+            i: usize,
+            of: impl Fn(usize) -> Low,
+        ) -> Low {
+            let mut r = [0.0; 5];
+            for (j, f, sign) in around(g, i) {
+                let d = of(j);
+                let c = near[j].change(&d, g.faces[f].axis as usize);
+                let [a, w] = half[f];
+                let a = a * sign as f32;
+                for k in 0..5 {
+                    r[k] += a * c[k] - w * d[k];
+                }
+            }
+            r
+        }
+        let sweep = |r: &[Low]| -> Vec<Low> {
+            let mut x = vec![[0.0; 5]; r.len()];
+            for pass in 0..2 {
+                let old = if pass == 0 { Vec::new() } else { x.clone() };
+                x.par_chunks_mut(BLOCK).enumerate().for_each(|(b, mine)| {
+                    let start = b * BLOCK;
+                    let len = mine.len();
+                    for n in 0..len {
+                        let n = if pass == 0 { n } else { len - 1 - n };
+                        let i = start + n;
+                        let take = from(g, &near, &half, i, |j| {
+                            if j >= start && j < start + len {
+                                mine[j - start]
+                            } else if pass == 0 {
+                                [0.0; 5]
+                            } else {
+                                old[j]
+                            }
+                        });
+                        mine[n] = std::array::from_fn(|k| (r[i][k] - take[k]) * diagonal[i]);
+                    }
+                });
+            }
+            x
+        };
+        // Every cell's row is measured in its own density and sound speed.
+        let unit = |i: usize| -> Low {
+            let (rho, c) = (near[i].rho, near[i].sound);
+            [rho, rho * c, rho * c, rho * c, rho * c * c].map(|v| v / diagonal[i])
+        };
+        let scaled = |v: &[Low]| -> Vec<Low> {
+            v.par_iter()
+                .enumerate()
+                .with_min_len(512)
+                .map(|(i, v)| {
+                    let u = unit(i);
+                    std::array::from_fn(|k| v[k] * u[k])
+                })
+                .collect()
+        };
+        let matrix = |x: &[Low]| -> Vec<Low> {
+            (0..x.len())
+                .into_par_iter()
+                .with_min_len(512)
+                .map(|i| {
+                    let mut r = from(g, &near, &half, i, |j| x[j]);
+                    for k in 0..5 {
+                        r[k] += x[i][k] / diagonal[i];
+                    }
+                    for e in g.edge_first[i]..g.edge_first[i + 1] {
+                        // The edge's own flux stands in for the wave speed
+                        // that the diagonal has for it.
+                        let stiff = self.skin.as_ref().map_or(0.0, |s| s.stiff[e as usize]);
+                        let less = (0.5 * (self.edge_wave[e as usize] - stiff)) as f32;
+                        for k in 0..5 {
+                            r[k] -= less * x[i][k];
+                        }
+                        for (v, row) in ends[e as usize].iter().enumerate() {
+                            for k in 0..5 {
+                                r[k] += row[k] * x[i][v];
+                            }
+                        }
+                    }
+                    let u = unit(i);
+                    std::array::from_fn(|k| r[k] / u[k])
+                })
+                .collect()
+        };
+
+        let right: Vec<Low> = self
+            .gain
+            .par_iter()
+            .enumerate()
+            .with_min_len(1024)
+            .map(|(i, v)| {
+                let u = unit(i);
+                std::array::from_fn(|k| (v[k] / u[k] as f64) as f32)
+            })
+            .collect();
+        let size = total(&right, |v| v.iter().map(|x| (x * x) as f64).sum()).sqrt();
+        if size < 1e-300 {
+            return vec![[0.0; 5]; right.len()];
+        }
+        let mut basis = vec![right];
+        shrink(&mut basis[0], 1.0 / size as f32);
+        // The least-squares problem, kept triangular by plane rotations.
+        let mut upper: Vec<Vec<f64>> = Vec::new();
+        let mut turns: Vec<(f64, f64)> = Vec::new();
+        let mut rest = vec![size];
+        for n in 0..SEARCH {
+            let mut w = matrix(&sweep(&scaled(&basis[n])));
+            let mut h = Vec::with_capacity(n + 2);
+            for b in &basis {
+                let along = w
+                    .par_chunks(BLOCK)
+                    .zip(b.par_chunks(BLOCK))
+                    .map(|(w, b)| {
+                        let mut s = 0.0;
+                        for (w, b) in w.iter().zip(b) {
+                            for k in 0..5 {
+                                s += (w[k] * b[k]) as f64;
+                            }
+                        }
+                        s
+                    })
+                    .collect::<Vec<f64>>()
+                    .iter()
+                    .sum::<f64>();
+                let part = along as f32;
+                w.par_iter_mut()
+                    .zip(b)
+                    .with_min_len(1024)
+                    .for_each(|(w, b)| {
+                        for k in 0..5 {
+                            w[k] -= part * b[k];
+                        }
+                    });
+                h.push(along);
+            }
+            let long = total(&w, |v| v.iter().map(|x| (x * x) as f64).sum()).sqrt();
+            for (k, (c, s)) in turns.iter().enumerate() {
+                (h[k], h[k + 1]) = {
+                    let (a, b) = (h[k], h.get(k + 1).copied().unwrap_or(0.0));
+                    (c * a + s * b, c * b - s * a)
+                };
+            }
+            let r = h[n].hypot(long).max(1e-300);
+            let (c, s) = (h[n] / r, long / r);
+            h[n] = r;
+            turns.push((c, s));
+            upper.push(h);
+            let last = rest[n];
+            rest[n] = c * last;
+            rest.push(-s * last);
+            if rest[n + 1].abs() < CLOSE * size || long < 1e-300 {
+                break;
+            }
+            shrink(&mut w, 1.0 / long as f32);
+            basis.push(w);
+        }
+        let n = upper.len();
+        let mut y = rest;
+        for i in (0..n).rev() {
+            for j in i + 1..n {
+                y[i] -= upper[j][i] * y[j];
+            }
+            y[i] /= upper[i][i];
+        }
+        let y: Vec<f32> = y.iter().map(|v| *v as f32).collect();
+        let sum: Vec<Low> = (0..g.len())
+            .into_par_iter()
+            .with_min_len(1024)
+            .map(|i| std::array::from_fn(|k| (0..n).map(|j| y[j] * basis[j][i][k]).sum()))
+            .collect();
+        sweep(&scaled(&sum))
+    }
+
     /// One implicit step towards the steady flow, each cell at its own pace.
     /// Returns the sum of what the cells still gain in mass, kg/s.
     pub fn towards_steady(&mut self, cfl: f64) -> f64 {
         self.refresh();
         let g = self.g;
         let me = &*self;
-        let air = &me.case.air;
         let diagonal: Vec<f64> = (0..g.len())
             .into_par_iter()
             .with_min_len(512)
@@ -469,40 +760,8 @@ impl<'a> Solver<'a> {
                 2.0 / (s * (1.0 + 1.0 / (cfl * me.pace[i])))
             })
             .collect();
-        let mut step: Vec<Kept> = me
-            .gain
-            .par_iter()
-            .zip(&diagonal)
-            .map(|(g, d)| g.map(|v| v * d))
-            .collect();
-        for pass in 0..SWEEPS {
-            let old = step.clone();
-            step.par_chunks_mut(BLOCK)
-                .enumerate()
-                .for_each(|(b, mine)| {
-                    let from = b * BLOCK;
-                    for n in 0..mine.len() {
-                        let n = if pass % 2 == 0 { n } else { mine.len() - 1 - n };
-                        let i = from + n;
-                        let mut r = me.gain[i];
-                        for (j, f, sign) in around(g, i) {
-                            let d = if j >= from && j < from + mine.len() {
-                                mine[j - from]
-                            } else {
-                                old[j]
-                            };
-                            let face = &g.faces[f];
-                            let c = change(air, &me.now[j], &d, face.axis as usize);
-                            let (a, w) = (0.5 * sign * face.area, 0.5 * me.wave[f]);
-                            for k in 0..5 {
-                                r[k] -= a * c[k] - w * d[k];
-                            }
-                        }
-                        mine[n] = r.map(|v| v * diagonal[i]);
-                    }
-                });
-        }
-        let still = me.gain.par_iter().map(|g| g[0].abs()).sum();
+        let step = me.solve(&diagonal);
+        let still = total(&me.gain, |g| g[0].abs());
         let air = &self.case.air;
         let held = self
             .kept
@@ -516,7 +775,7 @@ impl<'a> Solver<'a> {
                 // holds, is taken part of the way.
                 let mut part = 1.0;
                 for tries in 0..12 {
-                    let new: Kept = std::array::from_fn(|i| k[i] + part * d[i]);
+                    let new: Kept = std::array::from_fn(|i| k[i] + part * d[i] as f64);
                     if new[0] > 0.5 * k[0] && new[0] < 2.0 * k[0] {
                         let e = new[4] / new[0]
                             - 0.5 * speed2([new[1], new[2], new[3]]) / (new[0] * new[0]);
@@ -541,7 +800,6 @@ impl<'a> Solver<'a> {
             })
             .sum();
         self.held = held;
-        self.step = step;
         if let Some(mut skin) = self.skin.take() {
             skin.advance(self, cfl);
             self.skin = Some(skin);
@@ -609,14 +867,32 @@ impl<'a> Solver<'a> {
         dt
     }
 
-    pub fn worst(&self) {
-        let mut o: Vec<usize> = (0..self.g.len()).collect();
-        o.sort_by(|a, b| self.gain[*b][0].abs().total_cmp(&self.gain[*a][0].abs()));
-        let all: f64 = self.gain.iter().map(|g| g[0].abs()).sum();
-        eprintln!("all {all:.3e}");
-        for i in o.into_iter().take(12) {
-            let c = self.g.centre[i].map(|v| (v / self.g.cell * 100.0).round() / 100.0);
-            eprintln!("{c:?} size {} vol {:.2} gain {:.2e} p {:.0} T {:.0} u {:.0?} limit {:.2?} edges {} faces {}", self.g.size[i] / self.g.cell, self.g.volume[i] / self.g.cell.powi(3), self.gain[i][0], self.now[i].p, self.now[i].t, self.now[i].u, self.limit[i], self.g.edge_first[i + 1] - self.g.edge_first[i], self.g.first[i + 1] - self.g.first[i]);
+    /// Adds what goes through the edges to a running sum.
+    pub fn tally(&self, sum: &mut Tally) {
+        if sum.count == 0.0 {
+            sum.out = vec![[0.0; 5]; self.out.len()];
+            sum.drag = vec![[0.0; 3]; self.out.len()];
+        }
+        for (s, o) in sum.out.iter_mut().zip(&self.out) {
+            for k in 0..5 {
+                s[k] += o[k];
+            }
+        }
+        if let Some(skin) = &self.skin {
+            for (s, d) in sum.drag.iter_mut().zip(&skin.drag) {
+                for k in 0..3 {
+                    s[k] += d[k];
+                }
+            }
+        }
+        sum.count += 1.0;
+    }
+
+    /// Puts the means of a tally in the place of the last step's values.
+    pub fn settle_for(&mut self, sum: &Tally) {
+        self.out = sum.out.iter().map(|o| o.map(|v| v / sum.count)).collect();
+        if let Some(skin) = &mut self.skin {
+            skin.drag = sum.drag.iter().map(|d| d.map(|v| v / sum.count)).collect();
         }
     }
 
@@ -657,4 +933,19 @@ pub fn around(g: &Grid, i: usize) -> impl Iterator<Item = (usize, usize, f64)> +
                 (face.a as usize, f, -1.0)
             }
         })
+}
+
+fn shrink(v: &mut [Low], by: f32) {
+    v.par_iter_mut()
+        .with_min_len(1024)
+        .for_each(|v| *v = v.map(|x| x * by));
+}
+
+/// A sum over cells that comes out the same however the work is shared.
+fn total<const N: usize, T: Sync>(v: &[[T; N]], of: impl Fn(&[T; N]) -> f64 + Sync) -> f64 {
+    v.par_chunks(BLOCK)
+        .map(|c| c.iter().map(&of).sum::<f64>())
+        .collect::<Vec<f64>>()
+        .iter()
+        .sum()
 }

@@ -144,11 +144,17 @@ fn choked() -> f64 {
 
 /// Whether the report stands behind a figure.
 fn stands(r: &Report, name: &str) -> bool {
-    !r.withheld.iter().any(|w| w.starts_with(&format!("{name}:")))
+    !r.withheld
+        .iter()
+        .any(|w| w.starts_with(&format!("{name}:")))
 }
 
 fn settled(r: &Report) {
-    let asked = if r.stations.is_empty() { "cl" } else { "mass_in_kg_s" };
+    let asked = if r.stations.is_empty() {
+        "cl"
+    } else {
+        "mass_in_kg_s"
+    };
     assert!(r.converged && stands(r, asked), "{:?}", r.withheld);
     assert!(r.mass_error.abs() < 1e-3, "mass {}", r.mass_error);
 }
@@ -526,9 +532,24 @@ fn laminar_flow_in_a_pipe() {
         ..textbook()
     };
     let (r, _) = run(&pipe, &s, &AtomicBool::new(false), &|_, _, _| {}).unwrap();
-    println!("pipe: {} cells, {} steps, drop {:.1}, {:.1} s, y+ {:.1}", r.cells, r.steps, r.residual_drop, r.seconds, r.y_plus);
+    println!(
+        "pipe: {} cells, {} steps, drop {:.1}, {:.1} s, y+ {:.1}",
+        r.cells, r.steps, r.residual_drop, r.seconds, r.y_plus
+    );
     let (f, re) = pipe_friction(&r, 0.05e-3);
-    println!("  Reynolds {re:.0}");
+    println!(
+        "  Reynolds {re:.0} mach {:.3} {:.3} {} {:.4e} err {:.1e} {:?}",
+        r.stations[80].mach,
+        r.exit_mach,
+        r.converged,
+        r.mass_in_kg_s,
+        r.mass_error,
+        r.stations
+            .iter()
+            .step_by(16)
+            .map(|s| s.pressure_pa as i32)
+            .collect::<Vec<_>>()
+    );
     near("friction factor times Re", f * re, 64.0, 0.05);
     settled(&r);
 }
@@ -545,7 +566,10 @@ fn pipe_friction(r: &Report, d: f64) -> (f64, f64) {
     let speed = m / area / (mid.pressure_pa / (R * mid.temperature_k));
     let length = (b.at_mm - a.at_mm).abs() * 1e-3;
     let stress = (push(a) - push(b)) / (std::f64::consts::PI * d * length);
-    (8.0 * stress / (m / area * speed), m / area * d / Air::viscosity(mid.temperature_k))
+    (
+        8.0 * stress / (m / area * speed),
+        m / area * d / Air::viscosity(mid.temperature_k),
+    )
 }
 
 /// Turbulent flow in a smooth pipe at a Reynolds number near 300,000 against
@@ -567,7 +591,9 @@ fn turbulent_flow_in_a_pipe() {
     };
     let (r, _) = go("rough", "cylinder(25, 1500).rotate(0, 90, 0)", &s);
     let (f, re) = pipe_friction(&r, 50e-3);
-    let law = solve(0.005, 0.05, |f| 1.0 / f64::sqrt(f) - 2.0 * (re * f64::sqrt(f)).log10() + 0.8);
+    let law = solve(0.005, 0.05, |f| {
+        1.0 / f64::sqrt(f) - 2.0 * (re * f64::sqrt(f)).log10() + 0.8
+    });
     println!("  Reynolds {re:.0}, y+ {:.0}", r.y_plus);
     near("friction factor", f, law, 0.1);
     settled(&r);
@@ -602,7 +628,11 @@ fn sphere_drag_across_the_speed_of_sound() {
         // Ten centimetres across: a Reynolds number of 2 to 5 million.
         let (r, _) = go("sphere", "sphere(50)", &s);
         let want = loth(mach, 1e5);
-        println!("  Mach {mach}: {:.3} against {want:.3}, {:+.0}%", r.cd, (r.cd / want - 1.0) * 100.0);
+        println!(
+            "  Mach {mach}: {:.3} against {want:.3}, {:+.0}%",
+            r.cd,
+            (r.cd / want - 1.0) * 100.0
+        );
     }
 }
 #[test]
