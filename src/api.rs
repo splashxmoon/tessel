@@ -97,6 +97,10 @@ struct Strain {
     notes: Vec<String>,
     shown: Option<Arc<stressdata::Shown>>,
     rev: u64,
+    /// The model that was checked, and whether the model of that number on
+    /// show still has the same parts.
+    of: Option<Arc<Model>>,
+    fits: Option<(u64, bool)>,
 }
 #[derive(Default)]
 struct Chat {
@@ -934,7 +938,7 @@ impl App {
     /// the current switch; when another takes its place this one keeps quiet.
     fn run_stress(
         &self,
-        m: &Model,
+        m: &Arc<Model>,
         ask: &stressdata::Ask,
         job: &stressdata::Job,
         stop: &Arc<AtomicBool>,
@@ -949,6 +953,7 @@ impl App {
                 what: job.what.clone(),
                 parts: job.parts.clone(),
                 material: Some(job.settings.material.clone()),
+                of: Some(m.clone()),
                 ..Default::default()
             };
         }
@@ -1321,8 +1326,21 @@ impl App {
                    "settings": f.settings, "numbers": numbers, "sweep": f.sweep})
         };
         let stress = {
-            let s = lock(&self.stress);
-            json!({"running": s.running, "progress": s.progress, "field": s.rev, "report": s.report,
+            let now = (
+                self.rev.load(Ordering::SeqCst),
+                lock(&self.model).as_ref().cloned(),
+            );
+            let mut s = lock(&self.stress);
+            // Whole meshes are held against each other, so once a model.
+            if s.fits.is_none_or(|f| f.0 != now.0) {
+                let same = s.of.as_ref().zip(now.1).is_some_and(|(of, m)| {
+                    of.parts.len() == m.parts.len()
+                        && (s.parts.iter())
+                            .all(|i| of.parts[*i].mesh.verts == m.parts[*i].mesh.verts)
+                });
+                s.fits = Some((now.0, same));
+            }
+            json!({"model": now.0, "fits": s.fits.is_some_and(|f| f.1), "running": s.running, "progress": s.progress, "field": s.rev, "report": s.report,
                    "withheld": s.withheld, "error": s.error, "settings": s.ask, "what": s.what,
                    "parts": s.parts, "material": s.material, "notes": s.notes})
         };
@@ -2139,6 +2157,14 @@ mod tests {
             .map(|i| u32::from_le_bytes(b[i * 4..i * 4 + 4].try_into().unwrap()) as usize)
             .collect();
         assert_eq!(b.len(), 28 + dims.iter().product::<usize>() * 16);
+        // It goes with the model while the model is that one, and again after an undo.
+        let fits = |script: &str| {
+            a.call("build", &json!({"script": script})).unwrap();
+            a.call("poll", &json!({"chat": 0})).unwrap()["stress"]["fits"].clone()
+        };
+        assert_eq!(s["fits"], true);
+        assert_eq!(fits("box(60, 10, 12)"), false);
+        assert_eq!(fits("box(60, 10, 10)"), true);
         // What cannot be checked says why, and leaves nothing running.
         let none = json!({"settings": {"loads": ask["loads"]}, "material": "PLA"});
         a.call("stress", &none).unwrap();

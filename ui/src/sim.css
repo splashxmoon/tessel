@@ -1,0 +1,16 @@
+/* The Simulate tab, beyond what Airflow already had: picks, withheld figures and verdicts. */
+.withheld { padding: var(--s-4) var(--s-5); border-radius: var(--r-3); background: var(--soft); }
+.withheld b { font-weight: 600; }
+.withheld p { color: var(--aui-muted); font-size: var(--t-2); }
+.pull b[data-level="bad"] { color: var(--bad); }
+.pull b[data-level="warn"] { color: var(--warn); }
+.pull b[data-level="good"] { color: var(--good); }
+.pull b[data-level] { font-size: 22px; }
+.pull p strong { color: var(--aui-ink); font-weight: 600; }
+.pick { display: flex; align-items: center; gap: var(--s-4); min-height: 28px; }
+.pick > span { flex: 1; min-width: 0; font-variant-numeric: tabular-nums; }
+.pick small { display: block; color: var(--aui-muted); font-size: var(--t-1); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pick > i { flex: none; width: 10px; height: 10px; border-radius: 3px; background: var(--axis-z); }
+.pick > i[data-kind="push"] { border-radius: 50%; background: var(--accent); }
+.push { display: flex; flex-direction: column; gap: var(--s-4); padding-bottom: var(--s-5); border-bottom: 1px solid var(--aui-border); }
+.push .slider + .note { margin-top: -4px; }

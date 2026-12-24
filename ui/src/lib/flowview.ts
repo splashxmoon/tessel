@@ -502,8 +502,7 @@ export class FlowView {
   private key() {
     const l = this.look, w = this.wind, g = this.grid, rows: string[] = [];
     if (!g) { this.legend.replaceChildren(); return; }
-    const scale = (name: string, unit: string, stops: Parameters<typeof F.cssRamp>[0], marks: [number, string][], note = "") =>
-      `<div class="flow-key"><p><b>${name}</b><span>${unit}</span></p><i style="background:${F.cssRamp(stops)}"></i><ol>${marks.map(([at, text]) => `<li style="left:${at * 100}%">${text}</li>`).join("")}</ol>${note && `<small>${note}</small>`}</div>`;
+    const scale = F.legendRow;
     const even = (top: number, n = 4): [number, string][] => Array.from({ length: n + 1 }, (_, i) => [i / n, F.short((top * i) / n, top)]);
     const speedSkin = l.skin && l.skinOf === "speed", pressSkin = l.skin && l.skinOf !== "speed";
     if (l.lines !== "off" || l.slice === "speed" || l.cores || speedSkin) {
