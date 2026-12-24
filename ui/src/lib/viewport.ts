@@ -820,11 +820,12 @@ export class Viewport {
   private lastFace: Spot | null = null;
   private lastOf: Piece[] | null = null;
   /** The face a triangle belongs to; `p` is the place on it that was meant, else the middle of the triangle. */
-  private faceOf(i: number, t0: number, p?: THREE.Vector3): Spot {
+  private faceOf(i: number, t0: number, p?: THREE.Vector3, all?: number[]): Spot {
     const h = { i, t: t0 }, q = (this.under ?? this.pieces)[h.i], id = q.faces[h.t], from = q.mesh.geometry.getAttribute("position").array as Float32Array, at = q.mesh.geometry.getAttribute("normal").array as Float32Array;
-    const n = q.faces.reduce((c, f) => c + +(f === id), 0), pts = new Float32Array(n * 9), a = new THREE.Vector3(), b = new THREE.Vector3(), c = new THREE.Vector3();
+    if (!all) { all = []; for (let t = 0; t < q.faces.length; t++) if (q.faces[t] === id) all.push(t); }
+    const pts = new Float32Array(all.length * 9), a = new THREE.Vector3(), b = new THREE.Vector3(), c = new THREE.Vector3();
     let k = 0, flat = true;
-    for (let t = 0; t < q.faces.length; t++) if (q.faces[t] === id) { pts.set(from.subarray(t * 9, t * 9 + 9), k); k += 9; }
+    for (const t of all) { pts.set(from.subarray(t * 9, t * 9 + 9), k); k += 9; }
     a.fromArray(from, h.t * 9); b.fromArray(from, h.t * 9 + 3); c.fromArray(from, h.t * 9 + 6);
     const dir = b.clone().sub(a).cross(c.clone().sub(a));
     if (dir.lengthSq() < 1e-12) dir.fromArray(at, h.t * 9);
@@ -852,9 +853,10 @@ export class Viewport {
     const { i, e, p } = found as { i: number; e: number; p: THREE.Vector3 };
     return this.edgeOf(i, e, p);
   }
-  private edgeOf(i: number, e: number, p?: THREE.Vector3): Spot {
+  private edgeOf(i: number, e: number, p?: THREE.Vector3, all?: number[]): Spot {
     const q = (this.under ?? this.pieces)[i], a = new THREE.Vector3(), b = new THREE.Vector3(), l = q.line.geometry.getAttribute("position").array as Float32Array, id = q.chains[e], at: number[] = [];
-    q.chains.forEach((c, j) => { if (c === id) for (let m = 0; m < 6; m++) at.push(l[j * 6 + m]); });
+    const put = (j: number) => { for (let m = 0; m < 6; m++) at.push(l[j * 6 + m]); };
+    if (all) all.forEach(put); else q.chains.forEach((c, j) => { if (c === id) put(j); });
     a.fromArray(l, e * 6); b.fromArray(l, e * 6 + 3);
     return { key: `e${i}:${id}`, kind: "edge", part: i, p: tidy((p ?? a.clone().add(b).multiplyScalar(0.5)).toArray()), n: tidy(b.clone().sub(a).normalize().toArray(), 5), pts: new Float32Array(at), flat: false };
   }
@@ -890,15 +892,22 @@ export class Viewport {
   }
   /** What a box dragged over the screen holds. From the left it takes what is all inside, from the right what it touches. */
   private pickBox(a: [number, number], b: [number, number], add: boolean) {
-    const r = { x0: Math.min(a[0], b[0]), y0: Math.min(a[1], b[1]), x1: Math.max(a[0], b[0]), y1: Math.max(a[1], b[1]) }, whole = b[0] >= a[0], parts: number[] = [], spots: Spot[] = [], w = this.host.clientWidth, h = this.host.clientHeight, v = new THREE.Vector3();
+    const r = { x0: Math.min(a[0], b[0]), y0: Math.min(a[1], b[1]), x1: Math.max(a[0], b[0]), y1: Math.max(a[1], b[1]) }, whole = b[0] >= a[0], parts: number[] = [], spots: Spot[] = [], most = 400, w = this.host.clientWidth, h = this.host.clientHeight, v = new THREE.Vector3();
+    // The pieces of each thing the box holds, found in one pass: a scan for each would take seconds on a large model.
+    const held = (ids: Uint32Array, inside: Set<number>) => {
+      const by = new Map<number, number[]>();
+      for (const id of inside) { if (spots.length + by.size >= most) break; by.set(id, []); }
+      ids.forEach((id, k) => by.get(id)?.push(k));
+      return by.values();
+    };
     (this.under ?? this.pieces).forEach((q, i) => {
       if (this.hidden.has(i)) return;
       const m = this.stands(q, i).clone().premultiply(this.camera.matrixWorldInverse).premultiply(this.camera.projectionMatrix), n = this.stands(q, i);
       const to = (x: number, y: number, z: number): [number, number] | null => { if (this.clip.distanceToPoint(v.set(x, y, z).applyMatrix4(n)) < -1e-3) return null; v.set(x, y, z).applyMatrix4(m); return v.z > 1 ? null : [((v.x + 1) / 2) * w, ((1 - v.y) / 2) * h]; };
       const mesh = q.mesh.geometry.getAttribute("position").array as Float32Array, lines = q.line.geometry.getAttribute("position").array as Float32Array;
-      if (this.aim === "face") { const first = new Map<number, number>(); q.faces.forEach((f, t) => { if (!first.has(f)) first.set(f, t); }); for (const f of boxed(mesh, 3, (t) => q.faces[t], to, r, whole)) if (spots.length < 400) spots.push(this.faceOf(i, first.get(f)!)); }
-      else if (this.aim === "edge") { const first = new Map<number, number>(); q.chains.forEach((c, e) => { if (!first.has(c)) first.set(c, e); }); for (const c of boxed(lines, 2, (e) => q.chains[e], to, r, whole)) if (spots.length < 400) spots.push(this.edgeOf(i, first.get(c)!)); }
-      else if (this.aim === "corner") { q.snaps ??= catches(lines, q.chains); for (const c of q.snaps) if (c.kind === "corner" && spots.length < 400) { const s = to(...c.p); if (s && s[0] >= r.x0 && s[0] <= r.x1 && s[1] >= r.y0 && s[1] <= r.y1) spots.push(this.cornerOf(i, tidy(c.p))); } }
+      if (this.aim === "face") for (const l of held(q.faces, boxed(mesh, 3, (t) => q.faces[t], to, r, whole))) spots.push(this.faceOf(i, l[0], undefined, l));
+      else if (this.aim === "edge") for (const l of held(q.chains, boxed(lines, 2, (e) => q.chains[e], to, r, whole))) spots.push(this.edgeOf(i, l[0], undefined, l));
+      else if (this.aim === "corner") { q.snaps ??= catches(lines, q.chains); for (const c of q.snaps) if (c.kind === "corner" && !c.rim) { const s = to(...c.p); if (!s || s[0] < r.x0 || s[0] > r.x1 || s[1] < r.y0 || s[1] > r.y1) continue; if (spots.length >= most) break; spots.push(this.cornerOf(i, tidy(c.p))); } }
       else if (boxed(mesh, 3, () => 0, to, r, whole).size) parts.push(i);
     });
     this.onBox(parts, spots, add);

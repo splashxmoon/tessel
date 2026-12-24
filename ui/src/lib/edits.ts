@@ -250,11 +250,11 @@ export function mirrored(expr: string, axis: 0 | 1 | 2): string {
 }
 
 /** Copies in a row (`n` along `step`), or `n` copies around the vertical axis. */
-export function patterned(expr: string, how: { row: V3 } | { around: true }, n: number): string {
+export function patterned(expr: string, how: { row: V3 } | { around: true }, n: number, /** A last value, such as the copies left out. */ more = ""): string {
   const count = Math.max(1, Math.min(2000, Math.round(n)));
-  if ("around" in how) return `${wrap(expr)}.around(${count})`;
+  if ("around" in how) return `${wrap(expr)}.around(${count}${more})`;
   const p = placed(expr);
-  return p ? at(`${p.base}.repeat(${count}, ${list3(how.row)})`, p.at) : `${wrap(expr)}.repeat(${count}, ${list3(how.row)})`;
+  return p ? at(`${p.base}.repeat(${count}, ${list3(how.row)}${more})`, p.at) : `${wrap(expr)}.repeat(${count}, ${list3(how.row)}${more})`;
 }
 
 // ---- Statements ----

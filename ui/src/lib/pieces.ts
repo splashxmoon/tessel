@@ -269,6 +269,18 @@ export const toScript = (p: Placed, v: V3): V3 => apply(inverse(p.lin), [v[0] - 
 /** A direction in the model, there. */
 export const turnScript = (p: Placed, v: V3): V3 => apply(inverse(p.lin), v);
 
+/** A part that mates placed: what is seen and picked in the model, told where the part was made. */
+export type Stood = Pick<Placed, "lin" | "at">;
+export type Within = { p: (v: V3) => V3; n: (v: V3) => V3; turn: (r: V3) => V3; /** The part as it stands, written out. */ stood: (expr: string) => string };
+export function within(s: Stood | null | undefined): Within | null {
+  if (!s || (straight(s.lin) && s.at.every((v) => Math.abs(v) < 1e-9))) return null;
+  const back = inverse(s.lin), clean = (v: V3, k: number) => v.map((x) => Math.round(x * k) / k + 0) as V3;
+  return {
+    p: (v) => clean(apply(back, [v[0] - s.at[0], v[1] - s.at[1], v[2] - s.at[2]]), 1e4), n: (v) => clean(apply(back, v), 1e6), turn: (r) => clean(angles(times(back, times(about(r), s.lin))), 1e4),
+    stood: (e) => moved(straight(s.lin) ? e : `${whole(e)}.rotate(${angles(s.lin).map((v) => +v.toFixed(4) + 0).join(", ")})`, clean(s.at, 1e4)),
+  };
+}
+
 /** Moved, turned or scaled in the model, written into the piece where it stands in the script. */
 export function carried(src: string, m: Span, p: Placed, how: { move: V3 } | { turn: V3 } | { scale: number | V3 }): string {
   const e = textOf(src, m), mid = toScript(p, [0, 1, 2].map((k) => (p.min[k] + p.max[k]) / 2) as V3);

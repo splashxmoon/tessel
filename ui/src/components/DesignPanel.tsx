@@ -2,11 +2,13 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { DropdownMenu, type DropdownMenuItem } from "@/components/ui/dropdown-menu";
 import { IconButton } from "@/components/ui/icon-button";
+import { Select } from "@/components/ui/select";
 import { SegmentedControl } from "@/components/ui/segmented-control";
 import { Tooltip } from "@/components/ui/tooltip";
 import type { Check, ModelInfo, Param, Poll } from "@/lib/api";
 import { length } from "@/lib/overlay";
 import type { Unit } from "@/lib/viewport";
+import { Assembly } from "./Assembly";
 import { Editor } from "./Editor";
 import { History } from "./History";
 import { Icons } from "./icons";
@@ -21,7 +23,7 @@ export type Version = { src: string; label: string; at: number; thumb?: string; 
 type Props = {
   tab: Tab; setTab: (t: Tab) => void;
   model: ModelInfo | null; check: Check | null; material: string; density: number;
-  script: string; /** What is built, when the model is rolled back. */ shown: string; cut: number | null; onRoll: (cut: number | null) => void; onHistory: (src: string, label: string) => void; say: (t: string, bad?: boolean) => void;
+  script: string; /** What is built, when the model is rolled back. */ shown: string; cut: number | null; onRoll: (cut: number | null) => void; onHistory: (src: string, label: string) => void; /** A change to the script as far as it is built. */ onShape: (src: string, label: string) => void; say: (t: string, bad?: boolean) => void;
   error: string | null; locked: boolean; language: string;
   /** The sizes as they were when the model was opened. */
   base: Record<string, number>;
@@ -35,6 +37,9 @@ type Props = {
   work: Poll["chat"]["live"];
   agent: string; tools: Tools; onRow: (row: number) => void; row: number | null;
   onScript: (s: string) => void; onLive: (p: Param, v: number) => void; onCommit: (p: Param, v: number) => void;
+  apart: number; setApart: (k: number) => void; onInsert: () => void; onChoose: (l: number[]) => void;
+  /** Opens the table of configurations, and takes another set in use. */
+  onTable: () => void; onUse: (set: string) => void;
   onReset: () => void; onFix: () => void; onCopy: (t: string, what: string) => void;
 };
 
@@ -55,7 +60,11 @@ export function DesignPanel(p: Props) {
       {tab === "sizes" && p.work && <Steps work={p.work} agent={p.agent} on={!!live} />}
       {tab === "sizes" && !p.work && (
         <div className="panel-body">
-          <Section id="sizes" title="Sizes" extra={moved && !locked && <button className="link quiet" onClick={p.onReset}>Reset all</button>}>
+          <Section id="sizes" title="Sizes" extra={<span className="head-end">
+            {moved && !locked && <button className="link quiet" onClick={p.onReset}>Reset all</button>}
+            {!!model?.params.length && <Tooltip content="Configurations: sets of sizes"><IconButton icon={Icons.table} label="Configurations" size="sm" disabled={locked} onClick={p.onTable} /></Tooltip>}
+          </span>}>
+            {model?.extra.table && <div className="config-now"><span>Configuration</span><Select aria-label="Configuration in use" size="sm" value={model.extra.table.active} disabled={locked} options={model.extra.table.sets.map((v) => ({ value: v, label: v }))} onChange={p.onUse} /></div>}
             {many && <input className="find" type="search" placeholder="Find a size" aria-label="Find a size" value={find} onChange={(e) => setFind(e.target.value)} />}
             {model?.params.length ? (
               <div className="group">
@@ -64,6 +73,7 @@ export function DesignPanel(p: Props) {
                     onLive={(v) => p.onLive(x, v)} onCommit={(v) => p.onCommit(x, v)} />
                 ))}
                 {!sizes.length && <p className="note">No size is called that.</p>}
+                {model.extra.worked.length > 0 && <Worked list={model.extra.worked} />}
               </div>
             ) : <p className="note">This model has no adjustable sizes. Ask the agent to add some, or write <code>param("width", 40.0, 10.0, 90.0)</code> in the script.</p>}
           </Section>
@@ -91,6 +101,7 @@ export function DesignPanel(p: Props) {
               {!p.sel.length && !locked && <p className="note small">Click a part here or in the view to move it. ⇧‑click to choose more than one, right‑click for the rest.</p>}
             </Section>
           )}
+          {model && model.parts.length > 1 && <Assembly model={model} script={p.shown} locked={locked} unit={p.unit} apart={p.apart} setApart={p.setApart} onMate={() => p.tools.start("MATE")} onInsert={p.onInsert} onPick={p.onChoose} onChange={p.onShape} say={p.say} />}
           <History script={script} cut={p.cut} error={error} locked={locked} part={p.sel.length === 1 ? model?.parts[p.sel[0]]?.name ?? null : null} onChange={p.onHistory} onRoll={p.onRoll} onShow={p.onRow} onFix={p.onFix} say={p.say} />
           {model && !error && <Making t={p.tools} script={p.shown} sel={p.sel} locked={locked} onScript={p.onRow} />}
           {model && size && (
@@ -131,6 +142,15 @@ export function DesignPanel(p: Props) {
       {tab === "help" && <Reference text={p.language} onCopy={(t) => p.onCopy(t, "Example")} />}
     </section>
   );
+}
+
+/** Numbers the script works out from the sizes. */
+function Worked({ list }: { list: [string, number][] }) {
+  const [on, setOn] = useState(false);
+  return <>
+    <button className="link quiet" aria-expanded={on} onClick={() => setOn(!on)}>{on ? "Hide what is worked out" : `${list.length} worked out from these`}</button>
+    {on && <dl className="facts">{list.map(([k, v]) => <div key={k}><dt>{cap(k)}</dt><dd>{+v.toFixed(3)}</dd></div>)}</dl>}
+  </>;
 }
 
 type Step = { row: number; kind: "title" | "size" | "make" | "change" | "part"; text: string };

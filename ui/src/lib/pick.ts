@@ -8,7 +8,9 @@ export class Tree {
   private box: Float32Array;
   /** For each node: its first triangle and how many, or minus the right child. The left child comes next. */
   private info: Int32Array;
-  constructor(private pos: Float32Array) {
+  private pos: Float32Array;
+  constructor(pos: Float32Array) {
+    this.pos = pos;
     const n = pos.length / 9, mid = new Float32Array(n * 3), order = (this.order = new Uint32Array(n));
     for (let i = 0; i < n; i++) { order[i] = i; for (let k = 0; k < 3; k++) mid[i * 3 + k] = (pos[i * 9 + k] + pos[i * 9 + 3 + k] + pos[i * 9 + 6 + k]) / 3; }
     const most = Math.max(1, Math.ceil(n / (LEAF / 2)) * 2 + 1), box = (this.box = new Float32Array(most * 6)), info = (this.info = new Int32Array(most * 2));

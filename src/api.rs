@@ -1581,7 +1581,10 @@ fn rolled(m: &Model, c: &mut Check) {
             print::Issue {
                 level: "warn",
                 title: "Rolled back".into(),
-                detail: format!("{why}. Roll forward in Design to work with all of it."),
+                detail: format!(
+                    "T{}. Roll forward in Design to work with all of it.",
+                    why.trim_start_matches("Rolled back: t")
+                ),
                 piece: None,
                 mark: None,
                 fixes: Vec::new(),
