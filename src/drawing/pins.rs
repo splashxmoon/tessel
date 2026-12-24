@@ -40,14 +40,16 @@ struct Name<'a> {
     index: Vec<usize>,
     count: Vec<usize>,
     many: usize,
+    /// Along the box of the whole model, and how long that was.
     share: Vec<f64>,
+    span: Vec<f64>,
     was: Vec<f64>,
     way: &'a str,
 }
 
 fn read(s: &str) -> Option<Name<'_>> {
     let f: Vec<&str> = s.split(';').collect();
-    let [like, index, count, many, share, was, way] = f[..] else {
+    let [like, index, count, many, share, span, was, way] = f[..] else {
         return None;
     };
     let ints = |t: &str| {
@@ -67,11 +69,12 @@ fn read(s: &str) -> Option<Name<'_>> {
         count: ints(count)?,
         many: many.parse().ok()?,
         share: reals(share)?,
+        span: reals(span)?,
         was: reals(was)?,
         way,
     };
-    (n.index.len() == 4 && n.count.len() == 4 && n.share.len() == 3 && n.was.len() == 4)
-        .then_some(n)
+    let full = n.index.len() == 4 && n.count.len() == 4 && n.was.len() == 4;
+    (full && n.share.len() == 3 && n.span.len() == 3).then_some(n)
 }
 
 impl Spots {
@@ -165,7 +168,7 @@ impl Spots {
                     (0..n).map(f).collect::<Vec<_>>().join(",")
                 };
                 let name = format!(
-                    "{like};{};{};{};{};{};",
+                    "{like};{};{};{};{};{};{};",
                     list(
                         &|k| steps[k]
                             .partition_point(|x| *x < of(s, k) - 2.5e-3)
@@ -175,6 +178,7 @@ impl Spots {
                     list(&|k| steps[k].len().to_string(), 4),
                     l.len(),
                     list(&|k| say((s.at[k] - lo[k]) / span[k]), 3),
+                    list(&|k| say(span[k]), 3),
                     list(&|k| say(of(s, k)), 4),
                 );
                 all[*i].name = name;
@@ -236,11 +240,17 @@ impl Spots {
                 }
             }
         }
-        // Otherwise the one that stayed put, or kept its share of the size.
+        // Otherwise the one that stayed put, or kept its share of the size or
+        // its distance from either side.
         let far = |s: &Spot| {
             let still = len(sub(s.at, [n.was[0], n.was[1], n.was[2]])) + (s.r - n.was[3]).abs();
-            let share = [0, 1, 2].map(|k| (s.at[k] - self.lo[k]) / self.span[k] - n.share[k]);
-            let moved = len(share) * self.size + 0.25 * (s.r - n.was[3]).abs();
+            let moved = [0, 1, 2].map(|k| {
+                let (at, was) = (s.at[k] - self.lo[k], n.share[k] * n.span[k]);
+                let share = (at / self.span[k] - n.share[k]) * self.size;
+                let end = (self.span[k] - at) - (n.span[k] - was);
+                share.abs().min((at - was).abs()).min(end.abs())
+            });
+            let moved = len(moved) + 0.25 * (s.r - n.was[3]).abs();
             still.min(moved + self.size * 1e-4)
         };
         let of: Vec<&Spot> = l.iter().map(|x| x.0).collect();

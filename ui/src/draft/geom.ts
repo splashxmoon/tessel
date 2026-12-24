@@ -1,4 +1,9 @@
 /** Exact 2D drafting geometry. Millimetres, radians, y up. Nothing here changes its input. */
+import type { Rules } from "./gdt.ts";
+import { hasGlyph, rich, richWidth } from "./glyphs.ts";
+import { drawSym, drawTable } from "./symbols.ts";
+import type { View } from "./views.ts";
+
 export type P = [number, number];
 type Base = { id: number; layer: string; /** null: the layer's */ color: string | null; ltype: string | null; lw: number | null; /** Dash size of this object alone. */ lts?: number; /** Objects with the same number are picked together. */ grp?: number };
 /** A named point of another object, which this one follows. */
@@ -15,14 +20,21 @@ export type Shape =
   | { t: "spline"; pts: P[]; closed: boolean }
   | { t: "point"; at: P }
   | { t: "text"; at: P; h: number; rot: number; text: string; just?: Just; /** Wraps at this width. */ w?: number; /** A blank to fill in when its symbol is placed. */ tag?: string; prompt?: string }
-  | { t: "leader"; pts: P[]; text: string; h?: number; style?: string; tie?: { a?: Tie } }
-  | { t: "dim"; kind: "linear" | "aligned" | "radius" | "diameter" | "angular" | "ordinate" | "arc"; a: P; b: P; c?: P; at: P; /** Own text height; else the style's. */ h?: number; text?: string; style?: string; /** Fixed direction of a linear one. */ rot?: number; /** Text moved here by hand. */ txt?: P; tie?: { a?: Tie; b?: Tie; c?: Tie } }
+  | { t: "leader"; pts: P[]; text: string; h?: number; style?: string; tie?: { a?: Tie }; /** The words are those of the hole it points at. */ hole?: boolean }
+  | { t: "dim"; kind: "linear" | "aligned" | "radius" | "diameter" | "angular" | "ordinate" | "arc"; a: P; b: P; c?: P; at: P; /** Own text height; else the style's. */ h?: number; text?: string; style?: string; /** Fixed direction of a linear one. */ rot?: number; /** Text moved here by hand. */ txt?: P; tie?: { a?: Tie; b?: Tie; c?: Tie }; /** A tolerance of its own. */ tol?: DimTol; /** In a view drawn larger or broken: the view, and where the two points truly lie. */ from?: number; real?: [P, P]; /** What it measured is gone from the model. */ lost?: boolean }
   | { t: "hatch"; loops: P[][]; pattern: string; scale: number; angle: number; tie?: { ids: number[]; seed?: P } }
-  | { t: "insert"; name: string; at: P; scale: number; rot: number; flip: boolean; attrs?: Record<string, string> };
+  | { t: "insert"; name: string; at: P; scale: number; rot: number; flip: boolean; attrs?: Record<string, string> }
+  /** Frames, datums, finish and weld marks, balloons: `text` says what, `pts` lead to it, the arrow first. */
+  | { t: "sym"; kind: "frame" | "datum" | "target" | "finish" | "weld" | "balloon"; at: P; pts: P[]; text: string; h?: number; style?: string; rot?: number; /** The part a balloon names. */ of?: string; tie?: { a?: Tie } }
+  /** `at` is the top left corner. With `of` it keeps itself up to date. */
+  | { t: "table"; at: P; rows: string[][]; title?: string; h?: number; style?: string; of?: TableOf };
+/** Signed deviations from the size, or how it is shown. */
+export type DimTol = { k: "equal" | "apart" | "limits" | "basic" | "ref" | "fit"; up?: number; low?: number; fit?: string };
+export type TableOf = { k: "holes"; view: number; /** Zero of the X and Y columns: a pin, or a place in true millimetres. */ pin?: string; zero: P } | { k: "parts" } | { k: "stack"; dims: [id: number, way: 1 | -1][] };
 export type Ent = Base & Shape;
 export type Seg = { k: "l"; a: P; b: P } | { k: "a"; c: P; r: number; s: number; sweep: number };
 export type Box = [number, number, number, number];
-export type Blocks = Record<string, { base: P; ents: Ent[] }>;
+export type Blocks = Record<string, { base: P; ents: Ent[]; /** Drawn from the 3D model. */ view?: View }>;
 
 export const EPS = 1e-7;
 export const TAU = Math.PI * 2;
@@ -219,19 +231,24 @@ export function move<T extends Shape>(e: T, m: Move): T {
         const up = j[0] === "M" && j.length > 1 ? 0 : j[0] === "T" && j.length > 1 ? 1 : -1;
         return { ...n, rot: d, at: add(n.at, mul(left([Math.cos(d), Math.sin(d)]), up * (textRows(n).length * 1.5 - 0.5) * n.h)) };
       }
-      case "dim": return { ...x, a: f(x.a), b: f(x.b), ...(x.c ? { c: f(x.c) } : {}), at: f(x.at), ...(x.txt ? { txt: f(x.txt) } : {}), ...(x.rot !== undefined ? { rot: rot(x.rot) } : x.kind === "linear" ? { rot: rot(upright(x) ? Math.PI / 2 : 0) } : {}), ...((x.kind === "angular" || x.kind === "arc") && m.flip ? { a: f(x.b), b: f(x.a), ...(x.tie ? { tie: { ...x.tie, a: x.tie.b, b: x.tie.a } } : {}) } : {}) };
+      case "dim": return { ...x, a: f(x.a), b: f(x.b), ...(x.c ? { c: f(x.c) } : {}), at: f(x.at), ...(x.txt ? { txt: f(x.txt) } : {}), ...(x.real ? { real: x.real.map((p) => mul(sub(f(p), f([0, 0])), 1 / k)) as [P, P] } : {}), ...(x.rot !== undefined ? { rot: rot(x.rot) } : x.kind === "linear" ? { rot: rot(upright(x) ? Math.PI / 2 : 0) } : {}), ...((x.kind === "angular" || x.kind === "arc") && m.flip ? { a: f(x.b), b: f(x.a), ...(x.tie ? { tie: { ...x.tie, a: x.tie.b, b: x.tie.a } } : {}) } : {}) };
       case "hatch": return { ...x, loops: x.loops.map((l) => l.map(f)), scale: x.scale * k, angle: rot(x.angle), ...(x.tie ? { tie: { ...x.tie, ...(x.tie.seed ? { seed: f(x.tie.seed) } : {}) } } : {}) };
+      case "sym": return { ...x, at: f(x.at), pts: x.pts.map(f), ...(x.h ? { h: x.h * k } : {}), ...(x.rot !== undefined ? { rot: norm(rot(x.rot)) } : {}) };
+      case "table": return { ...x, at: f(x.at), ...(x.h ? { h: x.h * k } : {}) };
       case "insert": return { ...x, at: f(x.at), scale: x.scale * k, rot: norm(rot(x.rot)), flip: x.flip !== m.flip };
     }
   })();
   return n as T;
 }
+/** From inside a block to where it is placed. */
+export function placed(e: Extract<Shape, { t: "insert" }>, base: P): Move { const a = Math.cos(e.rot) * e.scale, b = Math.sin(e.rot) * e.scale, o = go({ a, b, x: 0, y: 0, flip: e.flip }, base); return { a, b, x: e.at[0] - o[0], y: e.at[1] - o[1], flip: e.flip }; }
+/** Back again. */
+export function inverse(m: Move): (p: P) => P { const k = m.a * m.a + m.b * m.b; return (p) => { const x = p[0] - m.x, y = p[1] - m.y, q: P = [(m.a * x + m.b * y) / k, (m.a * y - m.b * x) / k]; return m.flip ? [q[0], -q[1]] : q; }; }
 /** What a block reference shows, in place. */
 export function unpack(e: Extract<Ent, { t: "insert" }>, blocks: Blocks): Ent[] {
   const b = blocks[e.name];
   if (!b) return [];
-  const a = Math.cos(e.rot) * e.scale, s = Math.sin(e.rot) * e.scale, o = go({ a, b: s, x: 0, y: 0, flip: e.flip }, b.base);
-  const m: Move = { a, b: s, x: e.at[0] - o[0], y: e.at[1] - o[1], flip: e.flip };
+  const m = placed(e, b.base);
   return b.ents.map((x) => ({ ...move(x.t === "text" && x.tag ? { ...x, text: e.attrs?.[x.tag] ?? x.text } : x, m), color: x.color ?? e.color, layer: x.layer === "0" ? e.layer : x.layer }));
 }
 
@@ -245,7 +262,8 @@ export function grips(e: Shape): P[] {
     case "ellipse": return [e.c, ellipseAt(e, 0), ellipseAt(e, Math.PI / 2), ellipseAt(e, Math.PI), ellipseAt(e, 1.5 * Math.PI)];
     case "pline": return [...e.pts, ...segs(e).map((s) => segAt(s, 0.5))];
     case "spline": case "leader": return e.pts;
-    case "point": case "text": case "insert": return [e.at];
+    case "point": case "text": case "insert": case "table": return [e.at];
+    case "sym": return [e.at, ...e.pts];
     case "dim": return [e.a, e.b, e.at, e.c ?? e.at, dimText(e)];
     case "hatch": return e.loops.length ? [middle(e.loops[0])] : [];
   }
@@ -270,7 +288,8 @@ export function dragGrip<T extends Shape>(e: T, i: number, to: P): T {
         return { ...x, pts: x.pts.map((p, q) => (q === k || q === j ? add(p, d) : p)) };
       }
       case "spline": case "leader": return { ...x, pts: set(x.pts, i) };
-      case "point": case "text": case "insert": return { ...x, at: to };
+      case "point": case "text": case "insert": case "table": return { ...x, at: to };
+      case "sym": return i ? { ...x, pts: set(x.pts, i - 1) } : { ...x, at: to };
       case "dim": return i === 0 ? { ...x, a: to } : i === 1 ? { ...x, b: to } : i === 2 ? { ...x, at: to } : i === 3 ? { ...x, c: to } : { ...x, txt: to };
       case "hatch": { const { tie: _, ...free } = x; return move(free as Shape, shift(sub(to, middle(x.loops[0])))); }
     }
@@ -580,7 +599,11 @@ export function wordsBox(t: Words): P[] {
 
 // ---- Dimensions ----
 
-export type Drawn = { lines: P[][]; fills: P[][]; text?: Words };
+export type Drawn = { lines: P[][]; fills: P[][]; text?: Words; /** More words, or the pieces `text` came apart into. */ texts?: Words[] };
+/** All the words of something drawn. */
+export const wordsOf = (d: Drawn): Words[] => (d.texts ? (d.text ? [d.text, ...d.texts] : d.texts) : d.text ? [d.text] : []);
+/** Words with drafting symbols in them come apart into lines and plain words. */
+function spell(d: Drawn): Drawn { if (!d.text || !hasGlyph(d.text.text)) return d; const m = rich(d.text); return { lines: [...d.lines, ...m.lines], fills: [...d.fills, ...m.fills], texts: [...m.texts, ...(d.texts ?? [])] }; }
 export type LengthKind = "decimal" | "fraction" | "feet";
 export type DimStyle = {
   /** Text height, arrow size, gap at the object and length past the line. */
@@ -593,7 +616,7 @@ export type DimStyle = {
 };
 export const STANDARD: DimStyle = { h: 3.5, arrow: 3.5, gap: 1.4, past: 1.75, head: "arrow", over: true, prec: 2, aprec: 1, kind: "decimal", zeros: false, pre: "", post: "", times: 1, all: 1, tol: "none", up: 0.1, low: 0.1 };
 /** What entities need to know about the drawing to be drawn. */
-export type Look = { dims?: Record<string, DimStyle>; ptype?: number; psize?: number };
+export type Look = { std?: { rules: Rules }; dims?: Record<string, DimStyle>; ptype?: number; psize?: number };
 export const fmt = (n: number, d = 2) => (Math.round(n * 10 ** d) / 10 ** d).toString();
 /** A length as people write it. Fractions are of an inch, to the nearest 1 / 2^prec. */
 export function sayLength(n: number, prec = 2, kind: LengthKind = "decimal", zeros = false): string {
@@ -607,6 +630,13 @@ export function sayLength(n: number, prec = 2, kind: LengthKind = "decimal", zer
 }
 type Dim = Extract<Shape, { t: "dim" }>;
 export function measure(e: Dim): number {
+  if (e.real) {
+    const [a, b] = e.real;
+    if (e.kind === "aligned" || e.kind === "radius") return dist(a, b); if (e.kind === "diameter") return dist(a, b) * 2;
+    if (e.kind === "arc") return (turn(angle(e.c!, e.a), angle(e.c!, e.b)) * dist(e.c!, e.a) * dist(a, b)) / Math.max(1e-12, dist(e.a, e.b));
+    if (e.kind === "ordinate") return ordinateX(e) ? a[0] - b[0] : a[1] - b[1];
+    if (e.kind === "linear") { const w = e.rot ?? (upright(e) ? Math.PI / 2 : 0); return Math.abs(dot(sub(b, a), [Math.cos(w), Math.sin(w)])); }
+  }
   if (e.kind === "aligned" || e.kind === "radius") return dist(e.a, e.b);
   if (e.kind === "diameter") return dist(e.a, e.b) * 2;
   if (e.kind === "arc") return turn(angle(e.c!, e.a), angle(e.c!, e.b)) * dist(e.c!, e.a);
@@ -625,12 +655,28 @@ export function upright(e: { a: P; b: P; at: P }) {
 /** The words of a dimension: its size as its style writes it, inside any text of its own. */
 export function dimLabel(e: Dim, st: DimStyle = STANDARD): string {
   const v = measure(e), turned = e.kind === "angular", len = (n: number) => (turned ? `${zero(n, st.aprec)}°` : sayLength(n * st.times, st.prec, st.kind, st.zeros)), zero = (n: number, d: number) => (st.zeros ? n.toFixed(d) : fmt(n, d)), step = turned ? 1 : 1 / (st.times || 1);
+  if (e.tol || e.lost) { const [a, up, low, z] = tolParts(e, st), all = up ? `${a}${a && " "}${up} / ${low}${z}` : `${a}${z}`; return (e.tol?.k === "basic" ? `[${all}]` : all) + (e.lost ? " (lost)" : ""); }
   const size = st.tol === "limits" ? `${len(v + st.up * step)} / ${len(v - st.low * step)}` : len(v) + (st.tol === "equal" ? ` ±${zero(st.up, Math.max(st.prec, 2))}` : st.tol === "apart" ? ` +${zero(st.up, Math.max(st.prec, 2))} / -${zero(st.low, Math.max(st.prec, 2))}` : "");
   return (e.text ?? "<>").replace("<>", `${e.kind === "radius" ? "R" : e.kind === "diameter" ? "⌀" : ""}${st.pre}${size}${turned ? "" : st.post}`);
 }
+/** The words of a dimension with a tolerance of its own: before, the two stacked numbers, after. */
+function tolParts(e: Dim, st: DimStyle): [string, string, string, string] {
+  const v = measure(e) * (e.kind === "angular" ? 1 : st.times), turned = e.kind === "angular", unit = turned ? "°" : "", t = e.tol, digits = (n: number) => { for (let d = 0; d < 5; d++) if (Math.abs(n - +n.toFixed(d)) < 1e-6) return d; return 5; };
+  const len = (n: number, d = turned ? st.aprec : st.prec) => (turned ? `${st.zeros ? n.toFixed(d) : fmt(n, d)}°` : sayLength(n, d, st.kind, st.zeros)), pre = `${e.kind === "radius" ? "R" : e.kind === "diameter" ? "⌀" : e.kind === "arc" ? "⌒" : ""}${st.pre}`, post = turned ? "" : st.post, [A, Z] = (() => { const s = e.text ?? "<>", i = s.indexOf("<>"); return i < 0 ? [s, ""] : [s.slice(0, i), s.slice(i + 2)]; })(), whole = (e.text ?? "<>").includes("<>");
+  if (!t || !whole) return [whole ? `${A}${pre}${len(v)}` : A, "", "", whole ? `${post}${Z}` : Z];
+  const up = t.up ?? 0, low = t.low ?? 0, d = Math.max(digits(up), digits(low)), sign = (n: number) => (Math.abs(n) < 1e-9 ? "0" : `${n > 0 ? "+" : "-"}${Math.abs(n).toFixed(d)}`);
+  switch (t.k) {
+    case "equal": return [`${A}${pre}${len(v)}`, "", "", ` ±${fmt(up, 5)}${unit}${post}${Z}`];
+    case "limits": { const p = Math.max(turned ? st.aprec : st.prec, d), f = (n: number) => (st.kind === "decimal" || turned ? `${n.toFixed(p)}${unit}` : len(n)); return [`${A}${pre}`, f(v + up), f(v + low), `${post}${Z}`]; }
+    case "fit": return [`${A}${pre}${len(v)} ${t.fit ?? ""}`, sign(up), sign(low), `${post}${Z}`];
+    case "apart": return [`${A}${pre}${len(v)}`, sign(up) + (Math.abs(up) < 1e-9 ? "" : unit), sign(low) + (Math.abs(low) < 1e-9 ? "" : unit), `${post}${Z}`];
+    case "ref": return [`${A}(${pre}${len(v)}${post})${Z}`, "", "", ""];
+    default: return [`${A}${pre}${len(v)}${post}${Z}`, "", "", ""];
+  }
+}
 const readable = (a: number) => { const n = norm(a); return n > Math.PI / 2 + 1e-6 && n <= 1.5 * Math.PI + 1e-6 ? n - Math.PI : n; };
 /** An arrow head at `tip`, its body lying towards `dir`. */
-function head(tip: P, dir: P, st: { arrow: number; head: DimStyle["head"] }): { line?: P[]; fill?: P[] } {
+export function head(tip: P, dir: P, st: { arrow: number; head: DimStyle["head"] }): { line?: P[]; fill?: P[] } {
   const h = st.arrow, u = unit(dir), b = add(tip, mul(u, h)), n = mul(left(u), h / 6);
   switch (st.head) {
     case "none": return {};
@@ -640,8 +686,18 @@ function head(tip: P, dir: P, st: { arrow: number; head: DimStyle["head"] }): { 
     default: return { fill: [tip, add(b, n), sub(b, n)] };
   }
 }
-const dimText = (e: Dim): P => e.txt ?? drawDim(e).text!.at;
+const dimText = (e: Dim): P => e.txt ?? dimWords(e).at;
+/** The words of a dimension on one line, where they sit. */
+export const dimWords = (e: Dim, style: DimStyle = STANDARD): Words => layDim(e, style).text!;
 export function drawDim(e: Dim, style: DimStyle = STANDARD): Drawn {
+  const d = layDim(e, style), t = d.text; if (!t || (!e.tol && !e.lost)) return spell(d);
+  // Two numbers stand over each other, smaller; a basic size gets a box.
+  const [a, up, low, z0] = tolParts(e, style), z = z0 + (e.lost ? " (lost)" : ""), s = t.h * 0.7, w = Math.max(richWidth(up || " ", s), richWidth(low || " ", s)), wa = richWidth(a || "", t.h), gap = up ? t.h * (a ? 0.35 : 0) : 0, W = wa + (up ? gap + w : 0) + (z ? richWidth(z, t.h) : 0), m = spin([0, 0], t.rot), at = (x: number, y: number): P => add(t.at, go(m, [x - W * (t.align ?? 0), y])), out: Drawn = { lines: [...d.lines], fills: [...d.fills], texts: [] };
+  const say = (text: string, p: P, h: number) => { if (!text.trim()) return; const r = rich({ at: p, h, rot: t.rot, text, align: 0 }); out.lines.push(...r.lines); out.fills.push(...r.fills); out.texts!.push(...r.texts); };
+  say(a, at(0, 0), t.h); if (up) { say(up, at(wa + gap, t.h * 0.62), s); say(low, at(wa + gap, -t.h * 0.42), s); } say(z, at(W - (z ? richWidth(z, t.h) : 0), 0), t.h);
+  if (e.tol?.k === "basic") { const p = t.h * 0.35; out.lines.push([at(-p, -p), at(W + p, -p), at(W + p, t.h + p), at(-p, t.h + p), at(-p, -p)]); } return out;
+}
+function layDim(e: Dim, style: DimStyle): Drawn {
   const k = style.all * (e.h ? e.h / style.h : 1), h = style.h * k, st = { ...style, arrow: style.arrow * k }, gap = style.gap * k, past = style.past * k, text = dimLabel(e, style);
   const out: Drawn = { lines: [], fills: [] }, line = (...p: P[]) => { if (p.length > 1) out.lines.push(p); }, tip = (p: P, d: P) => { const x = head(p, d, st); if (x.line) out.lines.push(x.line); if (x.fill) out.fills.push(x.fill); };
   /** Words beside a point of the line, above it or in it. */
@@ -681,11 +737,13 @@ export function draw(e: Ent, blocks: Blocks, tol?: number, look?: Look): (Drawn 
   switch (e.t) {
     case "insert": return unpack(e, blocks).flatMap((x) => (x.t === "insert" && x.name === e.name ? [] : draw(x, blocks, tol, look)));
     case "dim": return [{ ...drawDim(e, look?.dims?.[e.style ?? "Standard"]), ent: e }];
-    case "text": return [{ lines: [], fills: [], text: layText(e), ent: e }];
+    case "text": return [{ ...spell({ lines: [], fills: [], text: layText(e) }), ent: e }];
+    case "sym": return [{ ...drawSym(e, look?.dims?.[e.style ?? "Standard"] ?? STANDARD, look?.std?.rules), ent: e }];
+    case "table": return [{ ...drawTable(e, look?.dims?.[e.style ?? "Standard"] ?? STANDARD), ent: e }];
     case "leader": {
       const st = look?.dims?.[e.style ?? "Standard"] ?? STANDARD, k = st.all * (e.h ? e.h / st.h : 1), h = st.h * k, n = e.pts.length, z = e.pts[n - 1], back = n > 1 && z[0] < e.pts[n - 2][0] - 1e-6;
       const a = n > 1 ? head(e.pts[0], sub(e.pts[1], e.pts[0]), { arrow: st.arrow * k, head: st.head === "tick" ? "arrow" : st.head }) : {}, rows = e.text.split("\n").length;
-      return [{ lines: [e.pts, ...(a.line ? [a.line] : [])], fills: a.fill ? [a.fill] : [], ...(e.text ? { text: { at: add(z, [back ? -h * 0.4 : h * 0.4, -h / 2 + (rows - 1) * h * 0.75]), h, rot: 0, text: e.text, align: back ? 1 : 0 } } : {}), ent: e }];
+      return [{ ...spell({ lines: [e.pts, ...(a.line ? [a.line] : [])], fills: a.fill ? [a.fill] : [], ...(e.text ? { text: { at: add(z, [back ? -h * 0.4 : h * 0.4, -h / 2 + (rows - 1) * h * 0.75]), h, rot: 0, text: e.text, align: back ? 1 : 0 } } : {}) }), ent: e }];
     }
     case "hatch": return [{ lines: e.pattern === "SOLID" ? [] : hatchLines(e), fills: e.pattern === "SOLID" ? e.loops : [], ent: e }];
     case "point": return [{ lines: pointMark(e.at, look?.ptype ?? 2, (look?.psize ?? 2) / 2), fills: [], ent: e }];
@@ -715,7 +773,7 @@ export function bounds(e: Ent, blocks: Blocks, look?: Look): Box {
   if (e.t === "line") return boxOf([e.a, e.b]);
   if (e.t === "circle") return [e.c[0] - e.r, e.c[1] - e.r, e.c[0] + e.r, e.c[1] + e.r];
   if (e.t === "hatch") return boxOf(e.loops.flat());
-  const b = boxOf(draw(e, blocks, 0.05, look).flatMap((d) => [...d.lines.flat(), ...d.fills.flat(), ...(d.text ? wordsBox(d.text) : [])]));
+  const b = boxOf(draw(e, blocks, 0.05, look).flatMap((d) => [...d.lines.flat(), ...d.fills.flat(), ...wordsOf(d).flatMap(wordsBox)]));
   return b[0] <= b[2] ? b : e.t === "insert" ? boxOf([e.at]) : b;
 }
 

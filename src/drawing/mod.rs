@@ -750,10 +750,18 @@ pub fn view(m: &Model, prep: &Prep, spec: &Spec, old: &[String]) -> Result<View,
         out.holes = table::holes(&meshes, rounds, &prep.spots, &eye)
             .into_iter()
             .filter(|h| shown.contains(&h.part))
-            .filter_map(|mut h| {
-                let w = windows.iter().find(|w| w.keep.holds(h.at))?;
-                h.at = [h.at[0] + w.by[0], h.at[1] + w.by[1]];
-                Some(h)
+            .filter(|h| windows.iter().any(|w| w.keep.holds(h.at)))
+            .map(|mut h| {
+                // Named as the view names that place: the end nearest the eye.
+                let here = |p: &&Pin| {
+                    p.part == h.part
+                        && (p.real[0] - h.at[0]).hypot(p.real[1] - h.at[1]) < 5e-3
+                        && p.name.starts_with('m')
+                };
+                if let Some(p) = out.pins.iter().find(here) {
+                    h.pin = Some(p.name.clone());
+                }
+                h
             })
             .collect();
     }

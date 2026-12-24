@@ -2,9 +2,12 @@
  *  Each command is a generator that asks for what it needs; clicks and typing answer it. */
 import * as G from "./geom.ts";
 import type { Ent, P, Shape } from "./geom.ts";
-import { relink, tieAt } from "./links.ts";
+import { relink, size, spot, tieAt } from "./links.ts";
 import { MORE } from "./more.ts";
+import { goodMark, GUIDE, RELEASE, viewWords } from "./release.ts";
 import type { Sheet } from "./sheet.ts";
+import { settle, type Std } from "./tables.ts";
+import { distorts, dress, isView, roundTie, type Job, type PartRow } from "./views.ts";
 
 export type Layer = { name: string; color: string; ltype: string; lw: number; on: boolean; frozen: boolean; locked: boolean; /** Seen on screen, left off paper. */ noplot?: boolean };
 export type Unit = "mm" | "cm" | "m" | "in" | "ft";
@@ -14,11 +17,17 @@ export type Doc = {
   ents: Ent[]; layers: Layer[]; layer: string; blocks: G.Blocks; ltscale: number;
   /** Dimension styles, and the one in use. */
   dims: Record<string, G.DimStyle>; dim: string; units: Units; ptype: number; psize: number; sheets: Sheet[];
+  /** ASME or ISO, first or third angle, general tolerances; and the model's parts when views were last drawn. */
+  std?: Std; parts?: PartRow[];
   /** While a symbol is being edited: its name, and the drawing it belongs to. */
   edit?: { name: string; ents: Ent[] };
 };
 export type Ask = {
-  k: "point" | "pick" | "select" | "num" | "text" | "key";
+  k: "point" | "pick" | "select" | "num" | "text" | "key" | "wait";
+  /** What is being waited for, for "wait". */
+  job?: Job;
+  /** A pick may reach the lines inside a view of the model. */
+  into?: boolean;
   msg: string;
   /** Keywords; the capitals are the short form. */
   opts?: string[];
@@ -39,7 +48,7 @@ export type Ask = {
   /** The text may have several lines. */
   lines?: boolean;
 };
-export type Pick = { e: Ent; p: P; /** Shift was held: the opposite, as TRIM and EXTEND do. */ shift?: boolean };
+export type Pick = { e: Ent; p: P; /** Shift was held: the opposite, as TRIM and EXTEND do. */ shift?: boolean; /** The line lies inside this view, as its n-th; `e` carries the view's number. */ view?: Extract<Ent, { t: "insert" }>; n?: number };
 export type Run = Generator<Ask, unknown, unknown>;
 export type Modes = { ortho: boolean; polar: boolean; osnap: boolean; track: boolean; grid: boolean; snap: boolean; dyn: boolean };
 
@@ -90,6 +99,10 @@ export const COMMANDS: Record<string, [string, string, ...string[]]> = {
   TEXT: ["Single line text", "Annotate", "DT"], MTEXT: ["Text in a box", "Annotate", "T", "MT"], TEXTEDIT: ["Edit text", "Annotate", "ED", "DDEDIT"], FIND: ["Find and replace words", "Annotate"], LEADER: ["Arrow with a note", "Annotate", "LE", "MLEADER", "MLD", "QLEADER"],
   DIM: ["Size of what you point at", "Annotate"], DIMLINEAR: ["Horizontal or vertical size", "Annotate", "DLI"], DIMALIGNED: ["Size along a slope", "Annotate", "DAL"], DIMRADIUS: ["Radius", "Annotate", "DRA"], DIMDIAMETER: ["Diameter", "Annotate", "DDI"], DIMANGULAR: ["Angle", "Annotate", "DAN"],
   DIMARC: ["Length along an arc", "Annotate", "DAR"], DIMORDINATE: ["Distance from the origin", "Annotate", "DOR"], DIMCONTINUE: ["Next size in a row", "Annotate", "DCO"], DIMBASELINE: ["Next size from the same start", "Annotate", "DBA"], QDIM: ["Sizes for several objects at once", "Annotate"],
+  DIMSET: ["Chain, baseline or ordinate sizes over many points", "Annotate", "DSET"], DIMHOLE: ["Hole note: how many, how wide, how deep", "Annotate", "HOLE"],
+  DIMTOL: ["Tolerance, fit, basic or reference on a size", "Tolerances", "DTOL"], GENTOL: ["General tolerance for the rest", "Tolerances"], TOLERANCE: ["Feature control frame", "Tolerances", "TOL", "FCF"], DATUM: ["Datum letter on a feature", "Tolerances"], DATUMTARGET: ["Datum target", "Tolerances"], FINISH: ["Surface finish", "Tolerances"], WELD: ["Weld symbol", "Tolerances"], TOLCHECK: ["Look for tolerances that make no sense", "Tolerances"], STACKUP: ["Tolerance stack-up along a chain", "Tolerances", "STACK"],
+  HOLETABLE: ["Table of holes with their places", "Tables"], PARTSLIST: ["Parts list with material and mass", "Tables", "BOM"], BALLOON: ["Item number on a part", "Tables"],
+  VIEWBASE: ["Views drawn from the 3D model", "Model views", "VB"], VIEWPROJ: ["Another view beside one", "Model views", "VP"], VIEWSECTION: ["Section through a view", "Model views", "VS", "SECTION"], VIEWDETAIL: ["Enlarge part of a view", "Model views", "VD"], VIEWBREAK: ["Shorten a long view", "Model views"], VIEWEDIT: ["Lines, scale and parts of a view", "Model views"], VIEWUPDATE: ["Draw the views again from the model", "Model views", "VU"], DRAFTSTD: ["ASME or ISO, first or third angle", "Model views"],
   CENTERMARK: ["Centre lines of a circle", "Annotate", "CM"], CENTERLINE: ["Centre line between two lines", "Annotate", "CL"], DIMSTYLE: ["Dimension styles", "Annotate", "D", "DST", "DDIM"], DIMUPDATE: ["Give dimensions the current style", "Annotate"],
   BLOCK: ["Make a reusable symbol", "Block", "B"], INSERT: ["Place a symbol", "Block", "I"], BEDIT: ["Edit a symbol everywhere", "Block", "BE", "REFEDIT"], BCLOSE: ["Finish editing a symbol", "Block", "BC", "REFCLOSE"], ATTDEF: ["Text to fill in when a symbol is placed", "Block", "ATT"], ATTEDIT: ["Change a symbol's filled-in text", "Block", "ATE", "EATTEDIT"], RENAME: ["Rename a symbol, layer or style", "Block", "REN"], PURGE: ["Remove unused symbols and layers", "Block", "PU"],
   EXTRUDE: ["Give a closed outline height", "3D", "EXT"], REVOLVE: ["Spin an outline around an axis", "3D", "REV"],
@@ -100,7 +113,7 @@ export const COMMANDS: Record<string, [string, string, ...string[]]> = {
   SELECTALL: ["Select everything", "Edit", "ALL"], SELECTSIMILAR: ["Select objects like these", "Edit"], QSELECT: ["Select by a property", "Edit"], U: ["Undo", "Edit", "UNDO"], REDO: ["Redo", "Edit"], COPYCLIP: ["Copy to clipboard", "Edit"], COPYBASE: ["Copy with a base point", "Edit"], CUTCLIP: ["Cut", "Edit"], PASTECLIP: ["Paste", "Edit"], PASTEORIG: ["Paste in the same place", "Edit"],
   ISOLATE: ["Show only these objects", "Edit", "ISOLATEOBJECTS"], HIDEOBJECTS: ["Hide objects", "Edit"], UNISOLATE: ["Show hidden objects again", "Edit", "UNISOLATEOBJECTS"],
   ZOOM: ["Zoom", "View", "Z"], PAN: ["Move the view", "View", "P"], PLOT: ["Print to PDF", "File", "PRINT"], DXFOUT: ["Save as DXF", "File", "SAVEAS"], DXFIN: ["Open a DXF", "File", "OPEN"], NEW: ["New drawing", "File"],
-  LAYOUT: ["Make, switch or remove a sheet", "Sheet", "LO", "SHEET"], PAGESETUP: ["Paper size and direction", "Sheet"], TITLEBLOCK: ["Fill in the title block", "Sheet"], MVIEW: ["Add a view to the sheet", "Sheet", "MV"], VPSCALE: ["Scale of a view on the sheet", "Sheet"],
+  LAYOUT: ["Make, switch or remove a sheet", "Sheet", "LO", "SHEET"], PAGESETUP: ["Paper size and direction", "Sheet"], TITLEBLOCK: ["Fill in the title block", "Sheet"], REVISION: ["Add to the revision table", "Sheet"], MVIEW: ["Add a view to the sheet", "Sheet", "MV"], VPSCALE: ["Scale of a view on the sheet", "Sheet"],
   ORTHO: ["Right angles on or off", "Settings"], OSNAP: ["Object snap on or off", "Settings"], DSETTINGS: ["Choose the object snaps", "Settings", "DS", "OS", "SE"], GRID: ["Grid on or off", "Settings"], SNAP: ["Grid snap on or off", "Settings", "SN"], POLAR: ["Angle tracking on or off", "Settings"], POLARANG: ["Step of angle tracking", "Settings"], PICKSTYLE: ["Pick whole groups on or off", "Settings"], UNITS: ["Units and decimals", "Settings", "UN"], PTYPE: ["How points look", "Settings", "DDPTYPE"],
 };
 const NAMES = new Map(Object.entries(COMMANDS).flatMap(([n, [, , ...a]]) => [n, ...a].map((x) => [x, n] as const)));
@@ -153,6 +166,9 @@ export class Engine {
   /** Counts up on every change, for the window to redraw. */
   version = 0;
   shell: Shell = {};
+  /** Asks the 3D side for views, parts or the model's stamp. */
+  model: ((job: Job) => unknown) | null = null;
+  private quiet: (() => void)[] = [];
   /** Hidden one by one, until UNISOLATE. */
   veiled = new Set<number>();
   /** The last thing erased, for OOPS. */
@@ -204,7 +220,7 @@ export class Engine {
   get canRedo() { return this.future.length > 0; }
   private tidy() { if (this.sel.size) { const ids = new Set(this.doc.ents.map((e) => e.id)); for (const i of this.sel) if (!ids.has(i)) this.sel.delete(i); } if (this.tab >= this.doc.sheets.length) this.tab = this.doc.sheets.length - 1; if (this.port >= (this.doc.sheets[this.tab]?.ports.length ?? 0)) this.port = -1; }
   /** Dimensions and hatches catch up with what they hold on to. */
-  private tieUp(before: Doc) { const m = relink(before, this.doc); if (m) this.doc = { ...this.doc, ents: this.doc.ents.map((e) => m.get(e.id) ?? e) }; }
+  private tieUp(before: Doc) { if (this.doc === before) return; this.doc = dress(this.doc); const m = relink(before, this.doc); if (m) this.doc = { ...this.doc, ents: this.doc.ents.map((e) => m.get(e.id) ?? e) }; this.doc = settle(this.doc); }
 
   // ---- The list of objects. A command changes its own copy in place, so thousands of edits stay quick. ----
 
@@ -215,7 +231,7 @@ export class Engine {
   private edit(): Ent[] { if (!this.own || this.doc.ents !== this.own) { this.own = [...this.doc.ents]; this.place = null; } this.doc = { ...this.doc, ents: this.own }; return this.own; }
   private index() { if (!this.place || this.own !== this.doc.ents) { this.edit(); this.place = new Map(this.own!.map((e, i) => [e.id, i])); } return this.place; }
   add(s: Shape, like?: Partial<Ent>): Ent {
-    const l = s.t === "dim" || s.t === "leader" ? "Dimensions" : s.t === "hatch" ? "Hatch" : "";
+    const l = s.t === "dim" || s.t === "leader" || s.t === "sym" || s.t === "table" ? "Dimensions" : s.t === "hatch" ? "Hatch" : "";
     const own = this.doc.layer === "0" && this.doc.layers.some((x) => x.name === l) ? l : this.doc.layer;
     const e = { ...this.now, layer: own, ...(like ? manner({ ...this.now, layer: own, ...like } as Ent) : {}), ...s, id: this.next++ } as Ent;
     const list = this.edit(); this.place?.set(e.id, list.length); list.push(e);
@@ -319,6 +335,7 @@ export class Engine {
         return this.finish();
       }
       this.ask = r.value;
+      if (this.ask.k === "wait") return this.wait(this.ask);
       // A selection made beforehand answers the first "select objects".
       if (this.ask.k === "select" && this.sel.size && !this.taken) { this.taken = true; const s = this.ready(); if (s.length) return this.advance(s); }
       this.taken = this.taken || this.ask.k === "select";
@@ -330,6 +347,14 @@ export class Engine {
     }
     this.changed();
   }
+  /** The 3D side may answer at once or later. Until then clicks and typing wait; Escape gives up. */
+  private wait(a: Ask) {
+    const run = this.run_!, done = (f: () => void) => { if (this.ask === a && this.run_ === run) f(); const q = this.quiet; this.quiet = []; q.forEach((x) => x()); }, bad = (e: unknown) => done(() => { this.print(e instanceof Error ? e.message : String(e), "bad"); if (this.stack.length) return this.back(); this.doc = this.before; this.own = null; this.finish(); });
+    let r: unknown; try { if (!this.model) throw new Error("There is no 3D model to ask here."); r = this.model(a.job!); } catch (e) { return bad(e); }
+    if (r && typeof (r as Promise<unknown>).then === "function") { this.changed(); void (r as Promise<unknown>).then((v) => done(() => this.advance(v)), bad); } else this.advance(r);
+  }
+  /** Resolves when nothing is being waited for. */
+  async settled() { while (this.ask?.k === "wait") await new Promise<void>((ok) => this.quiet.push(ok)); }
   /** The selection, as a command takes it. */
   private ready() { const s = this.chosen.filter((e) => !this.layerOf(e).locked && (!this.ask?.want || this.ask.want(e))); if (s.length) this.prev = s.map((e) => e.id); return s; }
   private finish() {
@@ -347,7 +372,7 @@ export class Engine {
   }
   enter() {
     if (!this.run_) return this.repeat ? this.start(this.repeat) : undefined;
-    const a = this.ask!;
+    const a = this.ask!; if (a.k === "wait") return;
     if (a.k === "select") { const s = this.ready(); return s.length ? this.advance(s) : this.stack.length ? this.back() : (this.print("Nothing selected."), this.abort()); }
     this.advance(a.def);
   }
@@ -355,9 +380,14 @@ export class Engine {
     const a = this.ask;
     if (!a) return;
     if (a.k === "point") { this.given = this.pending; this.pending = null; this.last = p; return this.advance(p); }
-    if (a.k === "pick") { if (e && !this.layerOf(e).locked) return this.advance({ e, p, shift } satisfies Pick); this.print(e ? "That layer is locked." : "Nothing there."); return this.changed(); }
+    if (a.k === "pick") { const x = e && a.into ? this.within(e, p, a.want) : null; if (x) return this.advance(x); if (e && !this.layerOf(e).locked && (!a.into || !isView(e, this.doc.blocks))) return this.advance({ e, p, shift } satisfies Pick); this.print(e ? "That layer is locked." : "Nothing there."); return this.changed(); }
     if (a.k === "num") { const b = a.base ?? this.last; return this.advance(a.ang ? deg(G.norm(G.angle(b, p))) : G.dist(b, p)); }
     if (a.k === "select" && e) { this.choose(e, this.removing || shift); this.changed(); }
+  }
+  /** The line under a point inside a view of the model, as an object of its own. */
+  within(e: Ent, p: P, want?: Ask["want"]): Pick | null {
+    if (!isView(e, this.doc.blocks)) return null; let best: { x: Ent; i: number } | null = null, d = Infinity; const n = this.doc.blocks[e.name].view!.n, l = G.unpack(e, this.doc.blocks);
+    for (let i = 0; i < n; i++) { const x = l[i]; if (!G.isCurve(x) || (want && !want(x))) continue; const q = G.nearest(x, p).d + (x.layer === "Visible" ? 0 : 1e-6); if (q < d) { d = q; best = { x, i }; } } return best && { e: { ...best.x, id: e.id }, p, view: e, n: best.i };
   }
   /** Add an object to the selection, or take it out; its group goes with it. */
   choose(e: Ent, remove = false) {
@@ -374,7 +404,7 @@ export class Engine {
       const fits = f[0] >= box[0] && f[1] >= box[1] && f[2] <= box[2] && f[3] <= box[3] && e.t !== "xline";
       if (fits && square) { this.choose(e, remove); continue; }
       if (!cross && !fits) continue;
-      const parts = this.inside(e).flatMap((x) => (G.isCurve(x) ? [x as Shape] : G.draw(x, this.doc.blocks, 0.2, this.doc).flatMap((d) => [...d.lines, ...d.fills, ...(d.text ? [[...G.wordsBox(d.text), G.wordsBox(d.text)[0]]] : [])]).filter((l) => l.length > 1).map((l) => pl(l)))), cut = parts.some((c) => G.intersect(c, edge).length > 0), within = () => parts.every((c) => { const s = G.segs(c); return s.length > 0 && G.inside(G.segAt(s[0], 0.5), ring); });
+      const parts = this.inside(e).flatMap((x) => (G.isCurve(x) ? [x as Shape] : G.draw(x, this.doc.blocks, 0.2, this.doc).flatMap((d) => [...d.lines, ...d.fills, ...G.wordsOf(d).map((t) => [...G.wordsBox(t), G.wordsBox(t)[0]])]).filter((l) => l.length > 1).map((l) => pl(l)))), cut = parts.some((c) => G.intersect(c, edge).length > 0), within = () => parts.every((c) => { const s = G.segs(c); return s.length > 0 && G.inside(G.segAt(s[0], 0.5), ring); });
       if (cross ? cut || within() || (!parts.length && fits) : !cut && within()) this.choose(e, remove);
     }
     if (cross && !remove) this.crossing = { box, ring };
@@ -400,7 +430,7 @@ export class Engine {
   private key(s: string, opts?: string[]) { return opts?.find((o) => o.toUpperCase() === s.toUpperCase()) ?? opts?.find((o) => { const cap = o.replace(/[^A-Z0-9]/g, ""); return s.toUpperCase() === cap || (s.length >= cap.length && o.toUpperCase().startsWith(s.toUpperCase())); }); }
   /** One typed answer, or a command when none is running. */
   type(raw: string) {
-    const s = raw.trim(), a = this.ask;
+    const s = raw.trim(), a = this.ask; if (a?.k === "wait") return;
     if (!s) return a?.k === "text" && raw ? this.advance(raw) : this.enter();
     if (!a) return this.start(s);
     if (a.k === "text") return this.advance(raw);
@@ -467,7 +497,9 @@ export class Engine {
   }
   /** Several answers at once, as in a script: spaces separate, a semicolon is Enter, words for a text run to the line's end. */
   script(text: string) { for (const line of text.split("\n")) this.line(line); }
-  private line(line: string) {
+  private line(line: string) { for (const _ of this.words(line)) return; }
+  /** Word by word, stopping wherever the 3D side has yet to answer. */
+  private *words(line: string): Generator<void, void, void> {
     let rest = line.trim();
     while (rest) {
       if (this.ask?.k === "text" && rest !== ";") { this.type(rest); return; }
@@ -475,11 +507,17 @@ export class Engine {
       rest = rest.slice(w.length).trimStart();
       const from = this.log.length;
       if (w === ";") this.enter(); else this.type(w);
+      if (this.ask?.k === "wait") yield;
       if (this.log.slice(from).some((l) => l.kind === "bad")) return;
     }
   }
   /** An agent's script: all of it as one step to undo, or none of it. */
   batch(text: string): { ok: boolean; said: string } {
+    const run = this.byLine(text); let r = run.next(), late = false; while (!r.done) { late = true; this.cancel(); r = run.next(); } return late ? { ok: false, said: "Views of the model cannot be drawn here." } : r.value;
+  }
+  /** The same, waiting for the 3D side wherever a command asks it for something. */
+  async batchLater(text: string): Promise<{ ok: boolean; said: string }> { const run = this.byLine(text); for (;;) { const r = run.next(); if (r.done) return r.value; await this.settled(); } }
+  private *byLine(text: string): Generator<void, { ok: boolean; said: string }, void> {
     this.abort();
     const start = this.mark(), past = [...this.past], modes = this.modes, said: string[] = [];
     this.modes = { ...modes, ortho: false, snap: false };
@@ -488,7 +526,7 @@ export class Engine {
     const lines = text.split("\n").map((l) => l.replace(/^\s*(#|\/\/).*$/, "").trim());
     for (let i = 0; i < lines.length && !why; i++) {
       const from = this.log.length;
-      this.line(lines[i]);
+      yield* this.words(lines[i]);
       for (const l of this.log.slice(from)) if (l.kind === "bad") why ||= `Line ${i + 1} ("${lines[i].slice(0, 120)}"): ${l.text}`; else if (l.kind === "out") said.push(l.text);
     }
     if (!why && this.ask) why = `The last command (${this.name}) was not finished. It was asking: ${this.ask.msg}. Use ; for Enter.`;
@@ -512,21 +550,22 @@ export class Engine {
       case "pline": case "spline": case "leader": return `${"closed" in e && e.closed ? "closed " : ""}${e.pts.slice(0, 14).map(n).join(" ")}${e.pts.length > 14 ? ` and ${e.pts.length - 14} more` : ""}${e.t === "leader" ? ` "${e.text}"` : ""}`;
       case "text": return `"${e.text}" at ${n(e.at)} height ${e.h}`; case "point": return n(e.at);
       case "dim": return `${e.kind} ${G.fmt(G.measure(e), 3)} from ${n(e.a)} to ${n(e.b)}, placed at ${n(e.at)}`;
-      case "hatch": return `${e.pattern}, ${e.loops.length} loops`; case "insert": return `"${e.name}" at ${n(e.at)} scale ${e.scale}`; } };
+      case "hatch": return `${e.pattern}, ${e.loops.length} loops`; case "sym": return `${e.kind} "${e.text.replace(/\n/g, " / ")}" at ${n(e.at)}`; case "table": return `${e.title ?? e.of?.k ?? ""} at ${n(e.at)}: ${e.rows.slice(0, 12).map((r) => r.join(" | ")).join("; ")}`; case "insert": if (d.blocks[e.name]?.view) return viewWords(e, d); return `"${e.name}" at ${n(e.at)} scale ${e.scale}`; } };
     const unit = d.units.unit === "mm" ? "" : ` One unit is one ${d.units.unit}.`, sheets = d.sheets.length ? ` Sheets: ${d.sheets.map((s) => s.name).join(", ")}.` : "";
-    if (!d.ents.length) return `The drawing is empty.${unit} Layers: ${d.layers.map((l) => l.name).join(", ")}.`;
+    if (!d.ents.length) return `The drawing is empty.${unit} Layers: ${d.layers.map((l) => l.name).join(", ")}.${this.model ? `\n${GUIDE}` : ""}`;
     const b = this.span(d.ents) ?? [0, 0, 0, 0];
-    return [`${d.ents.length} objects, from ${n([b[0], b[1]])} to ${n([b[2], b[3]])}.${unit} Layers: ${d.layers.map((l) => l.name).join(", ")}. Current layer: ${d.layer}.${sheets}`, ...d.ents.slice(0, limit).map((e) => `${NAMES_OF[e.t]} [${e.layer}] ${one(e)}`), ...(d.ents.length > limit ? [`and ${d.ents.length - limit} more`] : [])].join("\n");
+    return [`${d.ents.length} objects, from ${n([b[0], b[1]])} to ${n([b[2], b[3]])}.${unit} Layers: ${d.layers.map((l) => l.name).join(", ")}. Current layer: ${d.layer}.${sheets}`, ...d.ents.slice(0, limit).map((e) => `${NAMES_OF[e.t]} [${e.layer}] ${one(e)}`), ...(d.ents.length > limit ? [`and ${d.ents.length - limit} more`] : []), ...(this.model ? [GUIDE] : [])].join("\n");
   }
   at(p: P, reach: number): Ent | undefined {
     let best: { e: Ent; d: number } | null = null; const want = this.ask?.want, spot: G.Box = [p[0], p[1], p[0], p[1]];
     for (const e of this.doc.ents) {
       if (e.t !== "xline" && !G.boxHit(this.box(e), spot, reach)) continue;
-      if (!this.visible(e) || (want && !want(e))) continue;
+      const deep = !!this.ask?.into && isView(e, this.doc.blocks); if (!this.visible(e) || (want && !want(e) && !deep)) continue;
+      if (deep) { const x = this.within(e, p, want), q = x ? G.nearest(x.e, p).d : Infinity; if (q <= reach && (!best || q <= best.d)) best = { e, d: q }; continue; }
       let d = Infinity;
       if (G.isCurve(e)) { d = G.nearest(e, p).d; if (e.t === "pline" && e.w) d = Math.max(0, d - e.w / 2); }
       else if (e.t === "hatch") d = e.loops.reduce((n, l) => n !== G.inside(p, l), false) ? reach * 0.95 : Infinity;
-      else for (const x of G.draw(e, this.doc.blocks, undefined, this.doc)) { for (const l of x.lines) if (l.length > 1) d = Math.min(d, G.nearest(pl(l), p).d); for (const l of x.fills) if (G.inside(p, l)) d = Math.min(d, reach * 0.9); if (x.text && G.inside(p, G.wordsBox({ ...x.text, h: x.text.h }))) d = Math.min(d, reach * 0.5); }
+      else for (const x of G.draw(e, this.doc.blocks, undefined, this.doc)) { for (const l of x.lines) if (l.length > 1) d = Math.min(d, G.nearest(pl(l), p).d); for (const l of x.fills) if (G.inside(p, l)) d = Math.min(d, reach * 0.9); for (const t of G.wordsOf(x)) if (G.inside(p, G.wordsBox(t))) d = Math.min(d, reach * 0.5); }
       if (e.t === "text" && d === Infinity) d = reach * 0.8;
       if (d <= reach && (!best || d <= best.d)) best = { e, d };
     }
@@ -543,14 +582,24 @@ export class Engine {
   *text(msg: string, def?: string, lines = false): Generator<Ask, string, unknown> { return String((yield { k: "text", msg, def, lines }) ?? ""); }
   *pick(msg: string, o: Partial<Ask> = {}): Generator<Ask, Pick | string | undefined, unknown> { return (yield { k: "pick", msg, ...o }) as Pick; }
   /** A pick that is needed to go on. */
-  *one(msg: string, want?: Ask["want"]): Generator<Ask, Pick, unknown> { const x = yield* this.pick(msg, { want }); if (!x || typeof x === "string") throw new Error("Stopped: nothing was picked."); return x; }
+  *one(msg: string, want?: Ask["want"], into = false): Generator<Ask, Pick, unknown> { const x = yield* this.pick(msg, { want, ...(into ? { into } : {}) }); if (!x || typeof x === "string") throw new Error("Stopped: nothing was picked."); return x; }
   ghosts = (list: Ent[], m: (p: P) => G.Move) => (p: P): Shape[] => { const k = m(p); return list.slice(0, 400).map((e) => G.move(e as Shape, k)); };
   /** New dimensions take the style in use, and hold on to the objects at their points. */
   dim(s: Extract<Shape, { t: "dim" }>, ties = true): Extract<Ent, { t: "dim" }> {
-    const near = (p?: P) => (p && ties ? tieAt(p, this.shown.filter((e) => e.t !== "dim" && G.boxHit(this.box(e), [p[0], p[1], p[0], p[1]], 1e-3 + (e.t === "arc" ? e.r * 2 : 0)))) : undefined);
-    const a = s.tie?.a ?? near(s.a), b = s.tie?.b ?? near(s.b), tie = { ...(a ? { a } : {}), ...(b ? { b } : {}), ...(s.tie?.c ? { c: s.tie.c } : {}) }, turned = s.kind === "linear" && s.rot === undefined ? { rot: G.upright(s) ? Math.PI / 2 : 0 } : {};
-    const { tie: _, ...rest } = s; return this.add({ ...rest, ...turned, style: this.doc.dim, ...(Object.keys(tie).length ? { tie } : {}) }) as Extract<Ent, { t: "dim" }>;
+    const near = (p?: P) => (p && ties ? tieAt(p, this.shown.filter((e) => e.t !== "dim" && G.boxHit(this.box(e), [p[0], p[1], p[0], p[1]], 1e-3 + (e.t === "arc" ? e.r * 2 : 0))), this.doc.blocks) : undefined);
+    const a = s.tie?.a ?? near(s.a), b = s.tie?.b ?? near(s.b), c0 = s.tie?.c ?? ((s.kind === "angular" || s.kind === "ordinate") && ties && [a, b].some((t) => t?.[1][0] === "v") ? viewTie(near(s.c)) : undefined), view = this.viewAt(s.kind === "ordinate" ? [s.a] : s.kind === "arc" || s.kind === "angular" || s.kind === "linear" || s.kind === "aligned" ? [s.a, s.b] : [s.a]);
+    if (view && this.doc.blocks[view.name].view!.kind === "iso") throw new Error("Sizes on a slanted view are not the true ones. Put this on a view that faces the edge.");
+    const tie = { ...(a ? { a } : {}), ...(b ? { b } : {}), ...(c0 ? { c: c0 } : {}) }, turned = s.kind === "linear" && s.rot === undefined ? { rot: G.upright(s) ? Math.PI / 2 : 0 } : {};
+    const { tie: _, from: _f, real: _r, ...rest } = s, on = (t?: G.Tie) => { const h = t && t[1][0] === "v" ? this.get(t[0]) : null, q = h && spot(h, t![1], this.doc.blocks); return q || null; }, pa = on(a), pb = on(b), pc = on(c0);
+    let e = this.add({ ...rest, ...(pa ? { a: pa } : {}), ...(pb ? { b: pb } : {}), ...(pc ? { c: pc } : {}), ...turned, style: this.doc.dim, ...(Object.keys(tie).length ? { tie } : {}) }) as Extract<Ent, { t: "dim" }>;
+    // Sizes on an enlarged or broken view say the true size.
+    if (view && s.kind !== "angular" && distorts(view, this.doc.blocks, this.doc.units.unit)) { e = size({ ...e, from: view.id }, null, new Map([[view.id, view]]), this.doc); this.put(e.id, e); }
+    return e;
   }
+  /** The view of the model that holds all these points. */
+  viewAt(pts: P[]): Extract<Ent, { t: "insert" }> | undefined { return [...this.shown].reverse().find((e): e is Extract<Ent, { t: "insert" }> => { if (!isView(e, this.doc.blocks)) return false; const b = this.doc.blocks[e.name], q = G.inverse(G.placed(e, b.base)), w = b.view!.box, m = 0.01 * b.view!.k; return pts.every((p) => { const x = q(p); return x[0] >= w[0] - m && x[0] <= w[2] + m && x[1] >= w[1] - m && x[1] <= w[3] + m; }); }); }
+  /** What a size of a round line holds on to, on an object or in a view. */
+  arcTie(x: Pick, i: number, s: { c: P; r: number }): G.Tie | undefined { return x.view ? roundTie(x.view, this.doc.blocks, s.c, s.r) : [x.e.id, `s${i}`]; }
   get dimStyle(): G.DimStyle { return this.doc.dims[this.doc.dim] ?? G.STANDARD; }
 
   // ---- Grips ----
@@ -586,7 +635,7 @@ export class Engine {
 
   // ---- The commands ----
 
-  command(name: string): Run { return MORE[name] ? MORE[name](this) : this.basic(name); }
+  command(name: string): Run { return RELEASE[name] ? RELEASE[name](this) : MORE[name] ? MORE[name](this) : this.basic(name); }
   private *basic(name: string): Run {
     const doc = () => this.doc, v = this.vars;
     switch (name) {
@@ -903,9 +952,9 @@ export class Engine {
         for (const e of s) {
           if (e.t === "pline") { this.swap(e, G.segs(e).map(G.loose)); n++; }
           else if (e.t === "insert") { this.copies(G.unpack(e, doc().blocks), (x) => (x.t === "text" && x.tag ? { ...x, tag: undefined, prompt: undefined } : x)); gone.push(e.id); n++; }
-          else if (e.t === "dim" || e.t === "hatch" || e.t === "leader" || e.t === "spline") {
+          else if (e.t === "dim" || e.t === "hatch" || e.t === "leader" || e.t === "spline" || e.t === "sym" || e.t === "table") {
             const d = G.draw(e, doc().blocks, 0.02, doc()), look = { ...manner(e) };
-            d.flatMap((x) => [...x.lines.filter((l) => l.length > 1).map((l): Shape => (l.length === 2 ? { t: "line", a: l[0], b: l[1] } : pl(l))), ...x.fills.map((l): Shape => (e.t === "hatch" ? pl(l, true) : { t: "hatch", loops: [l], pattern: "SOLID", scale: 1, angle: 0 })), ...(x.text ? [{ t: "text", at: x.text.at, h: x.text.h, rot: x.text.rot, text: x.text.text, just: x.text.align === 0.5 ? "C" : x.text.align === 1 ? "R" : "L" } as Shape] : [])]).forEach((x) => this.add(x, look)); gone.push(e.id); n++;
+            d.flatMap((x) => [...x.lines.filter((l) => l.length > 1).map((l): Shape => (l.length === 2 ? { t: "line", a: l[0], b: l[1] } : pl(l))), ...x.fills.map((l): Shape => (e.t === "hatch" ? pl(l, true) : { t: "hatch", loops: [l], pattern: "SOLID", scale: 1, angle: 0 })), ...G.wordsOf(x).map((t) => ({ t: "text", at: t.at, h: t.h, rot: t.rot, text: t.text, just: t.align === 0.5 ? "C" : t.align === 1 ? "R" : "L" }) as Shape)]).forEach((x) => this.add(x, look)); gone.push(e.id); n++;
           }
         }
         this.drop(gone); this.print(n ? `${n} taken apart.` : "Nothing there can be taken apart."); return;
@@ -933,17 +982,17 @@ export class Engine {
         const s = yield* this.text("Text"); if (s) this.add({ t: "text", at, h, rot: rad(r), text: s.replace(/\\n/g, "\n"), ...(just === "L" ? {} : { just }) }); return;
       }
       case "TEXTEDIT": {
-        const x = yield* this.one("Select text, a note or a dimension", (e) => e.t === "text" || e.t === "leader" || e.t === "dim" || (e.t === "insert" && !!e.attrs)), e = x.e; if (e.t === "insert") { yield* MORE.ATTEDIT(this); return; } if (e.t !== "text" && e.t !== "leader" && e.t !== "dim") return;
+        const x = yield* this.one("Select text, a note or a dimension", (e) => e.t === "text" || e.t === "leader" || e.t === "dim" || e.t === "sym" || (e.t === "insert" && !!e.attrs)), e = x.e; if (e.t === "sym") { this.put(e.id, { ...e, text: goodMark(this, e.kind, yield* this.text("Text", e.text, true)) }); return; } if (e.t === "insert") { yield* MORE.ATTEDIT(this); return; } if (e.t !== "text" && e.t !== "leader" && e.t !== "dim") return;
         const s = yield* this.text(e.t === "dim" ? "Text (<> is the measured size)" : "Text", e.text ?? "<>", e.t !== "dim"), t = s.replace(/\\n/g, "\n"); if (e.t === "dim" && t === "<>") { const { text: _, ...rest } = e; this.put(e.id, rest); } else this.put(e.id, { ...e, text: t }); return;
       }
       case "LEADER": {
         const pts: P[] = [yield* this.must("Arrow points at")];
         for (;;) { const p = yield* this.point("Next point (Enter for the note)", { base: pts[pts.length - 1], show: (q) => [pl([...pts, q])] }); if (Array.isArray(p)) { pts.push(p); if (pts.length < 3) continue; } break; }
-        const s = yield* this.text("Note", undefined, true), a = tieAt(pts[0], this.shown.filter((e) => e.t !== "leader" && G.boxHit(this.box(e), [...pts[0], ...pts[0]] as G.Box, 1e-3))); if (pts.length > 1) this.add({ t: "leader", pts, text: s.replace(/\\n/g, "\n"), style: doc().dim, ...(a ? { tie: { a } } : {}) }); return;
+        const s = yield* this.text("Note", undefined, true), a = tieAt(pts[0], this.shown.filter((e) => e.t !== "leader" && G.boxHit(this.box(e), [...pts[0], ...pts[0]] as G.Box, 1e-3)), doc().blocks); if (pts.length > 1) this.add({ t: "leader", pts, text: s.replace(/\\n/g, "\n"), style: doc().dim, ...(a ? { tie: { a } } : {}) }); return;
       }
       case "DIMLINEAR": case "DIMALIGNED": {
         const kind = name === "DIMLINEAR" ? "linear" : "aligned"; let a = yield* this.point("First point, or Enter to pick an object"), b: P, rot: number | undefined, text: string | undefined;
-        if (!Array.isArray(a)) { const x = yield* this.one("Select a line, arc or side"), S = G.segs(x.e), s = x.e.t === "circle" ? null : S[Math.min(S.length - 1, Math.floor(G.nearest(x.e, x.p).t))]; if (x.e.t === "circle") { a = G.add(x.e.c, [-x.e.r, 0]); b = G.add(x.e.c, [x.e.r, 0]); } else { if (!s) return; a = G.segAt(s, 0); b = G.segAt(s, 1); } }
+        if (!Array.isArray(a)) { const x = yield* this.one("Select a line, arc or side", G.isCurve, true), S = G.segs(x.e), s = x.e.t === "circle" ? null : S[Math.min(S.length - 1, Math.floor(G.nearest(x.e, x.p).t))]; if (x.e.t === "circle") { a = G.add(x.e.c, [-x.e.r, 0]); b = G.add(x.e.c, [x.e.r, 0]); } else { if (!s) return; a = G.segAt(s, 0); b = G.segAt(s, 1); } }
         else b = yield* this.must("Second point", { base: a });
         for (;;) {
           const at = (q: P): Extract<Shape, { t: "dim" }> => ({ t: "dim", kind, a: a as P, b, at: q, style: doc().dim, ...(rot === undefined ? {} : { rot }), ...(text ? { text } : {}) }), p = yield* this.point("Dimension line goes here", { opts: ["Text", ...(kind === "linear" ? ["Horizontal", "Vertical", "Rotated"] : [])], show: (q) => [at(q)] });
@@ -967,19 +1016,19 @@ export class Engine {
         }
       }
       case "DIMRADIUS": case "DIMDIAMETER": {
-        const x = yield* this.one("Select an arc or circle", (e) => G.segs(e).some((s) => s.k === "a")), i = Math.min(G.segs(x.e).length - 1, Math.floor(G.nearest(x.e, x.p).t)), s = G.segs(x.e)[i]; if (!s || s.k !== "a") throw new Error("That is not an arc or circle.");
+        const x = yield* this.one("Select an arc or circle", (e) => G.segs(e).some((s) => s.k === "a"), true), i = Math.min(G.segs(x.e).length - 1, Math.floor(G.nearest(x.e, x.p).t)), s = G.segs(x.e)[i]; if (!s || s.k !== "a") throw new Error("That is not an arc or circle.");
         const at = (q: P): Extract<Shape, { t: "dim" }> => ({ t: "dim", kind: name === "DIMRADIUS" ? "radius" : "diameter", a: s.c, b: G.polar(s.c, G.angle(s.c, q), s.r), at: q, style: doc().dim }); let text: string | undefined;
-        for (;;) { const p = yield* this.point("Text goes here", { opts: ["Text"], show: (q) => [at(q)] }); if (p === "Text") { text = yield* this.text("Text (<> is the measured size)", "<>"); continue; } if (Array.isArray(p)) this.dim({ ...at(p), ...(text && text !== "<>" ? { text } : {}), tie: { c: [x.e.id, `s${i}`] } }, false); return; }
+        for (;;) { const p = yield* this.point("Text goes here", { opts: ["Text"], show: (q) => [at(q)] }); if (p === "Text") { text = yield* this.text("Text (<> is the measured size)", "<>"); continue; } if (Array.isArray(p)) this.dim({ ...at(p), ...(text && text !== "<>" ? { text } : {}), tie: { c: this.arcTie(x, i, s) } }, false); return; }
       }
       case "DIMANGULAR": {
-        const x = yield* this.pick("First line, an arc, or Enter for a corner point", { want: (e) => e.t !== "xline" ? G.isCurve(e) : true }); let c: P, a: P, b: P, tie: { a?: G.Tie; b?: G.Tie } = {};
+        const x = yield* this.pick("First line, an arc, or Enter for a corner point", { into: true, want: (e) => e.t !== "xline" ? G.isCurve(e) : true }); let c: P, a: P, b: P, tie: { a?: G.Tie; b?: G.Tie } = {};
         if (!x || typeof x === "string") { c = yield* this.must("Corner"); a = yield* this.must("First side", { base: c }); b = yield* this.must("Second side", { base: c }); }
         else {
           const side = (q: Pick) => { const S = G.segs(q.e), i = Math.min(S.length - 1, Math.floor(G.nearest(q.e, q.p).t)); return { s: S[i], i, t: G.nearSeg(S[i], q.p).t }; }, s = side(x);
           if (s.s.k === "a") { c = s.s.c; [a, b] = s.s.sweep > 0 ? [G.segAt(s.s, 0), G.segAt(s.s, 1)] : [G.segAt(s.s, 1), G.segAt(s.s, 0)]; if (x.e.t === "circle") { a = G.nearest(x.e, x.p).p; b = yield* this.must("Second point", { base: c }); } }
           else {
-            const y = yield* this.one("Second line", (e) => G.segs(e).some((q) => q.k === "l")), t = side(y); if (t.s?.k !== "l") throw new Error("Pick two straight lines.");
-            const m = G.meet(s.s, t.s, true, true)[0]; if (!m) throw new Error("Those lines are parallel."); c = m; a = G.nearest(x.e, x.p).p; b = G.nearest(y.e, y.p).p; tie = { a: [x.e.id, `s${s.i}:${s.t}`], b: [y.e.id, `s${t.i}:${t.t}`] }; if (G.cross(G.sub(a, c), G.sub(b, c)) < 0) { [a, b] = [b, a]; tie = { a: tie.b, b: tie.a }; }
+            const y = yield* this.one("Second line", (e) => G.segs(e).some((q) => q.k === "l"), true), t = side(y); if (t.s?.k !== "l") throw new Error("Pick two straight lines.");
+            const m = G.meet(s.s, t.s, true, true)[0]; if (!m) throw new Error("Those lines are parallel."); c = m; a = G.nearest(x.e, x.p).p; b = G.nearest(y.e, y.p).p; if (x.view && y.view) { const far = (g: G.Seg) => { const [p, q] = [G.segAt(g, 0), G.segAt(g, 1)]; return G.dist(p, m) > G.dist(q, m) ? p : q; }; a = far(s.s); b = far(t.s); if (G.cross(G.sub(a, c), G.sub(b, c)) < 0) [a, b] = [b, a]; } else tie = { a: [x.e.id, `s${s.i}:${s.t}`], b: [y.e.id, `s${t.i}:${t.t}`] }; if (tie.a && G.cross(G.sub(a, c), G.sub(b, c)) < 0) { [a, b] = [b, a]; tie = { a: tie.b, b: tie.a }; }
           }
         }
         const at = (q: P): Extract<Shape, { t: "dim" }> => ({ t: "dim", kind: "angular", a, b, c, at: q, style: doc().dim }), p = yield* this.must("Arc goes here", { show: (q) => [at(q)] }); this.lastDim = this.dim({ ...at(p), ...(tie.a ? { tie } : {}) }, !tie.a); return;
@@ -1000,7 +1049,7 @@ export class Engine {
       }
       case "PURGE": {
         const used = new Set<string>(), walk = (l: Ent[]) => l.forEach((e) => { if (e.t === "insert" && !used.has(e.name)) { used.add(e.name); walk(doc().blocks[e.name]?.ents ?? []); } }), all = [...doc().ents, ...(doc().edit?.ents ?? [])]; walk(all); if (doc().edit) used.add(doc().edit!.name);
-        const blocks = Object.fromEntries(Object.entries(doc().blocks).filter(([n]) => used.has(n))), on = new Set([...all, ...Object.values(blocks).flatMap((b) => b.ents)].map((e) => e.layer)), layers = doc().layers.filter((l) => l.name === "0" || l.name === doc().layer || on.has(l.name)), styles = new Set([...all, ...Object.values(blocks).flatMap((b) => b.ents)].flatMap((e) => (e.t === "dim" || e.t === "leader" ? [e.style ?? "Standard"] : []))), dims = Object.fromEntries(Object.entries(doc().dims).filter(([n]) => n === "Standard" || n === doc().dim || styles.has(n)));
+        const blocks = Object.fromEntries(Object.entries(doc().blocks).filter(([n]) => used.has(n))), on = new Set([...all, ...Object.values(blocks).flatMap((b) => b.ents)].map((e) => e.layer)), layers = doc().layers.filter((l) => l.name === "0" || l.name === doc().layer || on.has(l.name)), styles = new Set([...all, ...Object.values(blocks).flatMap((b) => b.ents)].flatMap((e) => (e.t === "dim" || e.t === "leader" || e.t === "sym" || e.t === "table" ? [e.style ?? "Standard"] : []))), dims = Object.fromEntries(Object.entries(doc().dims).filter(([n]) => n === "Standard" || n === doc().dim || styles.has(n)));
         const gone = Object.keys(doc().blocks).length - Object.keys(blocks).length; this.print(`Removed ${gone} symbols, ${doc().layers.length - layers.length} layers and ${Object.keys(doc().dims).length - Object.keys(dims).length} dimension styles.`); this.doc = { ...doc(), blocks, layers, dims }; return;
       }
 
@@ -1150,6 +1199,7 @@ export class Engine {
   }
 }
 export const JUST: G.Just[] = ["L", "C", "R", "TL", "TC", "TR", "ML", "MC", "MR"];
+const viewTie = (t?: G.Tie) => (t?.[1][0] === "v" ? t : undefined);
 /** One side of a polyline as a line or arc of its own, for commands that work on those. */
 export function loosen(x: Pick): { e: Shape; p: P } { if (x.e.t !== "pline") return x; const S = G.segs(x.e); return { e: G.loose(S[Math.min(S.length - 1, Math.floor(G.nearest(x.e, x.p).t))]), p: x.p }; }
 /** The arc that leaves a point in a direction and ends at another. */
@@ -1165,4 +1215,4 @@ function vertex(e: Extract<Shape, { t: "pline" | "spline" }>, k: number, p: P): 
   return e.t === "spline" ? { ...e, pts } : { ...e, pts, bulge: pts.map((_, i) => (i <= k ? (i === k ? 0 : (e.bulge[i] ?? 0)) : i === k + 1 ? 0 : (e.bulge[i - 1] ?? 0))) };
 }
 export function centroid(ring: P[]): P { const A = G.ringArea(ring); if (Math.abs(A) < 1e-9) return ring[0]; let x = 0, y = 0; ring.forEach((a, i) => { const b = ring[(i + 1) % ring.length], c = G.cross(a, b); x += (a[0] + b[0]) * c; y += (a[1] + b[1]) * c; }); return [x / (6 * A), y / (6 * A)]; }
-export const NAMES_OF: Record<Shape["t"], string> = { line: "Line", xline: "Construction line", circle: "Circle", arc: "Arc", ellipse: "Ellipse", pline: "Polyline", spline: "Spline", point: "Point", text: "Text", leader: "Leader", dim: "Dimension", hatch: "Hatch", insert: "Symbol" };
+export const NAMES_OF: Record<Shape["t"], string> = { line: "Line", xline: "Construction line", circle: "Circle", arc: "Arc", ellipse: "Ellipse", pline: "Polyline", spline: "Spline", point: "Point", text: "Text", leader: "Leader", dim: "Dimension", hatch: "Hatch", insert: "Symbol", sym: "Mark", table: "Table" };

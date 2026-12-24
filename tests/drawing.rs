@@ -538,3 +538,67 @@ fn the_drawing_and_the_script_use_the_same_fit_tables() {
     }
     assert_eq!(checked, 13 * 7 * 9);
 }
+
+/// Whether two answers say the same, to a thousandth.
+fn alike(a: &serde_json::Value, b: &serde_json::Value) -> bool {
+    use serde_json::Value::{Array, Number, Object};
+    match (a, b) {
+        (Number(x), Number(y)) => (x.as_f64().unwrap() - y.as_f64().unwrap()).abs() < 2e-3,
+        (Array(x), Array(y)) => x.len() == y.len() && x.iter().zip(y).all(|(x, y)| alike(x, y)),
+        (Object(x), Object(y)) => {
+            x.len() == y.len() && x.iter().all(|(k, v)| y.get(k).is_some_and(|w| alike(v, w)))
+        }
+        _ => a == b,
+    }
+}
+
+/// The screen's tests draw from answers kept in a file. They must be what is really said here.
+/// `FIXTURE=write` writes them again, for the specs the file lists.
+#[test]
+fn the_screen_tests_use_real_answers() {
+    use serde_json::{Value, json};
+    let path = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/ui/src/draft/views.fixture.json"
+    );
+    let kept: Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+    let specs = kept["specs"].as_array().unwrap();
+    let ask = |which: &str, pins: &[Vec<String>]| -> Value {
+        let views: Vec<Value> = (0..specs.len())
+            .map(|i| json!({"spec": specs[i], "pins": pins.get(i).cloned().unwrap_or_default()}))
+            .collect();
+        let m = model(kept["models"][which].as_str().unwrap());
+        call(&m, &json!({"do": "views", "views": views})).unwrap()
+    };
+    let before = ask("before", &[]);
+    let pins: Vec<Vec<String>> = before["views"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| {
+            let l = v["pins"].as_array().into_iter().flatten();
+            l.map(|p| p["n"].as_str().unwrap().to_string()).collect()
+        })
+        .collect();
+    let now = json!({"models": kept["models"], "specs": specs, "before": before, "after": ask("after", &pins)});
+    if std::env::var("FIXTURE").is_ok_and(|v| v == "write") {
+        std::fs::write(path, format!("{now}\n")).unwrap();
+        return;
+    }
+    // Which build wrote the stamp does not matter, only that the two models differ.
+    for k in ["before", "after"] {
+        assert!(alike(&now[k]["parts"], &kept[k]["parts"]), "parts {k}");
+        for (i, (a, b)) in now[k]["views"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .zip(kept[k]["views"].as_array().unwrap())
+            .enumerate()
+        {
+            assert!(
+                alike(a, b),
+                "view {i} {k}: run with FIXTURE=write if this is meant"
+            );
+        }
+    }
+}

@@ -10,13 +10,15 @@ export const toScreen = (v: Eye, p: P): P => [(p[0] - v.x) * v.k + v.ox, -(p[1] 
 export const toWorld = (v: Eye, p: P): P => [(p[0] - v.ox) / v.k + v.x, -(p[1] - v.oy) / v.k + v.y];
 /** `mm`: pixels to a millimetre of paper, for true line weights. */
 export type Pen = { dark: boolean; color?: string; wide?: number; alpha?: number; mm?: number };
-type Part = { e: Ent; line: Path2D | null; fill: Path2D | null; text?: G.Words };
+/** Notes and sizes have plain lines, whatever their layer. */
+export const NO_DASH = new Set<Ent["t"]>(["hatch", "dim", "sym", "table"]);
+type Part = { e: Ent; line: Path2D | null; fill: Path2D | null; words: G.Words[] };
 
 const traced = new WeakMap<Ent, { k: number; from: readonly unknown[]; parts: Part[] }>();
 function trace(list: P[][], close: boolean) { if (!list.length) return null; const p = new Path2D(); for (const l of list) { for (let i = 0; i < l.length; i++) if (i) p.lineTo(l[i][0], l[i][1]); else p.moveTo(l[i][0], l[i][1]); if (close) p.closePath(); } return p; }
 function parts(E: Engine, e: Ent, zoom: number): Part[] {
   const d = E.doc, k = 2 ** Math.round(Math.log2(zoom)), old = traced.get(e), from = [d.blocks, d.dims, d.ptype, d.psize]; if (old && old.k === k && old.from.every((x, i) => x === from[i])) return old.parts;
-  const made = G.draw(e, d.blocks, 0.06 / k, d).map((x) => ({ e: x.ent, line: trace(x.lines, false), fill: trace(x.fills, true), text: x.text }));
+  const made = G.draw(e, d.blocks, 0.06 / k, d).map((x) => ({ e: x.ent, line: trace(x.lines, false), fill: trace(x.fills, true), words: G.wordsOf(x) }));
   traced.set(e, { k, from, parts: made }); return made;
 }
 /** Black and white swap with the background; other colours are deepened on a light one. */
@@ -32,14 +34,15 @@ export function put(g: CanvasRenderingContext2D, E: Engine, e: Ent, v: Eye, o: P
     g.globalAlpha *= 0.6; g.strokeStyle = o.color ?? shade(e.color ?? layer.color, o.dark); g.lineWidth = o.wide ?? 1; g.beginPath(); g.moveTo(...a); g.lineTo(...b); g.stroke(); g.globalAlpha = 1; return;
   }
   for (const p of parts(E, e, v.k)) {
-    const l = p.e.layer === e.layer ? layer : E.layerOf(p.e), col = o.color ?? shade(p.e.color ?? l.color, o.dark), scale = D.ltscale * (p.e.lts ?? 1), dash = p.e.t === "hatch" || p.e.t === "dim" ? [] : (LTYPES[p.e.ltype ?? l.ltype] ?? []), fine = dash.length > 0 && Math.max(...dash) * scale * v.k > 2.5;
+    const l = p.e.layer === e.layer ? layer : E.layerOf(p.e); if (!l.on || l.frozen) continue;
+    const col = o.color ?? shade(p.e.color ?? l.color, o.dark), scale = D.ltscale * (p.e.lts ?? 1), dash = NO_DASH.has(p.e.t) ? [] : (LTYPES[p.e.ltype ?? l.ltype] ?? []), fine = dash.length > 0 && Math.max(...dash) * scale * v.k > 2.5;
     if (p.line || p.fill) {
       g.setTransform(r * v.k, 0, 0, -r * v.k, r * (v.ox - v.x * v.k), r * (v.oy + v.y * v.k));
       if (p.fill) { g.fillStyle = col; if (p.e.t === "hatch") g.globalAlpha *= 0.35; g.fill(p.fill, "evenodd"); g.globalAlpha = o.alpha ?? 1; }
       if (p.line) { g.strokeStyle = col; g.lineJoin = "round"; g.lineCap = fine ? "butt" : "round"; g.lineWidth = (p.e.t === "hatch" ? 0.8 + (o.wide ?? 0) : weight(p.e.lw ?? l.lw)) / v.k; if (fine) g.setLineDash(dash.map((n) => n * scale)); g.stroke(p.line); if (fine) g.setLineDash([]); }
       g.setTransform(r, 0, 0, r, 0, 0);
     }
-    if (p.text && p.text.h * v.k > 1.5) words(g, p.text, v, col);
+    for (const t of p.words) if (t.h * v.k > 1.5) words(g, t, v, col);
   }
   g.globalAlpha = 1;
 }
