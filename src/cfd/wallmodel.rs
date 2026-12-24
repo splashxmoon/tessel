@@ -26,7 +26,6 @@
 
 use super::{C, Level, Q, VEL, W, opposite};
 use rayon::prelude::*;
-use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
 
 const KAPPA: f64 = 0.41;
 const VAN_DRIEST: f64 = 26.0;
@@ -43,10 +42,6 @@ const SHAPE_GONE: f64 = 3.55;
 /// The share of the wind's push below which the air beside the wall belongs
 /// to a wake. Chosen on the wings at 8 degrees and the sphere at a million.
 const WAKE: f64 = 0.1;
-/// The least share of the eddy viscosity kept beside the wall. With none, a
-/// ripple from cell to cell grows over some ten body lengths in smooth flow;
-/// a tenth stopped it on the wings, this leaves a margin.
-const FLOOR: f32 = 0.25;
 /// How far out the speed is read, in cells.
 const OUT: f32 = 2.5;
 
@@ -71,8 +66,6 @@ struct Cell {
     drag: f32,
     /// 1 where the model rules, 0 where the wall holds the air.
     free: f32,
-    /// 1 where the air is still arriving, 0 past the front.
-    front: f32,
 }
 
 /// What is carried along the skin.
@@ -104,11 +97,6 @@ pub(super) struct Skin {
     near: Vec<Vec<(u32, [f32; 3])>>,
     mean: Vec<[f64; 4]>,
     records: Vec<Record>,
-    /// The mean strain in each cell, as bits. Only the thread that works out
-    /// the cell's slab touches it.
-    strain: Vec<AtomicU32>,
-    /// The share of each step in that mean.
-    slow: f32,
     seen: usize,
     viscosity: f64,
     transition: f64,
@@ -201,9 +189,6 @@ impl Skin {
             near,
             mean: vec![[0.0; 4]; count],
             records: vec![Record::default(); count],
-            strain: (0..count).map(|_| Default::default()).collect(),
-            // Half a body length.
-            slow: level.speed / (0.25 * longest as f32),
             seen: 0,
             viscosity,
             transition,
@@ -225,7 +210,6 @@ impl Skin {
         [x, y, z]: [usize; 3],
         next: &mut usize,
         f: &mut [[f32; B]; Q],
-        held: &mut [f32; B],
     ) -> [f64; 9] {
         let mut force = [0.0f64; 9];
         let [nx, ny, _] = level.n;
@@ -238,40 +222,6 @@ impl Skin {
                 continue;
             }
             let k = c.x as usize - x;
-            // Eddy viscosity only for strain beyond the mean: the shear-improved
-            // model of Leveque, Toschi, Shao and Bertoglio (2007). The steady
-            // strain beside the wall is the model's own business. Where the
-            // air is still arriving the strain is steady too, but there it
-            // is the flow's, and without any eddy viscosity thin noses blow up.
-            let kept = &self.strain[self.base[z] + *next - 1];
-            let now = {
-                let g = |i: usize| f[i][k];
-                let dr: f32 = (0..Q).map(g).sum();
-                let j = [
-                    g(1) - g(2) + g(7) - g(8) + g(9) - g(10) + g(11) - g(12) + g(13) - g(14),
-                    g(3) - g(4) + g(7) - g(8) - g(9) + g(10) + g(15) - g(16) + g(17) - g(18),
-                    g(5) - g(6) + g(11) - g(12) - g(13) + g(14) + g(15) - g(16) - g(17) + g(18),
-                ];
-                let mut p = [
-                    g(1) + g(2) + g(7) + g(8) + g(9) + g(10) + g(11) + g(12) + g(13) + g(14),
-                    g(3) + g(4) + g(7) + g(8) + g(9) + g(10) + g(15) + g(16) + g(17) + g(18),
-                    g(5) + g(6) + g(11) + g(12) + g(13) + g(14) + g(15) + g(16) + g(17) + g(18),
-                ];
-                for a in 0..3 {
-                    p[a] -= dr / 3.0 + j[a] * j[a];
-                }
-                let mean = (p[0] + p[1] + p[2]) / 3.0;
-                let xy = g(7) + g(8) - g(9) - g(10) - j[0] * j[1];
-                let xz = g(11) + g(12) - g(13) - g(14) - j[0] * j[2];
-                let yz = g(15) + g(16) - g(17) - g(18) - j[1] * j[2];
-                (p.iter().map(|v| (v - mean).powi(2)).sum::<f32>()
-                    + 2.0 * (xy * xy + xz * xz + yz * yz))
-                    .sqrt()
-            };
-            let mean = f32::from_bits(kept.load(Relaxed));
-            kept.store((mean + self.slow * (now - mean)).to_bits(), Relaxed);
-            let beyond = (1.0 - mean / now.max(1e-12)).max(0.0);
-            held[k] = 1.0 - c.free + c.free * beyond.max(c.front).max(FLOOR);
             let here = z * level.slab() + y * nx + c.x as usize;
             let links = &level.links[z][c.first as usize..(c.first + c.count) as usize];
             let read = |at: usize| [0, 1, 2].map(|a| src[at + (VEL + a) * plane]);
@@ -545,7 +495,6 @@ impl Skin {
                 } else {
                     hold
                 };
-                c.front = (cp[i] / FRONT).clamp(0.0, 1.0) as f32;
                 let rules = left > WAKE && gone < 0.5;
                 c.free += 0.3 * (rules as u8 as f32 - c.free);
                 if c.free < 0.01 {
@@ -691,7 +640,6 @@ fn cell(
             height: height.max(0.5),
             drag: 0.0,
             free: 0.0,
-            front: 1.0,
         });
     }
     None

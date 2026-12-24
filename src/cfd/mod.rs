@@ -921,10 +921,8 @@ impl Level {
                         }
                     }
                 }
-                // 1 where the wall holds the air, 0 where the model rules.
-                let mut held = [1.0f32; B];
                 if touching && let Some(wall) = &self.wall {
-                    let add = wall.slide(self, src, [x, y, z], &mut wall_cell, &mut f, &mut held);
+                    let add = wall.slide(self, src, [x, y, z], &mut wall_cell, &mut f);
                     for k in 0..9 {
                         force[k] += add[k];
                     }
@@ -937,7 +935,7 @@ impl Level {
                     for k in 0..B {
                         if touches[k] {
                             tau[k] += 3.0 * nut[k];
-                            les[k] = WALL_SHARE * self.les * held[k];
+                            les[k] = WALL_SHARE * self.les;
                         }
                     }
                 }
