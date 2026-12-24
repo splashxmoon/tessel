@@ -30,6 +30,17 @@ export function newSheet(doc: Doc, show: G.Box | null): Sheet {
 export const toPaper = (v: Port, p: P): P => [v.x + v.w / 2 + (p[0] - v.at[0]) * v.k, v.y + v.h / 2 + (p[1] - v.at[1]) * v.k];
 export const toModel = (v: Port, p: P): P => [v.at[0] + (p[0] - v.x - v.w / 2) / v.k, v.at[1] + (p[1] - v.y - v.h / 2) / v.k];
 export const portBox = (v: Port): G.Box => [v.x, v.y, v.x + v.w, v.y + v.h];
+/** The views of the model a sheet shows, each with its real scale on the paper: the scale it is drawn at times that of the window. */
+export function shownViews(s: Sheet, doc: Doc): { name: string; scale: number; detail: boolean }[] {
+  return s.ports.flatMap((p) => doc.ents.flatMap((e) => {
+    const b = e.t === "insert" ? doc.blocks[e.name] : undefined, v = b?.view; if (e.t !== "insert" || !b || !v) return [];
+    const [x, y] = toPaper(p, G.go(G.placed(e, b.base), [(v.box[0] + v.box[2]) / 2, (v.box[1] + v.box[3]) / 2])), w = portBox(p); return x < w[0] || x > w[2] || y < w[1] || y > w[3] ? [] : [{ name: e.name, scale: +(v.k * e.scale * p.k).toPrecision(6), detail: v.kind === "detail" }];
+  }));
+}
+/** The scale for the title block. Details say their own. */
+export function sheetScale(s: Sheet, doc: Doc): string {
+  const l = shownViews(s, doc), main = l.filter((v) => !v.detail), all = [...new Set(l.length ? (main.length ? main : l).map((v) => sayScale(v.scale)) : s.ports.map((p) => sayScale(p.k / UNIT_MM[doc.units.unit])))]; return all.length > 1 ? "As shown" : (all[0] ?? "");
+}
 /** The border and title block. Thick lines come first. */
 export function frame(s: Sheet, doc: Doc): { thick: P[][]; thin: P[][]; words: G.Words[] } {
   const [W, H] = size(s), ring = (a: number, b: number, c: number, d: number): P[] => [[a, b], [c, b], [c, d], [a, d], [a, b]], out = { thick: [ring(EDGE, EDGE, W - EDGE, H - EDGE)], thin: [] as P[][], words: [] as G.Words[] };
@@ -41,12 +52,12 @@ export function frame(s: Sheet, doc: Doc): { thick: P[][]; thin: P[][]; words: G
   }
   if (doc.std) notes(s, doc, ring, out, say);
   if (!s.block) return out;
-  const w = blockW(s), x0 = W - EDGE - w, y0 = EDGE, n = doc.sheets.indexOf(s) + 1, scale = [...new Set(s.ports.map((p) => sayScale(p.k / UNIT_MM[doc.units.unit])))];
+  const w = blockW(s), x0 = W - EDGE - w, y0 = EDGE, n = doc.sheets.indexOf(s) + 1;
   out.thick.push(ring(x0, y0, x0 + w, y0 + BLOCK_H));
   const rows: [number, [string, string, number][]][] = [
     [14, [["Title", s.title.Title ?? "", 0.6], ["Company", s.title.Company ?? "", 0.4]]],
     [11, [["Drawn by", s.title["Drawn by"] ?? "", 0.22], ["Checked by", s.title["Checked by"] ?? "", 0.22], ["Date", s.title.Date ?? "", 0.2], ["Material", s.title.Material ?? "", 0.36]]],
-    [11, [["Number", s.title.Number ?? "", 0.34], ["Revision", s.title.Revision ?? "", 0.14], ["Scale", scale.length > 1 ? "As shown" : (scale[0] ?? ""), 0.18], ["Size", s.paper, 0.14], ["Sheet", `${n || 1} of ${Math.max(1, doc.sheets.length)}`, 0.2]]],
+    [11, [["Number", s.title.Number ?? "", 0.34], ["Revision", s.title.Revision ?? "", 0.14], ["Scale", sheetScale(s, doc), 0.18], ["Size", s.paper, 0.14], ["Sheet", `${n || 1} of ${Math.max(1, doc.sheets.length)}`, 0.2]]],
   ];
   let y = y0 + BLOCK_H;
   for (const [h, cells] of rows) {

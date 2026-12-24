@@ -253,6 +253,21 @@ fn half_and_offset_sections_cut_only_where_the_line_says() {
         "{:?}",
         v.lines
     );
+    // A hole that is cut away takes its centre line with it.
+    let centres = |cut| {
+        let v = draw(
+            &plate,
+            &Spec {
+                cut,
+                ..Spec::looking(FRONT.0, FRONT.1)
+            },
+        );
+        count(&v, Ink::Centre)
+    };
+    assert_eq!(centres(None), 2);
+    assert_eq!(centres(cut(&[(0.0, Some(0.0))])), 1);
+    assert_eq!(centres(cut(&[(0.0, Some(15.0))])), 2);
+    assert_eq!(centres(cut(&[(0.0, None), (0.0, Some(0.0))])), 2);
     // A part can be left whole.
     let two = model(
         "part(\"shell\", cylinder(10, 50) - cylinder(6, 60).move(0, 0, -5)); part(\"pin\", cylinder(5, 60))",

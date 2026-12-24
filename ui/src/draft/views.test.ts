@@ -59,6 +59,10 @@ test("full, half and offset sections have the area the formula gives", () => {
   run(e, `VIEWSECTION V1 O ${at(-45, 0)} ${at(5, 0)} ${at(5, 15)} ${at(45, 15)} ; ${at(0, -210)}`); near(area(e, 4), whole - 8 * 10, 0.5); assert.equal(view(e, 4).v.path!.length, 4);
   run(e, `VIEWSECTION V1 F ${at(-20, -30)} ${at(-20, 30)} ${at(90, 0)}`); near(area(e, 5), 50 * 20 - 6 * 14 - 12 * 6 + 2 * 8 * 15, 0.5); near(view(e, 5).i.at[1], view(e, 1).i.at[1]);
 });
+test("a detail stays where it was put when its hole moves", async () => {
+  const { e, now } = board("DRAFTSTD ASME T\nVIEWBASE T 0,0"), { at } = view(e, 1); run(e, `VIEWDETAIL V1 ${at(25, 15)} 12 4 200,0`); assert.equal(view(e, 2).at(25, 15), "200.000000,0.000000");
+  now.which = "after"; await refresh(e); assert.equal(view(e, 2).at(35, 15), "200.000000,0.000000");
+});
 test("a detail is larger but its sizes stay true, and a broken view keeps the full length", () => {
   const { e } = board("VIEWBASE T 0,0"), { at } = view(e, 1); run(e, `VIEWDETAIL V1 ${at(25, 15)} 12 4 200,0`); const d = view(e, 2); near(d.v.k, 4); run(e, `DDI ${d.at(29, 15)} ${d.at(33, 21)}`); near(G.measure(last(e, "dim")), 8); assert.equal(G.dimLabel(last(e, "dim")), "⌀8");
   run(e, `VIEWBREAK V1 ${at(-10, 0)} ${at(14, 0)}`); const b = view(e, 1); assert.ok(b.v.box[2] - b.v.box[0] < 65); run(e, `DLI ${b.at(-40, -25)} ${b.at(40, -25)} ${b.at(0, -45)}`); near(G.measure(last(e, "dim")), 80);
@@ -98,4 +102,12 @@ test("frames that make no sense are refused in plain words", () => {
 test("a sheet says its rules, its tolerances and its revisions, on every paper", () => {
   const { e } = board("DRAFTSTD ASME T\nGENTOL\nISO 2768-m\nREC 0,0 80,50\nLO N"); run(e, "REVISION\nA\nFirst issue\nRJ"); run(e, "REVISION\n;\nHole moved\nRJ");
   for (const p of ["A4 P", "A4 L", "A3 L", "A0 L"]) { run(e, `PAGESETUP ${p} Y`); const s = e.doc.sheets[0], f = frame(s, e.doc), [W, H] = size(s), t = f.words.map((w) => w.text); assert.ok(t.includes("Hole moved") && t.includes("B") && t.some((x) => x.includes("ISO 2768-m")) && t.some((x) => x.includes("ASME")) && t.includes("Third angle"), t.join("|")); for (const l of [...f.thick, ...f.thin]) for (const q of l) assert.ok(q[0] >= 0 && q[1] >= 0 && q[0] <= W && q[1] <= H, `${p}: ${q}`); }
+});
+test("captions and the title block give the scale on the paper", () => {
+  const { e } = board("VIEWBASE SC 2:1 T 0,0"), { at } = view(e, 1); run(e, `VIEWDETAIL V1 ${at(25, 15)} 24 4 300,0`);
+  const says = (n: number) => { const b = e.doc.blocks[`*V${n}`]; return b.ents.slice(b.view!.n).flatMap((x) => (x.t === "text" && x.text.startsWith("SCALE") ? [x.text] : [])).join(); }, title = () => { const w = frame(e.doc.sheets[0], e.doc).words, i = w.findIndex((x) => x.text === "Scale"); return w[i + 1].text; };
+  assert.deepEqual([says(1), says(2)], ["SCALE 2:1", "SCALE 4:1"]);
+  run(e, "LO N\nVPSCALE 1:2"); assert.deepEqual([says(1), says(2), title()], ["SCALE 1:1", "SCALE 2:1", "1:1"]);
+  run(e, "VPSCALE 1:4"); assert.deepEqual([says(1), says(2), title()], ["SCALE 1:2", "SCALE 1:1", "1:2"]);
+  run(e, "UNDO\nUNDO\nUNDO"); assert.equal(says(1), "SCALE 2:1");
 });

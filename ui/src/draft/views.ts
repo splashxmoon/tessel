@@ -2,6 +2,7 @@
 import { layer, UNIT_MM, type Doc, type Engine, type Unit } from "./commands.ts";
 import * as G from "./geom.ts";
 import type { Blocks, Ent, P, Shape, Tie } from "./geom.ts";
+import { sayScale, shownViews } from "./sheet.ts";
 import { settle } from "./tables.ts";
 
 export type V3 = [number, number, number];
@@ -123,7 +124,9 @@ function trimmings(name: string, d: Doc, h: number): Ent[] {
     }
   }
   if (w.tags) for (const { tag, hole } of holeTags(w)) { const r = Math.max(hole.d, hole.bore?.[0] ?? 0, hole.sink?.[0] ?? 0) / 2; words(tag, G.add(at(hole.at), G.polar([0, 0], Math.PI / 4, r * w.k + h * 0.9))); }
-  const mid = (w.box[0] + w.box[2]) / 2, said = w.kind === "section" ? `SECTION ${w.letter}-${w.letter}` : w.kind === "detail" ? `DETAIL ${w.letter}` : "", more = w.scale !== 1 ? `SCALE ${w.scale > 1 ? `${G.fmt(w.scale, 3)}:1` : `1:${G.fmt(1 / w.scale, 3)}`}` : ""; let y = low - h * 2.5;
+  const mid = (w.box[0] + w.box[2]) / 2, said = w.kind === "section" ? `SECTION ${w.letter}-${w.letter}` : w.kind === "detail" ? `DETAIL ${w.letter}` : "", 
+    // On a sheet it is the scale on the paper that counts. A view at full size says so only beside others that are not.
+    sheets = d.sheets.map((s) => shownViews(s, d)).filter((l) => l.some((x) => x.name === name)), real = sheets.length ? [...new Set(sheets.flat().filter((x) => x.name === name).map((x) => x.scale))] : [w.scale], more = real.some((s) => s !== 1) || sheets.some((l) => l.some((x) => x.scale !== 1)) ? `SCALE ${real.map(sayScale).join(" AND ")}` : ""; let y = low - h * 2.5;
   for (const s of [said, more]) if (s) { words(s, [mid, y]); y -= h * 1.7; } if (w.late) words(`OUT OF DATE: ${w.late}`, [mid, y], { color: "#e8635a" }); return out;
 }
 /** Labels and cutting lines follow what is drawn. Gives back the same drawing when nothing differs. */
@@ -178,7 +181,8 @@ export function renew(d: Doc, list: string[], got: Answer, change: Record<string
   const ents = d.ents.map((e0): Ent => {
     // A size that holds on to nothing cannot follow, so it is not to be trusted any more.
     const e = e0.t === "dim" && !e0.lost && loose(e0) && changed(e0.from!) ? (lost++, { ...e0, lost: true }) : e0;
-    if (moved.has(e.id)) return { ...e };
+    // A detail stays where it was put on the paper, though what it shows has moved on the part.
+    if (moved.has(e.id) && e.t === "insert") { const was = d.blocks[e.name], a = was.view!.spec.circle, b = blocks[e.name].view!.spec.circle; if (!a || !b || (a[0] === b[0] && a[1] === b[1])) return { ...e }; const m = G.placed(e, was.base), go = (c: number[]) => G.go(m, G.mul([c[0], c[1]], was.view!.k)); return { ...e, at: G.add(e.at, G.sub(go(a), go(b))) }; }
     if (e.t === "table" && e.of?.k === "holes" && e.of.pin) { const t = follow([e.of.view, `v|${e.of.pin}`]); return { ...e, of: { ...e.of, pin: t ? t[1].slice(2) : undefined } }; }
     if (!("tie" in e) || !e.tie || e.t === "hatch") return e; let gone = false, same = true; const tie: Record<string, Tie> = {};
     for (const [k, t] of Object.entries(e.tie) as [string, Tie | undefined][]) { if (!t) continue; const n = follow(t); if (n) tie[k] = n; else gone = true; if (n !== t && (!n || n[1] !== t[1])) same = false; }

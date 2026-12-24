@@ -686,7 +686,12 @@ pub fn view(m: &Model, prep: &Prep, spec: &Spec, old: &[String]) -> Result<View,
     out.lines.extend(breaks);
     let rounds = prep.rounds(m);
     if spec.centre {
-        let l = centres(rounds, &shown, &eye, &windows, size);
+        let l = centres(rounds, &shown, &eye, &windows, size, &|part, r| {
+            let cut = knife
+                .as_ref()
+                .filter(|_| !spec.whole.contains(&prep.names[part]));
+            cut.is_some_and(|k| k.takes(r.from, r.to, r.diameter / 2.0))
+        });
         if l.len() > 1000 {
             out.notes
                 .push("There are too many holes for centre lines.".into());
@@ -948,11 +953,12 @@ fn centres(
     eye: &Eye,
     windows: &[Window],
     size: f64,
+    gone: &dyn Fn(usize, &Round) -> bool,
 ) -> Vec<Line> {
     let mut marks: Vec<(P2, f64, usize)> = Vec::new();
     let mut axes: Vec<(P2, P2, usize)> = Vec::new();
     for part in shown {
-        for r in &rounds[*part] {
+        for r in rounds[*part].iter().filter(|r| !gone(*part, r)) {
             let (a, b) = (eye.see(r.from), eye.see(r.to));
             let d = [b[0] - a[0], b[1] - a[1]];
             let l = d[0].hypot(d[1]);

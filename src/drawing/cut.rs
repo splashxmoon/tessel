@@ -2,7 +2,7 @@
 use super::P3;
 use super::fit::P2;
 use super::hide::Eye;
-use super::vec::{add, cross, dot, mul, sub};
+use super::vec::{add, cross, dot, mul, sub, unit};
 use crate::mesh::Mesh;
 use manifold_rust::linalg::{Mat3x4, Vec2, Vec3};
 use manifold_rust::manifold::Manifold;
@@ -112,6 +112,23 @@ impl Knife {
 
     pub fn cut(&self, m: &Manifold) -> Manifold {
         m.difference(&self.body)
+    }
+
+    /// Whether a round shape lies wholly in what the cut takes away.
+    pub fn takes(&self, from: P3, to: P3, r: f64) -> bool {
+        let axis = unit(sub(to, from));
+        let range = |d: P3| {
+            let (a, b) = (dot(from, d), dot(to, d));
+            let wide = r * (1.0 - dot(axis, d).powi(2)).max(0.0).sqrt();
+            (a.min(b) - wide, a.max(b) + wide)
+        };
+        let (a, b) = range(self.along);
+        let near = range(self.to).0;
+        let taken: f64 = (self.flats.iter())
+            .filter(|(_, _, deep)| near > deep - 1e-3)
+            .map(|(s, e, _)| (e.min(b) - s.max(a)).max(0.0))
+            .sum();
+        taken > b - a - 1e-3
     }
 
     /// A step in the cutting line is not shown on the section.
