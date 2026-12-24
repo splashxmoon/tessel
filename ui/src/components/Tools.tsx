@@ -246,10 +246,10 @@ const plainly = (e: string) => cap(e.replace(/^Runtime error: /, "").replace(/ \
 export function Ribbon({ t, locked }: { t: Tools; locked: boolean }) {
   const groups: T.Group[] = ["Create", "Shape", "Combine", "Arrange"];
   return (
-    <RibbonBar label="Tools" counts={[AIMS.length, ...groups.map((g) => T.TOOLS.filter((x) => x.group === g).length)]}>
+    <RibbonBar label="Tools" counts={[AIMS.length, ...groups.map((g) => T.TOOLS.filter((x) => x.group === g).length + (g === "Create" ? 1 : 0))]}>
       <div role="group" aria-label="Choose"><div>{AIMS.map(([a, name, icon, about]) => <Tooltip key={a} content={`Choose ${name.toLowerCase()}: ${about.toLowerCase()}`} shortcut={{ part: undefined, piece: "C", face: undefined, edge: "E" }[a]}><IconButton icon={Icons[icon as "cube"]} label={`Choose ${name.toLowerCase()}`} size="sm" pressed={!t.tool && t.aim === a} disabled={locked} onClick={() => { if (t.tool) t.close(); t.setAim(a); }} /></Tooltip>)}</div><span>Choose</span></div>
       {groups.map((g) => (
-        <div key={g} role="group" aria-label={g}><div>{T.TOOLS.filter((x) => x.group === g).map((x) => (
+        <div key={g} role="group" aria-label={g}><div>{g === "Create" && <Tooltip content="Sketch: draw on a plane or a flat face" shortcut="SK"><IconButton icon={Icons.pen} label="Sketch" size="sm" disabled={locked} onClick={() => t.start("SKETCH")} /></Tooltip>}{T.TOOLS.filter((x) => x.group === g).map((x) => (
           <Tooltip key={x.id} content={`${x.label}: ${x.about.charAt(0).toLowerCase()}${x.about.slice(1)}`} shortcut={x.short[0] ?? x.id}><IconButton icon={Icons[x.icon as "cube"]} label={x.label} size="sm" pressed={t.tool?.id === x.id} disabled={locked} onClick={() => (t.tool?.id === x.id ? t.close() : t.start(x.id))} /></Tooltip>
         ))}</div><span>{g}</span></div>
       ))}
