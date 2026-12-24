@@ -500,3 +500,41 @@ fn flats_seen_from_their_edge_and_long_bevels_keep_their_lines() {
         top.lines
     );
 }
+
+/// The drafting board keeps its own copy of the ISO 286 tables. It must say
+/// what the script's `iso_fit` says.
+#[test]
+fn the_drawing_and_the_script_use_the_same_fit_tables() {
+    let src = include_str!("../ui/src/draft/fits.ts");
+    let row = |block: &str, key: &str| -> Vec<f64> {
+        let body = &src[src.find(block).expect(block)..];
+        let at = body.find(&format!("\n  {key}: [")).expect(key);
+        let line = &body[at + 1..];
+        let line = &line[line.find('[').unwrap() + 1..line.find(']').unwrap()];
+        line.split(',').map(|n| n.trim().parse().unwrap()).collect()
+    };
+    let sizes = [
+        3., 6., 10., 18., 30., 50., 80., 120., 180., 250., 315., 400., 500.,
+    ];
+    let mut checked = 0;
+    for (i, &size) in sizes.iter().enumerate() {
+        for grade in 5..=11 {
+            let it = row("export const IT:", &grade.to_string())[i];
+            for letter in ["d", "e", "f", "g", "h", "k", "m", "n", "p"] {
+                let dev = row("export const SHAFT:", letter)[i];
+                let (lo, hi) = match letter {
+                    "k" if grade > 7 => (0.0, it),
+                    "k" | "m" | "n" | "p" => (dev, dev + it),
+                    _ => (dev - it, dev),
+                };
+                let z = tessel::engineering::zone(&format!("{letter}{grade}"), size).unwrap();
+                assert!(
+                    (z.0 - lo / 1000.0).abs() < 1e-9 && (z.1 - hi / 1000.0).abs() < 1e-9,
+                    "{letter}{grade} on {size}: {z:?}, not {lo}, {hi}"
+                );
+                checked += 1;
+            }
+        }
+    }
+    assert_eq!(checked, 13 * 7 * 9);
+}
