@@ -60,7 +60,7 @@ fn check(src: &str, s: &Settings, wind: Option<Wind>) -> (Report, Field) {
         .iter()
         .map(|load| match load {
             Load::Force { newtons, .. } => size(newtons.map(|v| v as f64)),
-            Load::Weight { .. } => 0.0,
+            _ => 0.0,
         })
         .sum();
     let off = size([0, 1, 2].map(|k| r.held_n[k] + r.load_n[k]));
@@ -517,11 +517,10 @@ fn a_hole_raises_the_stress_threefold() {
     };
     let far = 400.0 / (40.0 * 4.0);
     let mut before = 0.0;
-    // 8 and 24 cells across the hole. The stress is read in the middle of a
-    // cell, half a cell in from the hole's edge, where it has already fallen
-    // off: to 2.44 and 2.86 times by the textbook. So it reads low, less so
-    // with finer cells: 2.45 and 2.98 times.
-    for (cells, allowed) in [(100, 0.25), (300, 0.08)] {
+    // 8 and 24 cells across the hole. The stress is read on the hole's true
+    // edge, from a straight-line fit through the cells about it: 2.66 and
+    // 3.15 times.
+    for (cells, allowed) in [(100, 0.18), (300, 0.03)] {
         let s = settings(cells, vec![hold.clone()], vec![pull.clone()]);
         let (r, _) = check("box(100, 40, 4) - cylinder(4, 10).move(0, 0, -3)", &s, None);
         let raised = r.max_stress_mpa / far;
@@ -530,7 +529,7 @@ fn a_hole_raises_the_stress_threefold() {
             (raised / textbook - 1.0) * 100.0
         );
         assert!(off(raised, textbook) < allowed, "{raised}");
-        assert!(raised > before && raised < textbook);
+        assert!(raised > before);
         before = raised;
         // It is at the side of the hole, not at its front or back.
         let at = r.max_stress_at;
@@ -540,5 +539,76 @@ fn a_hole_raises_the_stress_threefold() {
         );
         // The plate is PLA, which gives at 30 MPa across its layers.
         assert!(off(r.safety, 30.0 / r.max_stress_mpa) < 1e-9);
+    }
+}
+
+/// How far the end of a bar 100 mm long goes down for 10 N, by bending and by
+/// shear.
+fn droop(s: &Settings, inertia: f64, sheared: f64) -> f64 {
+    let stiffness = s.material.stiffness_mpa;
+    let shear = stiffness / (2.0 * (1.0 + s.material.poisson));
+    10.0 * 100f64.powi(3) / (3.0 * stiffness * inertia) + 10.0 * 100.0 / (shear * sheared)
+}
+
+#[test]
+fn curved_and_slanted_bars_bend_as_the_textbook_says() {
+    let pi = std::f64::consts::PI;
+    // A round bar 10 mm across and a tube 20 mm across with walls of 2 mm,
+    // both lying along x; and the square bar turned 20 degrees about its own
+    // line, so that every side is slanted.
+    let ring = |out: f64, inn: f64| pi / 64.0 * (out.powi(4) - inn.powi(4));
+    let push = Load::Force {
+        at: [60.0, 0.0, 0.0],
+        newtons: [0.0, 0.0, -10.0],
+        spread_mm: 14.2,
+    };
+    let hold = Hold::Box {
+        lo: [-51.0, -20.0, -20.0],
+        hi: [-49.9, 20.0, 20.0],
+    };
+    let cases = [
+        (
+            "cylinder(5, 100).rotate(0, 90, 0).move(-50, 0, 0)",
+            ring(10.0, 0.0),
+            0.9 * pi * 25.0,
+            5.0,
+            [(40, 0.03, 0.04), (80, 0.02, 0.02)],
+        ),
+        (
+            "(cylinder(10, 100) - cylinder(8, 110).move(0, 0, -5)).rotate(0, 90, 0).move(-50, 0, 0)",
+            ring(20.0, 16.0),
+            0.53 * pi * 36.0,
+            10.0,
+            [(50, 0.05, 0.10), (100, 0.03, 0.05)],
+        ),
+        (
+            "box(100, 10, 10).move(0, 0, -5).rotate(20, 0, 0)",
+            10f64.powi(4) / 12.0,
+            100.0 * 5.0 / 6.0,
+            5.0 * (20f64.to_radians().cos() + 20f64.to_radians().sin()),
+            [(40, 0.03, 0.06), (80, 0.02, 0.05)],
+        ),
+    ];
+    for (src, inertia, sheared, far, tries) in cases {
+        for (cells, move_off, stress_off) in tries {
+            let s = settings(cells, vec![hold.clone()], vec![push.clone()]);
+            let (r, f) = check(src, &s, None);
+            let textbook = droop(&s, inertia, sheared);
+            // The most stressed place halfway along.
+            let half = (0..f.dims[2] * f.dims[1])
+                .map(|i| cell(&f, f.dims[0] / 2, i % f.dims[1], i / f.dims[1])[3])
+                .fold(0.0, f64::max);
+            let x = 50.0 - 0.5 * r.cell_mm;
+            let stress = 10.0 * x * far / inertia;
+            println!(
+                "CURVED {cells}: moves {:+.2}%, stress {:+.2}%, {} steps {:.1} s",
+                (r.max_move_mm / textbook - 1.0) * 100.0,
+                (half / stress - 1.0) * 100.0,
+                r.steps,
+                r.seconds
+            );
+            assert!(off(r.max_move_mm, textbook) < move_off);
+            assert!(off(half, stress) < stress_off);
+        }
     }
 }
