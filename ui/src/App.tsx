@@ -27,6 +27,7 @@ import type { DropdownMenuItem } from "@/components/ui/dropdown-menu";
 import { blank, COMMANDS, Engine, type Doc } from "@/draft/commands.ts";
 import { DraftView } from "@/draft/DraftView";
 import { readDxf, toSolid, views, writeDxf } from "@/draft/files.ts";
+import { Sketching, type Session } from "@/sketch/Sketching";
 
 const NEW = `// A new part. Sizes in millimetres.
 let width = param("width", 40.0, 10.0, 120.0);
@@ -122,6 +123,8 @@ export function App() {
   const [engine] = useState(() => new Engine());
   const [, sketched] = useState(0);
   const [plan, setPlan] = useState<string | null>(null);
+  /** The sketch being drawn on a plane or a face: null when there is none, without a session while its plane is chosen. */
+  const [sketchOn, setSketchOn] = useState<{ session: Session | null } | null>(null);
   const host = useRef<HTMLDivElement>(null);
   const view = useRef<Viewport | null>(null);
   const live = useRef({ mode: "design" as Mode, tools: null as Tools | null, menu: (_i: number, _x: number, _y: number) => {}, handle: (_k: Handle, _v: [number, number, number], _d: boolean) => {}, script: "", prefs: DEFAULTS, rev: 0, items: 0, chatRev: 0, field: 0, flowing: false, slicing: false, polling: false, drawn: 0, frame: 0, shown: false, phase: "", name: "Claude", asked: "", line: "", version: "", tested: "", chat: "", newBed: () => {} });
@@ -559,6 +562,8 @@ export function App() {
   const shoot = () => void gather([() => attachPicture(flat ? "Drawing.png" : "View.png", flat ? document.querySelector<HTMLCanvasElement>(".draft-canvas")!.toDataURL() : view.current!.snap(720, 480), true)]);
   const fix = () => { if (error) void ask(`The script does not build. It says: ${error}\nFix it and keep the design as it is.`); };
   const flat = mode === "draft";
+  /** The board with an undo of its own, when one is open. */
+  const board = flat ? engine : (mode === "design" && sketchOn?.session?.engine) || null;
 
   // ---- Changing parts by hand ----
 
@@ -635,6 +640,7 @@ export function App() {
     ZOOM: () => view.current?.fit(), TOP: side("top"), BOTTOM: side("bottom"), FRONT: side("front"), BACK: side("back"), LEFT: side("left"), RIGHT: side("right"), PERSPECTIVE: () => setEyes({ flat: !eyes.flat }),
     FACES: () => tools.setAim("face"), EDGES: () => tools.setAim("edge"), PIECES: () => tools.setAim("piece"), PARTS: () => tools.setAim("part"),
     SAVE: () => void save("script"), OPEN: () => void open(), NEW: newPart, EXPORT: () => void save("3mf"), STL: () => void save("stl"), STEP: () => void save("step"), PRINT: () => setMode("print"),
+    SKETCH: () => (locked ? say("The agent is working on the model. Sketch when it is done, or stop it first.", true) : setSketchOn({ session: null })),
   };
   // Next things to ask for: only what fits the workspace on screen.
   const ideas: Idea[] = error || (flat ? !engine.doc.ents.length : !model?.parts.length) ? [] : flat ? [
@@ -696,7 +702,7 @@ export function App() {
         if (e.code === "KeyB") return go(() => setPanels(e.altKey ? { showRight: !panels.showRight } : { showLeft: !panels.showLeft }));
         if (k === ".") return go(focus);
         if (k === "j") return go(write);
-        if (mode === "draft") return; // the drawing has its own keys
+        if (board) return; // the drawing and the sketch have their own keys
         if (mode === "design" && !typing && model) {
           if (k === "d" && sel.length) return go(() => parts.copies(sel, "copy"));
           if (k === "a") return go(() => setSel(model.parts.map((_, i) => i).filter((i) => !hidden.includes(i))));
@@ -708,9 +714,9 @@ export function App() {
         return;
       }
       // ⌥1 to ⌥9: back to a saved view.
-      const n = e.altKey && !box && !typing && mode !== "draft" ? +(e.code.match(/^Digit([1-9])$/)?.[1] ?? 0) : 0;
+      const n = e.altKey && !box && !typing && !board ? +(e.code.match(/^Digit([1-9])$/)?.[1] ?? 0) : 0;
       if (n && cams[n - 1]) return go(() => view.current?.goTo(cams[n - 1].cam));
-      if (box || typing || mode === "draft") return;
+      if (box || typing || board) return;
       if (mode === "design" && k === "/") return go(() => document.getElementById("command3d")?.focus());
       if (mode === "design" && !e.altKey && !locked && !(el.closest?.("button, a, [role=menu]") && k === "enter")) {
         const t: Record<string, () => void> = {
@@ -752,6 +758,7 @@ export function App() {
     { group: "Do", label: "Slice for printing", icon: Icons.layers, off: !model || locked, run: () => { setMode("print"); void slice(); } },
     { group: "Do", label: "Run the wind tunnel", icon: Icons.wind, words: "airflow cfd drag", off: !model || locked, run: () => { setMode("flow"); void flow(); } },
     { group: "Do", label: "Measure", icon: Icons.ruler, keys: "M", words: "distance", off: mode === "draft", run: () => setEyes({ measure: true }) },
+    { group: "Do", label: "Sketch", icon: Icons.pen, words: "draw plane face constraint rules dimension profile", off: !model || locked, run: () => { setMode("design"); setTimeout(() => acts.SKETCH()); } },
     { group: "Do", label: "Look inside", icon: Icons.cut, keys: "X", words: "section cut", off: mode === "draft", run: () => setEyes({ cutting: !eyes.cutting }) },
     ...TOOLS.map((t) => ({ group: "Design tools", label: t.label, about: t.id, icon: Icons[t.icon as "cube"], words: `${t.about} ${t.short.join(" ")} shape part`, off: !model || locked, run: () => { setMode("design"); setTimeout(() => live.current.tools?.start(t.id)); } })),
     ...([["face", "Choose faces"], ["edge", "Choose edges"], ["piece", "Choose the pieces a part is made of"]] as const).map(([a, label]) => ({ group: "Design tools", label, icon: Icons[a === "piece" ? "pieces" : a], off: !model || locked, run: () => { setMode("design"); tools.setAim(a); } })),
@@ -800,7 +807,7 @@ export function App() {
   const mainAccount = accounts?.find((a) => a.id === "claude:");
 
   return (
-    <div className="app" data-mac={inApp || undefined} data-sizing={sizing || undefined} data-left={panels.showLeft || undefined} data-right={panels.showRight || undefined}
+    <div className="app" data-mac={inApp || undefined} data-sizing={sizing || undefined} data-left={panels.showLeft || undefined} data-right={panels.showRight || undefined} data-sketch={(mode === "design" && !!sketchOn?.session) || undefined}
       style={{ "--left": `${space.left}px`, "--right": `${space.right}px`, "--chat": `${left}px`, "--side": `${right}px` } as React.CSSProperties}>
       <div className="stage" ref={host} style={flat ? { visibility: "hidden" } : undefined} />
       {flat && (
@@ -816,6 +823,8 @@ export function App() {
             say("Added front, top and right views. Edges behind the part show too.");
           })} />
       )}
+      {mode === "design" && sketchOn && model && <Sketching session={sketchOn.session} setSession={(session) => setSketchOn({ session })} script={script} names={model.parts.map((p) => p.name)} reach={Math.hypot(...[0, 1, 2].map((k) => Math.max(Math.abs(model.min[k]), Math.abs(model.max[k])) * 2))}
+        face={tools.spots.findLast((s) => s.kind === "face" && s.flat) ?? null} locked={locked} dark={dark} inset={space} say={say} onDraw={(n) => sketched(-1 - n)} onClose={() => setSketchOn(null)} onChange={(src, label, pick) => { setSketchOn(null); tools.setAim("part"); change(src, label, pick); }} />}
       <div className="drag" data-tauri-drag-region />
       <nav className="top" data-tauri-drag-region="deep">
         <div className="top-start">
@@ -845,8 +854,8 @@ export function App() {
         <SegmentedControl aria-label="Workspace" value={mode} onChange={setMode}
           options={[{ value: "draft", label: "Draft", ariaLabel: "Draft", hint: "Draft", shortcut: "⌘1", icon: Icons.pen }, { value: "design", label: "Design", ariaLabel: "Design", hint: "Design", shortcut: "⌘2", icon: Icons.cube }, { value: "print", label: "Print", ariaLabel: "Print", hint: "Print", shortcut: "⌘3", icon: Icons.layers }, { value: "flow", label: "Airflow", ariaLabel: "Airflow", hint: "Airflow", shortcut: "⌘4", icon: Icons.wind }]} />
         <div className="top-end">
-          <Tooltip content="Undo" shortcut="⌘Z"><IconButton icon={Icons.undo} label="Undo" size="sm" disabled={locked || (flat ? !engine.canUndo : past.at < 1)} onClick={() => (flat ? engine.undo() : travel(-1))} /></Tooltip>
-          <Tooltip content="Redo" shortcut="⇧⌘Z"><IconButton icon={Icons.redo} label="Redo" size="sm" disabled={locked || (flat ? !engine.canRedo : past.at >= past.list.length - 1)} onClick={() => (flat ? engine.redo() : travel(1))} /></Tooltip>
+          <Tooltip content="Undo" shortcut="⌘Z"><IconButton icon={Icons.undo} label="Undo" size="sm" disabled={locked || (board ? !board.canUndo : past.at < 1)} onClick={() => (board ? board.undo() : travel(-1))} /></Tooltip>
+          <Tooltip content="Redo" shortcut="⇧⌘Z"><IconButton icon={Icons.redo} label="Redo" size="sm" disabled={locked || (board ? !board.canRedo : past.at >= past.list.length - 1)} onClick={() => (board ? board.redo() : travel(1))} /></Tooltip>
           <Tooltip content="Search everything" shortcut="⌘K"><IconButton icon={Icons.search} label="Search everything" size="sm" onClick={() => setAsking(true)} /></Tooltip>
           <DropdownMenu aria-label="Settings" align="end" width={220} trigger={({ toggle, triggerProps }) => <Tooltip content="Settings"><IconButton icon={Icons.gear} label="Settings" size="sm" {...triggerProps} onClick={toggle} /></Tooltip>}
             items={[

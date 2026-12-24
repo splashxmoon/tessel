@@ -71,7 +71,7 @@ export function Making({ t, script, sel, locked, onScript }: { t: Tools; script:
             const cut = r.role === "cut", at = t.placed.findIndex((p) => p.id === r.mark.id);
             return (
               <li key={i} data-kind="piece" data-cut={cut || undefined}>
-                <button className="making-row" onClick={() => go(r.mark)}><i>{cut ? Icons.subtract : r.role === "keep" ? Icons.overlap : Icons.join}</i><span>{cap(r.mark.label)}</span><small>{cut ? "cut away" : r.role === "keep" ? "overlap" : ""}{at < 0 && t.placed.length ? " not in use" : ""}</small></button>
+                <button className="making-row" onClick={() => go(r.mark)}><i>{cut ? Icons.subtract : r.role === "keep" ? Icons.overlap : Icons.join}</i><span>{cap(r.mark.label)}</span><small>{cut ? "cut away" : r.role === "keep" ? "overlap" : ""}{at < 0 && t.placed.length && !/^\s*sketch\s*\(/.test(P.textOf(script, r.mark)) ? " not in use" : ""}</small></button>
                 {r.mark.op && !locked && <Tooltip content="Delete"><IconButton className="on-hover" icon={Icons.trash} label={`Delete ${r.mark.label}`} size="sm" onClick={() => t.write(P.without(script, r.mark), `Deleted ${r.mark.label.toLowerCase()}`)} /></Tooltip>}
               </li>
             );

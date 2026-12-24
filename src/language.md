@@ -35,6 +35,26 @@ SKETCHES (flat outlines in x, y, centred on the origin)
   loft([sketch, ...], [z, ...])   blends from one outline to the next; each sketch without holes: subtract a second loft to hollow it
   revolve spins around the vertical axis: sketch x is the radius, sketch y becomes z.
 
+DRAWN SKETCHES (held together by rules; the app opens and edits these by hand, so write them as a plain list)
+  let plate = sketch("top", [
+    line("base", [0, 0], [40, 0]), line("side", [40, 0], [40, 20]), line("back", [40, 20], [0, 0]), circle("hole", [28, 7], 3),
+    coincident("base.end", "side.start"), coincident("side.end", "back.start"), coincident("back.end", "base.start"),
+    fixed("base.start"), horizontal("base"), vertical("side"), length("base", width), length("side", width / 2), radius("hole", 3),
+  ]);
+  part("plate", plate.extrude(5));
+  Where it lies: sketch([...]) in x, y; "top" (x, y), "front" (x, z) or "right" (y, z), also "bottom", "back", "left"; or on a face,
+  sketch([x, y, z], [nx, ny, nz], [...]). .extrude(h) goes the way the plane faces, h < 0 into it; .revolve() spins about its y.
+  Geometry, each with its own name; places are only a start, the rules settle them:
+  point("p", [x, y])   line("a", [x, y], [x, y])   circle("c", [x, y], r)   arc("r", centre, start, end)  runs anticlockwise
+  ellipse("e", centre, tip, other_half_width)   spline("s", [[x, y], ...])  last point = first closes it   guide(line(...))  never an outline
+  Points of them: "a.start", "a.end", "c.centre", "e.tip", "s.p1", "s.p2"; also "origin", "x_axis" and "y_axis"
+  Rules: coincident(p, q)  horizontal(a) or (p, q)  vertical  parallel(a, b)  perpendicular(a, b)  tangent(a, b)  equal(a, b)
+  concentric(a, b)  midpoint(p, a)  symmetric(p, q, line)  collinear(a, b)  fixed(a)  on(p, curve)
+  offset(b, a, d)  shifted(copy, a, dx, dy)  turned(copy, a, centre, deg)
+  Sizes, any number or formula: length("a", v)  distance(p, q, v) or (p, "a", v)  distance_x  distance_y  angle("a", "b", v)  radius  diameter
+  Without a value it only measures. .at([x, y]) after it says where the number is drawn. .free is how many ways are left to move.
+  Closed areas are found by themselves, one inside another is a hole. An open outline or rules that cannot all hold stop the build and are named.
+
 COMBINING AND PLACING SOLIDS (each returns a new solid)
   a + b joins, a - b cuts, a & b keeps the overlap. + and - bind tighter than &, so write (a & b) + c
   .move(x, y, z)  .rotate(x, y, z)  about the ORIGIN, x first, then y, then z: rotate before you move. cylinder(r, h).rotate(0, 90, 0) runs
