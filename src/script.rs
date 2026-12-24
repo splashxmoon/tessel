@@ -20,6 +20,8 @@ use std::time::{Duration, Instant};
 
 #[path = "sketch/lang.rs"]
 pub mod drawn;
+#[path = "features.rs"]
+pub mod features;
 #[path = "kit.rs"]
 mod kit;
 
@@ -154,6 +156,8 @@ pub struct Model {
     pub log: Vec<String>,
     /// How the parts move, when the script says so.
     pub motion: Option<motion::Setup>,
+    /// References, configurations, mates, and whether it was rolled back.
+    pub extra: features::Extra,
 }
 
 type Res<T> = Result<T, Box<EvalAltResult>>;
@@ -1067,6 +1071,7 @@ struct State {
     /// Parts named with what they are made of.
     made: Vec<(String, String)>,
     motion: Option<motion::Setup>,
+    extra: features::Extra,
 }
 
 fn engine(state: Arc<Mutex<State>>, set: HashMap<String, f64>, cancel: Arc<AtomicBool>) -> Engine {
@@ -1107,11 +1112,12 @@ fn engine(state: Arc<Mutex<State>>, set: HashMap<String, f64>, cancel: Arc<Atomi
                         short(hi)
                     ));
                 }
+                let mut st = st.lock().unwrap();
+                let d = features::configured(&st, &set, name)?.unwrap_or(d);
                 let mut v = set.get(name).copied().unwrap_or(d).clamp(lo, hi);
                 if whole {
                     v = v.round();
                 }
-                let mut st = st.lock().unwrap();
                 if !st.params.iter().any(|p| p.name == name) {
                     st.params.push(Param {
                         name: name.into(),
@@ -1234,6 +1240,7 @@ fn engine(state: Arc<Mutex<State>>, set: HashMap<String, f64>, cancel: Arc<Atomi
         st.lock().unwrap().made.push((name.into(), m.name.into()));
         Ok(())
     });
+    features::add(&mut e, &state);
     moving(&mut e, &state);
     // A mark the app puts around a piece to find it in the model again.
     e.register_fn("keep__", |id: i64, d: Dynamic| -> Dynamic {
@@ -1718,7 +1725,11 @@ fn shaping(e: &mut Engine) {
         });
     }
     let drill = |s: &Solid, p: Array, n: Array, k: faces::Drill| -> Res<Solid> {
-        s.keeps(told(faces::drill(&s.0, point(&p)?, point(&n)?, &k))?)
+        let (mut m, n) = (s.0.clone(), point(&n)?);
+        for p in points(p)? {
+            m = Arc::new(told(faces::drill(&m, p, n, &k))?);
+        }
+        s.keeps((*m).clone())
     };
     let bit = |d: &Dynamic, depth: &Dynamic| -> Res<faces::Drill> {
         Ok(faces::Drill {
@@ -2204,9 +2215,16 @@ fn explained(e: &EvalAltResult) -> String {
     format!("{said}. {hint}")
 }
 
-/// Run a script to its parts.
-fn run(src: &str, set: &HashMap<String, f64>, cancel: Arc<AtomicBool>) -> Result<State, String> {
+/// Run a script to its parts, or only as far as `upto`.
+fn run(
+    src: &str,
+    upto: Option<usize>,
+    set: &HashMap<String, f64>,
+    cancel: Arc<AtomicBool>,
+) -> Result<State, String> {
+    let (src, rolled) = features::cut(src, upto);
     let state = Arc::new(Mutex::new(State::default()));
+    state.lock().unwrap().extra.rolled = rolled;
     NOTES.take();
     let e = engine(state.clone(), set.clone(), cancel);
     let mut scope = Scope::new();
@@ -2241,12 +2259,18 @@ fn run(src: &str, set: &HashMap<String, f64>, cancel: Arc<AtomicBool>) -> Result
         st.parts.push((name.into(), DEFAULT_COLOR, s));
     }
     st.parts.retain(|p| !p.2.0.is_empty());
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        features::finish(&mut st, &scope, src)
+    }))
+    .map_err(|_| "the geometry kernel failed while placing the parts".to_string())??;
     if st.parts.is_empty() {
         return Err(
             "The script made no solid. End it with a shape, or call part(\"name\", shape).".into(),
         );
     }
-    if let Some(m) = &st.motion {
+    if let Some(m) = &st.motion
+        && st.extra.rolled.is_none()
+    {
         let names: Vec<&str> = st.parts.iter().map(|p| p.0.as_str()).collect();
         m.check(&names)?;
     }
@@ -2259,7 +2283,16 @@ pub fn pieces(
     set: &HashMap<String, f64>,
     cancel: Arc<AtomicBool>,
 ) -> Result<Vec<(usize, Piece)>, String> {
-    let st = run(src, set, cancel)?;
+    pieces_upto(src, None, set, cancel)
+}
+/// The same for a script that is rolled back.
+pub fn pieces_upto(
+    src: &str,
+    upto: Option<usize>,
+    set: &HashMap<String, f64>,
+    cancel: Arc<AtomicBool>,
+) -> Result<Vec<(usize, Piece)>, String> {
+    let st = run(src, upto, set, cancel)?;
     let all = st.parts.iter().enumerate();
     Ok(all
         .flat_map(|(i, p)| p.2.1.iter().map(move |q| (i, q.clone())))
@@ -2273,7 +2306,21 @@ pub fn build(
     set: &HashMap<String, f64>,
     cancel: Arc<AtomicBool>,
 ) -> Result<Model, String> {
-    let st = run(src, set, cancel)?;
+    build_upto(src, None, set, cancel)
+}
+
+/// The same, rolled back: only the script's first `upto` bytes are built.
+pub fn build_upto(
+    src: &str,
+    upto: Option<usize>,
+    set: &HashMap<String, f64>,
+    cancel: Arc<AtomicBool>,
+) -> Result<Model, String> {
+    let mut st = run(src, upto, set, cancel)?;
+    if st.extra.rolled.is_some() {
+        // Joints may speak of parts that are not made yet.
+        st.motion = None;
+    }
     let whole = if st.parts.len() == 1 {
         st.parts[0].2.0.clone()
     } else {
@@ -2307,6 +2354,7 @@ pub fn build(
         params: st.params,
         log: st.log,
         motion: st.motion,
+        extra: st.extra,
     })
 }
 
@@ -2332,6 +2380,7 @@ impl Model {
             log: self.log.clone(),
             // It may speak of parts that are left out here.
             motion: None,
+            extra: self.extra.clone(),
         })
     }
 }

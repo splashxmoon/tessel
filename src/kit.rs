@@ -799,17 +799,20 @@ pub fn add(e: &mut Engine) {
         solid(screw_cut(n, kind, pos(&depth, "depth")?, 1.0)?)
     });
     let place = |s: Solid, p: Array, n: Array, name: &str, kind: &str, depth: f64| -> Res<Solid> {
-        let (p, n) = (point(&p)?, point(&n)?);
-        told(faces::on_face(&s.0, p, n))?;
+        let (all, n) = (points(p)?, point(&n)?);
         let b = s.0.bounding_box();
-        let through = size(b.max - b.min) + size(p - (b.min + b.max) * 0.5) + 1.0;
-        let depth = match depth {
-            d if d > 0.0 => d,
-            _ if kind == "insert" => insert_depth(name)?,
-            _ => through,
-        };
-        let cut = faces::stand(&screw_cut(name, kind, depth, 1.0)?, p, n);
-        s.keeps(s.0.boolean(&cut, OpType::Subtract))
+        let mut cuts = Vec::new();
+        for p in all {
+            told(faces::on_face(&s.0, p, n))?;
+            let through = size(b.max - b.min) + size(p - (b.min + b.max) * 0.5) + 1.0;
+            let depth = match depth {
+                d if d > 0.0 => d,
+                _ if kind == "insert" => insert_depth(name)?,
+                _ => through,
+            };
+            cuts.push(faces::stand(&screw_cut(name, kind, depth, 1.0)?, p, n));
+        }
+        s.keeps(s.0.boolean(&join(&cuts), OpType::Subtract))
     };
     e.register_fn(
         "screw_hole",

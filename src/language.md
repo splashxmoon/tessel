@@ -4,6 +4,12 @@ PARAMETERS (each becomes a slider)
   param("width", 40.0, 10.0, 120.0)     name, default, min, max -> decimal
   count("holes", 4, 1, 12)              the same, a whole number
 
+  let half = width / 2;                 a size worked out from others; it follows them
+  configurations("small", #{ "small": #{ "width": 40.0, "height": "width / 2" }, "large": #{ "width": 90.0 } });
+                                        sets of values for one part, above the first param(). The first word says which is in
+                                        use; a value in quotes is an equation of other sizes (_ for a space), + - * / ^ min max
+                                        round sqrt sin cos. What a set leaves out keeps its own default
+
 SOLIDS (centred in x and y, sitting on z = 0; sphere and torus are centred on the origin). r is a RADIUS here; every hole below takes a DIAMETER.
   box(x, y, z)          rounded_box(x, y, z, r)  upright edges rounded     soft_box(x, y, z, r)  all edges rounded
   cylinder(r, h)        cone(r_bottom, r_top, h)       tube(r_outer, r_inner, h)
@@ -66,6 +72,9 @@ COMBINING AND PLACING SOLIDS (each returns a new solid)
   .on_bed()             centre it and drop it onto z = 0
   .repeat(n, dx, dy, dz)   .grid(nx, ny, dx, dy)  centred   .around(n)   n copies spaced around the z axis
                         Repeat one cutter and subtract once; subtracting in a loop is slow
+  .around(n, p, axis)   around any axis through p      .along([p, ...], n)   n copies spread evenly along a line of points
+                        A last list leaves copies out, counted from 1: .repeat(6, 10, 0, 0, [3, 4])   .around(8, [2])
+  .mirror(p, n)         mirrored across the plane through p that faces n
   .width .depth .height .volume .min_x .max_x .min_y .max_y .min_z .max_z
 
 WORKING ON A FACE OR AN EDGE (p = [x, y, z], a point on it where it is now; n = [nx, ny, nz], the way the face looks)
@@ -75,6 +84,12 @@ WORKING ON A FACE OR AN EDGE (p = [x, y, z], a point on it where it is now; n = 
   .push_face(p, n, d)         pull a face out by d, or press it in when d < 0; a round hole or a cylinder changes its radius
   .hole(p, n, diameter)       right through; .hole(p, n, diameter, depth) stops
   .counterbore(p, n, diameter, depth, wide, deep)   .countersink(p, n, diameter, depth, wide)   depth 0 goes right through
+  .hole, .counterbore, .countersink and .screw_hole also take a list of points, all drilled at once:
+      row(p, [dx, dy, dz], n)   ring(p, centre, axis, n)  p and its copies around the axis; a last list [2, 5] leaves some out
+  .move_face(p, n, [dx, dy, dz])   move a flat face any way, its neighbours stretch along; a round hole or boss moves whole
+  .draft([[p, n], ...], at, pull, deg)   lean faces for a mould: they turn about where they meet the plane through at,
+                              narrowing along pull; deg < 0 widens. Before holes and roundings
+  .rib([p, q], way, thick)    a web from the line p to q, going the way given until it meets the part
   .engrave("text", p, n, size, depth)   letters cut into a face, upright and the right way round; depth < 0 raises them
   .keep_side(p, n)            cut flat at p and keep the side n looks to
   These find the nearest face or edge, so write the point with the same sizes the shape uses: [0, -y / 2, z] stays right when y changes.
@@ -117,6 +132,17 @@ AIR (noses point to -x, the air goes to +x)
                         angle for a pitch P is atan(P / (2 * PI * radius)); start inside the hub
   nose("ogive", length, r)   or "von karman", "haack", "elliptic", "cone": tip up        naca_duct(length, width, depth)   an inlet to cut
                         into a flat top at z = 0, lip at x = 0
+
+PLANES, AXES AND MATES
+  let mid = ref_plane("Middle", p, n);   ref_axis("Bore", p, d)   drawn in the view, never printed. mid.p and mid.n are its point
+                              and direction: .keep_side(mid.p, mid.n)   .mirror(mid.p, mid.n)
+  mate(kind, "pin", p, n, "plate", q, m)   brings the first part to the second. p and q are points on their faces and n and m the way
+                              those look, both as the parts were made, before any mate. The nearest face is found, so mates follow
+                              sizes. A round face is picked on its wall. Parts no mate names first stay where they are
+      "coincident" flat faces lie on each other   "flush" they lie in one plane, looking the same way   "concentric" one axis
+      "distance" ends with mm, "angle" with 0 to 180 degrees, 0 being face to face   "tangent" "parallel" "perpendicular"
+  Mates place parts once, when the model is built; joints (under MOTION) then move them from there. Write joints for the placed parts.
+  Prefer mates to numbers worked out by hand when one part sits on or in another.
 
 PARTS, CHECKS AND MESSAGES
   part("lid", solid)   part("lid", solid, "#e08a3c")   print("text")
