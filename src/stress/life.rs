@@ -99,9 +99,12 @@ pub fn burst(
         return Err("Nothing pulls round the axis when this part spins, so it has no burst speed of this kind.".into());
     }
     let worked = part.survey(&[&answer.x], &push.pressed, &|c, s| {
-        (von_mises(s[0]) / part.weak.get(c).copied().unwrap_or(1.0), ())
+        (
+            von_mises(s[0]) / part.weak.get(c).copied().unwrap_or(1.0),
+            (),
+        )
     });
-    let (clear, quirk) = part.worst(&push.pushed, |c| worked[c].0);
+    let [clear, quirk] = part.worst(&push.pushed, |c| worked[c].0);
     let peak = clear.or(quirk).map_or(0.0, |v| v.0);
     let weakest = s.material.strength_mpa * s.material.across_layers;
     let ultimate = ultimate_mpa * s.material.across_layers * weak / section;
@@ -236,7 +239,8 @@ pub fn fatigue(
     if !first.settled || !last.settled {
         withheld.push("all: the solver did not get there.".into());
     }
-    let join = |a: &[bool], b: &[bool]| -> Vec<bool> { a.iter().zip(b).map(|(a, b)| a | b).collect() };
+    let join =
+        |a: &[bool], b: &[bool]| -> Vec<bool> { a.iter().zip(b).map(|(a, b)| a | b).collect() };
     let pressed = join(&one.pressed, &two.pressed);
     // The swing as von Mises has it, the mean as the sum of the three
     // pulls (Sines): for a plain bar both are what one would write down.
@@ -251,7 +255,7 @@ pub fn fatigue(
         )
     });
     let pushed = join(&one.pushed, &two.pushed);
-    let (clear, quirk) = part.worst(&pushed, |c| found[c].0);
+    let [clear, quirk] = part.worst(&pushed, |c| found[c].0);
     let (_, at) = clear.or(quirk).unwrap_or((0.0, 0));
     let (amplitude, mean) = found[at].1;
     if clear.is_none() {

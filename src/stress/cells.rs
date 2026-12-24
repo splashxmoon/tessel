@@ -190,11 +190,13 @@ fn cross(a: P, b: P) -> P {
     [0, 1, 2].map(|k| a[(k + 1) % 3] * b[(k + 2) % 3] - a[(k + 2) % 3] * b[(k + 1) % 3])
 }
 
+/// Takes a bit of surface: its cube, its normal and its corners.
+type Take<'a> = &'a mut dyn FnMut([usize; 3], P, &[P]);
+
 /// The surface cut up along a grid of cubes of side `h` whose cube (0, 0, 0)
 /// starts at `lo`, keeping what is between cubes `from` and `to`. Calls `out`
-/// with the cube just behind each bit, its middle, its normal, its area and
-/// its corners.
-fn cut_up(t: &[P; 3], lo: P, h: f64, range: [[f64; 2]; 3], out: &mut dyn FnMut([usize; 3], P, P, f64, &[P])) {
+/// with the cube just behind each bit, its normal and its corners.
+fn cut_up(t: &[P; 3], lo: P, h: f64, range: [[f64; 2]; 3], out: Take) {
     let [a, b, c] = *t;
     let sub = |a: P, b: P| [0, 1, 2].map(|k| a[k] - b[k]);
     let n = cross(sub(b, a), sub(c, a));
@@ -220,25 +222,50 @@ fn cut_up(t: &[P; 3], lo: P, h: f64, range: [[f64; 2]; 3], out: &mut dyn FnMut([
         (part.len() > 2).then_some(part)
     };
     for iz in slabs(&start, 2) {
-        let Some(row) = slab(&start, 2, iz) else { continue };
+        let Some(row) = slab(&start, 2, iz) else {
+            continue;
+        };
         for iy in slabs(&row, 1) {
-            let Some(bar) = slab(&row, 1, iy) else { continue };
+            let Some(bar) = slab(&row, 1, iy) else {
+                continue;
+            };
             for ix in slabs(&bar, 0) {
-                let Some(bit) = slab(&bar, 0, ix) else { continue };
-                let (mut area, mut mid) = (0.0, [0.0; 3]);
+                let Some(bit) = slab(&bar, 0, ix) else {
+                    continue;
+                };
+                let mut around = [0.0; 3];
                 for j in 1..bit.len() - 1 {
                     let c = cross(sub(bit[j], bit[0]), sub(bit[j + 1], bit[0]));
-                    let part = (0..3).map(|k| c[k] * n[k]).sum::<f64>() / 2.0;
-                    area += part;
-                    for k in 0..3 {
-                        mid[k] += part * (bit[0][k] + bit[j][k] + bit[j + 1][k]) / 3.0;
-                    }
+                    (0..3).for_each(|k| around[k] += c[k] / 2.0);
                 }
-                if area > 1e-9 * h * h {
-                    let mid = [0, 1, 2].map(|k| mid[k] / area - shift[k]);
-                    out([ix as usize, iy as usize, iz as usize], mid, n, area, &bit);
+                if (0..3).map(|k| around[k] * n[k]).sum::<f64>() > 1e-9 * h * h {
+                    let bit: Vec<P> = bit
+                        .iter()
+                        .map(|p| [0, 1, 2].map(|k| p[k] - shift[k]))
+                        .collect();
+                    out([ix as usize, iy as usize, iz as usize], n, &bit);
                 }
             }
+        }
+    }
+}
+
+/// A flat bit of surface as spots, three to a triangle, which add up anything
+/// that goes with the square of the distance exactly.
+fn spots(cell: u32, corners: &[P], normal: P, out: &mut dyn FnMut(Patch)) {
+    let sub = |a: P, b: P| [0, 1, 2].map(|k| a[k] - b[k]);
+    for j in 1..corners.len() - 1 {
+        let t = [corners[0], corners[j], corners[j + 1]];
+        let across = cross(sub(t[1], t[0]), sub(t[2], t[0]));
+        let area = (0..3).map(|k| across[k] * normal[k]).sum::<f64>() / 6.0;
+        for e in 0..3 {
+            let spot = [0, 1, 2].map(|k| (t[e][k] + t[(e + 1) % 3][k]) / 2.0);
+            out(Patch {
+                cell,
+                at: spot.map(|v| v as f32),
+                normal: normal.map(|v| v as f32),
+                area: area as f32,
+            });
         }
     }
 }
@@ -259,10 +286,11 @@ fn measure(grid: &Grid, l: usize, tris: &[[P; 3]], depth: i32) -> (Moments, u8) 
         for t in tris {
             let turned = t.map(|p| [p[axis], p[next], p[last]]);
             for (j, hits) in hits.iter_mut().enumerate() {
-                if let Some((x, w)) = pierce(&turned, spot(next, j % SUB), spot(last, j / SUB)) {
-                    if x > low[axis] && x < low[axis] + grid.h {
-                        hits.push((x, w));
-                    }
+                if let Some((x, w)) = pierce(&turned, spot(next, j % SUB), spot(last, j / SUB))
+                    && x > low[axis]
+                    && x < low[axis] + grid.h
+                {
+                    hits.push((x, w));
                 }
             }
         }
@@ -271,7 +299,11 @@ fn measure(grid: &Grid, l: usize, tris: &[[P; 3]], depth: i32) -> (Moments, u8) 
         }
     }
     let change = |hits: &[(f64, i32)], from: f64, to: f64| -> i32 {
-        let (a, b, sign) = if from <= to { (from, to, 1) } else { (to, from, -1) };
+        let (a, b, sign) = if from <= to {
+            (from, to, 1)
+        } else {
+            (to, from, -1)
+        };
         let between = hits.iter().filter(|(x, _)| *x > a && *x <= b);
         sign * between.map(|(_, w)| w).sum::<i32>()
     };
@@ -417,15 +449,11 @@ impl Cells {
             .enumerate()
             .flat_map_iter(|(t, tri)| {
                 let mut bits = Vec::new();
-                cut_up(tri, grid.lo, h, all, &mut |i, at, normal, area, _| {
+                cut_up(tri, grid.lo, h, all, &mut |i, normal, corners| {
                     let cell = ((i[2] * m[1] + i[1]) * m[0] + i[0]) as u32;
-                    let patch = Patch {
-                        cell,
-                        at: at.map(|v| v as f32),
-                        normal: normal.map(|v| v as f32),
-                        area: area as f32,
-                    };
-                    bits.push((cell, t as u32, patch));
+                    spots(cell, corners, normal, &mut |p| {
+                        bits.push((cell, t as u32, p))
+                    });
                 });
                 bits
             })
@@ -440,7 +468,9 @@ impl Cells {
         let found: Vec<(u32, Moments, u8)> = groups
             .par_iter()
             .map(|group| {
-                let near: Vec<[P; 3]> = group.iter().map(|b| tris[b.1 as usize]).collect();
+                let mut own: Vec<u32> = group.iter().map(|b| b.1).collect();
+                own.dedup();
+                let near: Vec<[P; 3]> = own.iter().map(|t| tris[*t as usize]).collect();
                 let l = group[0].0 as usize;
                 let (moments, sides) = measure(&grid, l, &near, depth[l] as i32);
                 (l as u32, moments, sides)
@@ -453,7 +483,11 @@ impl Cells {
         for ((l, own, touch), group) in found.iter().zip(&groups) {
             shape[*l as usize] = if own[0] < SLIVER {
                 NONE
-            } else if own.iter().zip(&moments[0]).all(|(a, b)| (a - b).abs() < 1e-4) {
+            } else if own
+                .iter()
+                .zip(&moments[0])
+                .all(|(a, b)| (a - b).abs() < 1e-4)
+            {
                 FULL
             } else {
                 // The ways its surface faces, numbered as its sides.
@@ -543,8 +577,8 @@ impl Cells {
         let l = patch.cell as usize;
         if !self.solid(l) {
             let i = self.grid.index(l);
-            let deep = [0, 1, 2]
-                .map(|k| patch.at[k] as f64 - 0.6 * self.grid.h * patch.normal[k] as f64);
+            let deep =
+                [0, 1, 2].map(|k| patch.at[k] as f64 - 0.6 * self.grid.h * patch.normal[k] as f64);
             let mut best = (f64::MAX, None);
             for q in 0..27 {
                 let j = [q % 3, q / 3 % 3, q / 9];
@@ -569,47 +603,62 @@ impl Cells {
     /// The bits of surface near a place, in quarter-cell pieces. `reach` is
     /// how far off they may be, mm.
     pub fn near(&self, at: P, reach: f64) -> Vec<Patch> {
+        let within = |p: P| (0..3).map(|k| (p[k] - at[k]).powi(2)).sum::<f64>().sqrt() <= reach;
+        let (lo, hi) = (at.map(|v| v - reach), at.map(|v| v + reach));
         const FINE: usize = 4;
         let (g, h) = (&self.grid, self.grid.h / FINE as f64);
         let range = [0, 1, 2].map(|k| {
             let most = (g.m[k] * FINE) as f64 - 1.0;
             let place = |v: f64| ((v - g.lo[k]) / h).floor().clamp(0.0, most);
-            [place(at[k] - reach) - 1.0, place(at[k] + reach) + 1.0]
-                .map(|v| v.clamp(0.0, most))
+            [place(lo[k]) - 1.0, place(hi[k]) + 1.0].map(|v| v.clamp(0.0, most))
         });
         let mut out = Vec::new();
         for t in &self.tris {
-            cut_up(t, g.lo, h, range, &mut |i, p, normal, _, corners| {
+            cut_up(t, g.lo, h, range, &mut |i, normal, corners| {
                 // Whether it is in reach goes by the middle of its cube, set
                 // on the surface: the way the surface happens to be cut into
                 // triangles must not matter.
                 let c: P = std::array::from_fn(|k| g.lo[k] + (i[k] as f64 + 0.5) * h);
-                let off: f64 = (0..3).map(|k| (c[k] - p[k]) * normal[k]).sum();
-                let away = (0..3).map(|k| (c[k] - off * normal[k] - at[k]).powi(2));
-                if away.sum::<f64>().sqrt() > reach {
+                let off: f64 = (0..3).map(|k| (c[k] - corners[0][k]) * normal[k]).sum();
+                if !within([0, 1, 2].map(|k| c[k] - off * normal[k])) {
                     return;
                 }
                 let i = i.map(|v| v / FINE);
                 let cell = ((i[2] * g.m[1] + i[1]) * g.m[0] + i[0]) as u32;
-                // Three spots to a triangle, which adds up anything that goes
-                // with the square of the distance exactly.
-                for j in 1..corners.len() - 1 {
-                    let t = [corners[0], corners[j], corners[j + 1]];
-                    let sub = |a: P, b: P| [0, 1, 2].map(|k| a[k] - b[k]);
-                    let across = cross(sub(t[1], t[0]), sub(t[2], t[0]));
-                    let area = (0..3).map(|k| across[k] * normal[k]).sum::<f64>() / 6.0;
-                    for e in 0..3 {
-                        let spot = [0, 1, 2].map(|k| (t[e][k] + t[(e + 1) % 3][k]) / 2.0);
-                        out.extend(self.back(Patch {
-                            cell,
-                            at: spot.map(|v| v as f32),
-                            normal: normal.map(|v| v as f32),
-                            area: area as f32,
-                        }));
-                    }
-                }
+                spots(cell, corners, normal, &mut |p| out.extend(self.back(p)));
             });
         }
+        out
+    }
+
+    /// The surface inside a box, cut exactly where the box ends. A side that
+    /// lies on the box's own side is in it.
+    pub fn inside(&self, lo: P, hi: P) -> Vec<Patch> {
+        let g = &self.grid;
+        let slack = 1e-4 * g.h;
+        let all = g.m.map(|m| [0.0, m as f64 - 1.0]);
+        let mut out: Vec<Patch> = self
+            .tris
+            .par_iter()
+            .flat_map_iter(|t| {
+                let mut poly = t.to_vec();
+                for k in 0..3 {
+                    if poly.len() > 2 {
+                        poly = trim(&poly, k, lo[k] - slack, hi[k] + slack);
+                    }
+                }
+                let mut own = Vec::new();
+                for j in 1..poly.len().max(2) - 1 {
+                    let t = [poly[0], poly[j], poly[j + 1]];
+                    cut_up(&t, g.lo, g.h, all, &mut |i, normal, corners| {
+                        let cell = ((i[2] * g.m[1] + i[1]) * g.m[0] + i[0]) as u32;
+                        spots(cell, corners, normal, &mut |p| own.extend(self.back(p)));
+                    });
+                }
+                own
+            })
+            .collect();
+        out.par_sort_by_key(|p| p.cell);
         out
     }
 
@@ -625,9 +674,8 @@ impl Cells {
             if size > 0.0 {
                 let off = dot(sub(p, t[0]), n) / size;
                 let flat = [0, 1, 2].map(|k| p[k] - off * n[k]);
-                if (0..3).all(|j| {
-                    dot(cross(sub(t[(j + 1) % 3], t[j]), sub(flat, t[j])), n) >= 0.0
-                }) {
+                if (0..3).all(|j| dot(cross(sub(t[(j + 1) % 3], t[j]), sub(flat, t[j])), n) >= 0.0)
+                {
                     tries.push(flat);
                 }
             }

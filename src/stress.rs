@@ -1,108 +1,124 @@
-//! Will a printed part hold, and how far does it bend? A closed mesh is held
-//! in some places and pushed in others, by forces, its own weight or the wind
-//! from the wind tunnel, and this works out how far every bit of it moves and
-//! how hard its material is worked.
+//! Will a part hold, and how far does it bend? A closed mesh is held in some
+//! places and pushed in others, and this works out how far every bit of it
+//! moves and how hard its material is worked. The pushes are forces, turning
+//! pushes, pressure, its own weight, spinning, speeding up, the wind from the
+//! wind tunnel, and heat (`crate::heat`). From the same cells it finds how
+//! the part shakes (`vibrate`, `campbell`), when it buckles (`buckling`) or
+//! bursts (`burst`), how often it takes a load (`fatigue`), and how far off
+//! the answer may be (`grid_study`).
 //!
 //! How it works:
-//! - The part is cut into cubic cells, solid where a cell's middle is inside
-//!   the mesh, the way the wind tunnel does it. Slanted and curved surfaces
-//!   become stairs. No more than 2 million cells are solid: past that the
-//!   cells are made larger and the report says so.
+//! - The part is cut into cubic cells. A cell the surface runs through counts
+//!   for just the material in it, added up over 125 small cubes along lines
+//!   that end on the true surface (the finite cell method), so slanted and
+//!   curved walls are not stairs. Cells less than a hundredth full are left
+//!   out. At most 2 million cells: past that they are made larger and the
+//!   report says so.
 //! - The material stretches in proportion to the pull on it, the same in
 //!   every direction, and every movement is taken to be small. The part is
-//!   taken as solid: sparse infill, layers that peel apart, buckling and
-//!   what happens once the material has started to give are not in it.
-//! - Each cell is a brick with eight corners that move. Between corners the
-//!   movement runs straight, and a brick like that cannot bend without also
-//!   shearing, which makes a wall a few cells thick far too stiff (shear
-//!   locking). So each cell may bow inside as well: nine bubbles, one for the
-//!   x, y and z movement along each axis, shaped 1 - s2 from one side to the
-//!   other (Wilson's incompatible modes; on cubes they get an even stress
-//!   exactly right without Taylor's correction). A bubble belongs to one cell
-//!   and takes the size that costs least energy, so it is folded into the
-//!   cell's 24 by 24 stiffness, which is worked out once for a cube of side 1
-//!   at 2 x 2 x 2 Gauss points and scaled by cell size and stiffness.
-//! - The movements are found by conjugate gradients, each corner's leftover
-//!   force first divided by its own stiffness (Jacobi), until what is left
-//!   over is a millionth of the load. No matrix is stored. A corner feels the
-//!   27 corners around and including it, and how depends only on which of the
-//!   eight cells around it are solid: one small table for each of the 256
-//!   patterns does for the whole part. Threads share out the corners, and
-//!   each corner's force is written by one thread only.
-//! - A hold stops all movement of the corners it takes in. The floor takes
-//!   every corner within one cell of the lowest; a box takes the corners
-//!   inside it and up to half a cell outside, which is as far as the cells
-//!   can be from the true surface. A piece that does not hang together face
-//!   to face with cells that are held firmly is left out, and the report
-//!   says so.
-//! - Wind pushes straight in on every side of a cell that is open to the air,
-//!   with the pressure the flow has in the empty cell outside; its rubbing
-//!   along the surface is left out. A push is spread evenly over the open
-//!   sides within reach of its point, weight over all cells.
-//! - Stress (von Mises) is read in the middle of each cell and in the middle
-//!   of each of its sides that is open to the air: the skin of a bending wall
-//!   is where it is worked hardest, and with the bubbles the reading there is
-//!   as good as in the middle. A side with a step beside it is not read: the
-//!   step is a notch the real part does not have. Cells that touch a hold or
-//!   a push do not count towards the highest stress, which is set against the
-//!   strength across the layers, the weakest way to load a print.
+//!   taken as solid: sparse infill, layers that peel apart and what happens
+//!   once the material has started to give are not in it.
+//! - Each cell is a brick with eight corners that move, and may bow inside as
+//!   well (Wilson's bubbles with Taylor's correction). Without that, walls a
+//!   few cells thick are far too stiff.
+//! - The movements are found by conjugate gradients until a hundred millionth
+//!   of the load is left over. Each step is first corrected by moving up to
+//!   400 blocks of the part as if they were rigid, so long parts take few
+//!   steps.
+//! - Pushes, pressure and wind act on the true surface. A hold pins the cell
+//!   corners inside it and ties the surface inside it down with very stiff
+//!   springs. A part that nothing holds is allowed if its loads balance.
+//! - Stress (von Mises) is read in the middle of each cell, on its open sides
+//!   and on the true surface where that cuts it, there from a straight fit
+//!   through the cells around. Cells that touch a hold or a push at a point
+//!   do not count towards the highest stress.
+//! - Heat makes each cell swell and scales its stiffness and strength by its
+//!   own temperature. Hotter than the material's figures go, the report
+//!   withholds the numbers that rest on them.
+//! - Shaking and buckling use block Lanczos, with the stress the loads leave
+//!   in the part. `campbell` boils the rotor down to its slowest shapes and
+//!   adds what turning does: pulling taut, carrying outwards and pushing
+//!   aside. Its frequencies are the ones the spinning part itself feels.
 //!
-//! How far to trust it, measured with this code against the textbook. Cells
-//! are counted through the thickness; a bar is 100 x 10 x 10 mm unless it
-//! says otherwise.
+//! How far to trust it, measured with this code against the textbook (run
+//! `tests/stress.rs` with `--include-ignored` to see the figures again).
+//! Cells are counted through the thickness. Bars are 100 mm long and 10 mm
+//! thick, held at one end and pushed across at the other.
 //!
-//! | Case                                    | Cells        | Movement                 | Stress               |
-//! |-----------------------------------------|--------------|--------------------------|----------------------|
-//! | Bar pulled along its length             | 4            | -0.4%                    | 0.0%                 |
-//! | Bar held at one end, pushed across      | 1, 2         | -1.4%, -1.4%             |                      |
-//! | The same                                | 4, 8, 16     | -0.9%, -0.7%, -0.6%      | +0.1%, +0.2%, 0.0%   |
-//! | The same with plain bricks, no bubbles  | 1, 2, 4, 8   | -37%, -14%, -4.5%, -1.6% | -40%, -17%, -6%, -2% |
-//! | The same in rubber, Poisson's ratio 0.48 | 4, 8        | -2.6%, -2.0%             |                      |
-//! | Bar twisted by a couple near its end    | 4, 8, 16     | -5.0%, -1.4%, -0.4%      | -8%, -2%, -0.7%      |
-//! | Strip 60 x 10 x 2 mm sagging by weight  | 1, 2, 4, 8   | -2.0% to -2.2%           | -0.3%                |
-//! | Column 10 x 10 x 100 mm, its own weight | 4            | -0.9%                    | 0.0%                 |
-//! | Round bar 10 mm across, pushed across   | 4, 8, 16, 24 | +4%, -8%, -7%, +1%       | +5%, -8%, -7%, +2%   |
-//! | Bar tilted 20 degrees, pushed across    | 4, 8, 16     | +28%, +13%, +8%          | -14%, +2%, +8%       |
-//! | Tube 40 across, wall 3, bent as a whole | 1.5, 3, 6, 9 | -17%, -6%, -4%, -3%      |                      |
-//! | Tube 20 across, wall 1, rim pushed in   | 1, 2, 4      | +50%, +3%, -2%           |                      |
-//! | Plate 100 x 40 x 4, hole 8 across, pulled | 8, 16, 24 |                          | -22%, -13%, -5%      |
+//! | Case                              | Cells          | Movement                     | Stress                       |
+//! |-----------------------------------|----------------|------------------------------|------------------------------|
+//! | Square bar                        | 2, 4, 8, 16    | -1.7%, -1.1%, -0.9%, -0.8%   | -4.8%, -2.4%, -1.2%, -0.6%   |
+//! | The same tilted 20 degrees        | 2, 4, 8, 16    | -1.9%, -0.9%, -1.0%, -0.6%   | -4.9%, 0.0%, -0.3%, -0.6%    |
+//! | The same tilted 45 degrees        | 2, 4, 8, 16    | -2.5%, -1.1%, -0.7%, -0.5%   | -6.5%, +0.8%, -1.5%, -0.1%   |
+//! | Round bar                         | 2, 4, 8, 16    | -0.5%, +0.6%, +0.4%, +0.4%   | -4.2%, +0.2%, +0.8%, +1.0%   |
+//! | Tube 40 across, wall 3, bent      | 0.6, 1.2, 2.4, 4.8 | +5.0%, +6.0%, +6.2%, +6.4% | -0.2%, +0.1%, +0.1%, +0.1% |
+//! | Square bar, twisted               | 4, 8           | -5.0%, -1.5%                 |                              |
+//! | Tube 20 across, wall 1, rim pushed in | 1, 2, 4    | -12%, -4%, -1%               |                              |
+//! | Hole 8 across in a pulled plate   | 4, 8, 16, 24, 32 |                            | -43%, -15%, -2%, +0.3%, +0.3% |
 //!
-//! The stress is the one on the skin, a thickness or more from the hold. The
-//! tube with its rim pushed in is against the same tube at 8 cells, there
-//! being no textbook for it. The plate's cells are counted across the hole,
-//! and its stress is the peak beside the hole against 3.14 times the stress
-//! far from it (Howland).
+//! The square bar's stress is read half a cell to one side of where the
+//! textbook's is, which is most of what it is out by. The bent tube settles
+//! as the cells get finer, 6% from the beam formula, which is a poor one for
+//! a tube this short and wide. The rim pushed in has no textbook: it is
+//! against the same tube at 8 cells. The hole's cells are counted across it,
+//! and its stress is the peak beside it against 3.14 times the stress far
+//! off (Howland).
 //!
-//! So: walls that run along the axes bend right within 2 or 3% from a single
-//! cell through their thickness, where plain bricks are a third too stiff.
-//! (The half percent that stays as the cells get finer is most likely real:
-//! an end held fast cannot thin sideways as the textbook beam does.) Twisting
-//! gets no help from the bubbles and wants 8 cells to be within 2%. Slanted
-//! and curved walls are only as good as their stairs. They want 8 cells
-//! through the thickness to be within 10 to 15%, are 30% out at 4, and can
-//! be out either way; a curved wall one cell thick is not to be trusted at
-//! all. The report says when the walls are that thin.
+//! | Case                                       | Against       | Out by                     |
+//! |--------------------------------------------|---------------|----------------------------|
+//! | Spinning disc: middle, rim, edge of a hole | Timoshenko    | -0.04%, +1.1%, -0.4%       |
+//! | Thin ring, spinning                        | r2 w2 density | -0.06%                     |
+//! | Speed at which a disc bursts               | its section   | +0.2%                      |
+//! | Thick tube under pressure, bore            | Lame          | -0.7%                      |
+//! | Bar turned by a torque                     | Saint-Venant  | -1.0%                      |
+//! | Warmed bar held at both ends, 10, 5 and 2.5 mm thick | E a dT | +3.1%, +1.6%, +1.0%    |
+//! | Bar bowed by heat across it                | beam          | -0.1%                      |
+//! | Held bar's first four frequencies          | beam          | +0.3%, 0.0%, 0.0%, -1.0%   |
+//! | Clamped plate's first four, 2 cells thick  | Leissa        | -0.3%, -0.4%, -0.4%, -0.7% |
+//! | Free plate's first three, 2 cells thick    | Leissa        | -0.6%, -0.1%, -0.1%        |
+//! | Spinning blade, and the speed it is hit at | beam          | +0.1% to +0.3%, +0.2%      |
+//! | Spinning shaft's pair of frequencies       | f plus, less turns | 0.1%, 0.7% near zero  |
+//! | Column that buckles, square and round      | Euler         | +0.2%, -0.6%               |
 //!
-//! Round a hole or a notch the stress is read half a cell in from the edge,
-//! where it has already fallen off, so the peak reads low: by a fifth with 8
-//! cells across the hole, by a twentieth with 24.
+//! The bar held at both ends is held all over its end faces, which cannot
+//! spread sideways, and the textbook leaves that out: the difference shrinks
+//! as the bar gets thinner beside its length.
 //!
-//! The highest stress next to a hold read 5% under the textbook's for the
-//! bar. Right in a sharp inside corner, and beside a push on a very small
-//! spot, it grows with the number of cells, as it does in every calculation
-//! of this kind: spread a push over the area it really acts on.
+//! So, with 4 cells through a wall, movement is within about 1% and stress
+//! within 3% for bending, straight or curved. What needs more:
+//! - Twisting wants 8 cells to be within 2%.
+//! - A hole or a notch wants 16 cells across it. At 8 its peak reads 15% low.
+//! - Curved walls one cell thick are out by a tenth or more.
+//! - A hold that ends in the middle of a cell is as good as ending up to a
+//!   cell further on or back. A thin plate held by its rim, one cell thick,
+//!   rang 4% wrong for that reason.
+//! - Gaps narrower than two cells can close up. The report says so.
+//! - A sharp inside corner has no highest stress: it grows with the number of
+//!   cells. `grid_study` shows that as a large error or withholds the number.
+//!   Its error is a good guide and no bound: on a bar 0.7% out it said 1.3%.
+//! - Uneven heat leaves up to 1% of false stress in cells the surface cuts.
 //!
-//! Speed: the steps needed grow with the cells along the part, from 4 for
-//! each cell along a stocky bar to 50 for thin walls. On 18 cores with other
-//! work running beside it, 41 thousand cells of solid took 650 steps and 0.4
-//! s, 160 thousand 2100 steps and 3 to 7 s, 2 million 2700 steps and 80 s.
+//! Not checked against anything measured on a real part, only against
+//! formulas. And what the formulas take for granted is taken here too: real
+//! thin shells buckle at a quarter to a half of the load given here, `burst`
+//! and `fatigue` are handbook rules (Robinson with 0.85, Goodman) on top of
+//! the stress, joints between parts are not modelled, and nothing damps the
+//! shaking, so it says where a part rings and not how hard.
+//!
+//! Shaking and buckling keep every direction they try, so they stop at 300
+//! thousand cell corners and make the cells larger past that.
+//!
+//! Speed: a solid cube of 2 million cells takes 228 steps, and a cup with a
+//! wall 8 cells thick, 160 along each side, takes 448. On 18 cores that was
+//! 21 and 44 s with other work beside it, and 64 and 82 s with the machine
+//! asked for eight times what it has.
 use crate::heat;
 use crate::mesh::Mesh;
 use brick::{Shape, Six, Tables, stress_of, von_mises};
 use cells::{Cells, FULL, Joints, NONE, P, Patch, weight};
 use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
-use solve::{Extra, Net, dot};
+use solve::{Extra, Grips, Net, dot};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
 
@@ -209,7 +225,10 @@ pub fn hot(name: &str, rest_c: f64) -> Result<Hot, String> {
     let m = crate::engineering::material(name)
         .ok_or_else(|| format!("There is no material called \"{name}\"."))?;
     let expansion = m.heat.expansion.ok_or_else(|| {
-        format!("There is no figure for how much {} expands with heat.", m.name)
+        format!(
+            "There is no figure for how much {} expands with heat.",
+            m.name
+        )
     })?;
     let mut table: Vec<Warm> = m
         .hot
@@ -441,7 +460,10 @@ fn along(axis: [f32; 3]) -> Result<P, String> {
 
 /// Solve a small set of equations, by the largest pivot. A direction with
 /// nothing in it gets nothing.
-fn small<const N: usize, const M: usize>(mut a: [[f64; N]; N], mut b: [[f64; M]; N]) -> [[f64; M]; N] {
+fn small<const N: usize, const M: usize>(
+    mut a: [[f64; N]; N],
+    mut b: [[f64; M]; N],
+) -> [[f64; M]; N] {
     let size = (0..N).map(|i| a[i][i].abs()).fold(0.0, f64::max);
     let mut used = [false; N];
     let mut order = [usize::MAX; N];
@@ -474,13 +496,21 @@ fn small<const N: usize, const M: usize>(mut a: [[f64; N]; N], mut b: [[f64; M];
     })
 }
 
+/// Given a cell and the stress there in each of the answers: how bad that is,
+/// and anything else worth keeping.
+type Judge<'a, T> = &'a (dyn Fn(usize, &[Six]) -> (f64, T) + Sync);
+
 /// A part cut into cells, ready to be pushed.
 struct Part<'a> {
     s: &'a Settings,
     options: &'a Options<'a>,
     cells: Cells,
     joints: Joints,
+    /// The corners that cannot move, the springs on held surface that the
+    /// lattice does not follow, and the corners of cells with such springs.
     held: Vec<bool>,
+    grips: Grips,
+    gripped: Vec<bool>,
     tables: Tables,
     /// For each shape of cell, its stiffness.
     stiff: Vec<Box<[[f64; 24]; 24]>>,
@@ -552,11 +582,11 @@ impl<'a> Part<'a> {
         if s.holds.is_empty() && !loose {
             return Err(NOTHING_HOLDS.into());
         }
-        let pinned = pinned(&cells, &s.holds)?;
+        let (pinned, springs) = pinned(&cells, &s.holds)?;
         let kept = if s.holds.is_empty() {
             whole_pieces(&cells)
         } else {
-            firm(&cells, &pinned)
+            firm(&cells, &pinned, &springs)
         };
         let before = cells.volume;
         cells.keep(&kept);
@@ -576,6 +606,32 @@ impl<'a> Part<'a> {
         }
         let joints = Joints::new(&cells);
         let held = joints.at.iter().map(|l| pinned[*l as usize]).collect();
+        let mut gripped = vec![false; joints.at.len()];
+        let mut grips = Grips::default();
+        // So stiff that a held spot gives by a hundredth of what a cell does.
+        let hard = 100.0 * stuff.stiffness_mpa / cells.grid.h;
+        for p in springs.iter().filter(|p| cells.solid(p.cell as usize)) {
+            let l = p.cell as usize;
+            if grips.of.is_empty() {
+                grips.of = vec![NONE; joints.cells.len()];
+            }
+            let of = &mut grips.of[joints.number[l] as usize];
+            if *of == NONE {
+                *of = grips.list.len() as u32;
+                grips.list.push([[0.0; 8]; 8]);
+                joints
+                    .of(&cells.grid, l)
+                    .iter()
+                    .for_each(|n| gripped[*n] = true);
+            }
+            let k = &mut grips.list[*of as usize];
+            let at = cells.grid.local(l, p.at.map(|v| v as f64));
+            for a in 0..8 {
+                for b in 0..8 {
+                    k[a][b] += hard * p.area as f64 * weight(a, at) * weight(b, at);
+                }
+            }
+        }
         let tables = Tables::new(stuff.poisson);
         let stiff = cells
             .moments
@@ -588,6 +644,8 @@ impl<'a> Part<'a> {
             cells,
             joints,
             held,
+            grips,
+            gripped,
             tables,
             stiff,
             soft: Vec::new(),
@@ -614,8 +672,13 @@ impl<'a> Part<'a> {
             if warm.iter().any(|(_, t)| !t.is_finite()) {
                 return Err("The part's temperatures are not proper numbers.".into());
             }
-            for (t, mean) in &warm {
+            for (c, (t, mean)) in warm.iter().enumerate() {
                 let warm = heat.hot.at(*mean);
+                // What holds a cell stays as much stiffer than the cell.
+                if let Some(of) = part.grips.of.get(c).filter(|of| **of != NONE) {
+                    let grip = &mut part.grips.list[*of as usize];
+                    grip.iter_mut().flatten().for_each(|v| *v *= warm.stiffness);
+                }
                 part.soft.push(warm.stiffness);
                 part.weak.push(warm.strength);
                 let e = t.map(|t| heat.hot.swell(t));
@@ -640,7 +703,8 @@ impl<'a> Part<'a> {
     }
 
     /// The cells joined up, with what else they answer to.
-    fn net(&self, extra: Extra) -> Net<'_> {
+    fn net(&self, mut extra: Extra) -> Net<'_> {
+        extra.grips = self.grips.clone();
         Net::new(
             &self.cells.grid,
             &self.joints,
@@ -745,12 +809,17 @@ impl<'a> Part<'a> {
         let mut pressed = vec![false; corners];
         let mass = loads
             .iter()
-            .any(|l| matches!(l, Load::Weight { .. } | Load::Spin { .. } | Load::Accelerate { .. }))
+            .any(|l| {
+                matches!(
+                    l,
+                    Load::Weight { .. } | Load::Spin { .. } | Load::Accelerate { .. }
+                )
+            })
             .then(|| self.masses())
             .transpose()?;
         let mass = mass.unwrap_or_default();
         // The pull on each corner's share of the mass, mm/s2.
-        let mut pull = vec![[0.0; 3]; 1];
+        let mut pull = [[0.0; 3]; 1];
         let mut spins: Vec<(P, P, f64)> = Vec::new();
         for (i, load) in loads.iter().enumerate() {
             let odd = |what: &str| Err(format!("Load {}, {what}", i + 1));
@@ -764,8 +833,12 @@ impl<'a> Part<'a> {
                         return odd("a push, needs proper numbers for where it is and how hard.");
                     }
                     let name = format!("Load {} pushes", i + 1);
-                    let spot =
-                        self.spot(at.map(|v| v as f64), (*spread_mm as f64).max(0.0), &name, notes);
+                    let spot = self.spot(
+                        at.map(|v| v as f64),
+                        (*spread_mm as f64).max(0.0),
+                        &name,
+                        notes,
+                    );
                     let area: f64 = spot.iter().map(|p| p.area as f64).sum();
                     for p in &spot {
                         let share = p.area as f64 / area;
@@ -778,11 +851,17 @@ impl<'a> Part<'a> {
                     spread_mm,
                 } => {
                     if at.iter().chain(newton_metres).any(|v| !v.is_finite()) {
-                        return odd("a turning push, needs proper numbers for where it is and how hard.");
+                        return odd(
+                            "a turning push, needs proper numbers for where it is and how hard.",
+                        );
                     }
                     let name = format!("Load {} turns", i + 1);
-                    let spot =
-                        self.spot(at.map(|v| v as f64), (*spread_mm as f64).max(0.0), &name, notes);
+                    let spot = self.spot(
+                        at.map(|v| v as f64),
+                        (*spread_mm as f64).max(0.0),
+                        &name,
+                        notes,
+                    );
                     let area: f64 = spot.iter().map(|p| p.area as f64).sum();
                     let place = |p: &Patch| p.at.map(|v| v as f64);
                     let mut middle = [0.0; 3];
@@ -812,19 +891,19 @@ impl<'a> Part<'a> {
                 }
                 Load::Pressure { lo, hi, pascals } => {
                     if lo.iter().chain(hi).any(|v| v.is_nan()) || !pascals.is_finite() {
-                        return odd("a pressure, needs proper numbers for where it is and how hard.");
+                        return odd(
+                            "a pressure, needs proper numbers for where it is and how hard.",
+                        );
                     }
-                    let slack = 0.01 * self.cells.grid.h as f32;
-                    let mut any = false;
-                    for p in &self.cells.skin {
-                        if (0..3).all(|k| p.at[k] >= lo[k] - slack && p.at[k] <= hi[k] + slack) {
-                            any = true;
-                            // Pascals on mm2 are millionths of a newton.
-                            let by = -pascals * 1e-6 * p.area as f64;
-                            self.put(p, p.normal.map(|v| v as f64 * by), &mut f, &mut pressed);
-                        }
+                    let spots = self
+                        .cells
+                        .inside(lo.map(|v| v as f64), hi.map(|v| v as f64));
+                    for p in &spots {
+                        // Pascals on mm2 are millionths of a newton.
+                        let by = -pascals * 1e-6 * p.area as f64;
+                        self.put(p, p.normal.map(|v| v as f64 * by), &mut f, &mut pressed);
                     }
-                    if !any {
+                    if spots.is_empty() {
                         return odd("a pressure, has none of the part's surface in its box.");
                     }
                 }
@@ -1035,12 +1114,23 @@ impl<'a> Part<'a> {
                 }
             }
         }
+        // The springs hold as well.
+        for (c, l) in self.joints.cells.iter().enumerate() {
+            let Some(k) = self.grips.get(c) else { continue };
+            let own = self.joints.of(&self.cells.grid, *l as usize);
+            for row in k {
+                for (by, n) in row.iter().zip(&own) {
+                    (0..3).for_each(|k| held_n[k] -= by * x[3 * n + k]);
+                }
+            }
+        }
         let settled = settled && over <= (10.0 * TOLERANCE).powi(2) * load;
         if self.s.holds.is_empty() {
             // Where a loose part ends up means nothing: take off how it moved
             // and turned as a whole.
             let grid = &self.cells.grid;
-            let ways = self.rigid(grid.centre(grid.place(grid.dims().iter().product::<usize>() / 2)));
+            let ways =
+                self.rigid(grid.centre(grid.place(grid.dims().iter().product::<usize>() / 2)));
             let own = std::array::from_fn(|a| std::array::from_fn(|b| dot(&ways[a], &ways[b])));
             let off: [[f64; 1]; 6] = std::array::from_fn(|a| [dot(&ways[a], &x)]);
             for (way, by) in ways.iter().zip(small(own, off)) {
@@ -1083,7 +1173,8 @@ impl<'a> Part<'a> {
             .map(|c| {
                 let l = self.joints.cells[c] as usize;
                 let kind = self.cells.shape[l];
-                let own = (kind != FULL).then(|| self.tables.shape(&self.cells.moments[kind as usize]));
+                let own =
+                    (kind != FULL).then(|| self.tables.shape(&self.cells.moments[kind as usize]));
                 let (heart, wide) = (self.cells.heart(l), self.width(l));
                 let mut places = [heart; 7];
                 for k in 0..3 {
@@ -1167,12 +1258,16 @@ impl<'a> Part<'a> {
         &self,
         answers: &[&[f64]],
         pressed: &[bool],
-        judge: &(dyn Fn(usize, &[Six]) -> (f64, T) + Sync),
+        judge: Judge<T>,
     ) -> Vec<(f64, T)> {
         let grid = &self.cells.grid;
         let cells = &self.cells;
         let full = self.tables.shape(&cells.moments[0]);
-        let cut = self.joints.cells.iter().any(|l| cells.shape[*l as usize] != FULL);
+        let cut = self
+            .joints
+            .cells
+            .iter()
+            .any(|l| cells.shape[*l as usize] != FULL);
         let locals: Vec<Vec<Local>> = if cut {
             answers.iter().map(|x| self.locals(x)).collect()
         } else {
@@ -1309,22 +1404,20 @@ impl<'a> Part<'a> {
 
     /// The cell where `number` is largest among those that touch no hold and
     /// no push at a point, and the largest among those that do.
-    fn worst(
-        &self,
-        pushed: &[bool],
-        number: impl Fn(usize) -> f64,
-    ) -> (Option<(f64, usize)>, Option<(f64, usize)>) {
-        let (mut clear, mut quirk): (Option<(f64, usize)>, Option<(f64, usize)>) = (None, None);
+    fn worst(&self, pushed: &[bool], number: impl Fn(usize) -> f64) -> [Option<(f64, usize)>; 2] {
+        let [mut clear, mut quirk]: [Option<(f64, usize)>; 2] = [None; 2];
         for (c, l) in self.joints.cells.iter().enumerate() {
             let own = self.joints.of(&self.cells.grid, *l as usize);
-            let touches = own.iter().any(|n| self.held[*n] || pushed[*n]);
+            let touches = own
+                .iter()
+                .any(|n| self.held[*n] || self.gripped[*n] || pushed[*n]);
             let best = if touches { &mut quirk } else { &mut clear };
             let v = number(c);
             if best.is_none_or(|b| v > b.0) {
                 *best = Some((v, c));
             }
         }
-        (clear, quirk)
+        [clear, quirk]
     }
 
     fn middle(&self, cell: usize) -> [f32; 3] {
@@ -1350,8 +1443,8 @@ impl<'a> Part<'a> {
             // Straight in from the surface, half a cell at a time.
             let mut far = 0.0;
             loop {
-                let at = [0, 1, 2]
-                    .map(|k| p.at[k] as f64 - (far + 0.25) * grid.h * p.normal[k] as f64);
+                let at =
+                    [0, 1, 2].map(|k| p.at[k] as f64 - (far + 0.25) * grid.h * p.normal[k] as f64);
                 let i = [0, 1, 2].map(|k| ((at[k] - grid.lo[k]) / grid.h).floor());
                 if far > 4.0 || (0..3).any(|k| i[k] < 0.0 || i[k] >= grid.m[k] as f64) {
                     break;
@@ -1368,7 +1461,9 @@ impl<'a> Part<'a> {
             return None;
         }
         let middle = thick.len() / 2;
-        let thick = *thick.select_nth_unstable_by(middle, |a, b| a.total_cmp(b)).1;
+        let thick = *thick
+            .select_nth_unstable_by(middle, |a, b| a.total_cmp(b))
+            .1;
         (thick < 2.0).then(|| {
             format!(
                 "About {:.0}% of the surface is slanted or curved, and the walls there are less than 2 cells thick. The stress in them can be out by a fifth or more. Use more cells.",
@@ -1391,57 +1486,64 @@ fn bared(s: Six, normal: [f32; 3]) -> Six {
     [at(0, 0), at(1, 1), at(2, 2), at(0, 1), at(1, 2), at(2, 0)]
 }
 
-/// The lattice points that the holds stop from moving. A box takes in the
-/// corners up to half a cell outside it, and those beyond that are only there
-/// for material inside it.
-fn pinned(cells: &Cells, holds: &[Hold]) -> Result<Vec<bool>, String> {
+/// What the holds stop from moving: lattice points inside the part, and the
+/// bits of its surface that those do not hold.
+fn pinned(cells: &Cells, holds: &[Hold]) -> Result<(Vec<bool>, Vec<Patch>), String> {
     let grid = &cells.grid;
-    let list = cells.list();
+    // A corner is in the part if it belongs to whole cells alone.
     let mut in_use = vec![false; grid.points()];
-    let mut lowest = f64::MAX;
-    for l in &list {
-        let l = *l as usize;
+    let mut whole = vec![true; grid.points()];
+    for l in cells.list() {
+        let l = l as usize;
         for a in 0..8 {
             in_use[l + grid.corner(a)] = true;
+            whole[l + grid.corner(a)] &= cells.shape[l] == FULL;
         }
     }
-    for p in &cells.skin {
-        lowest = lowest.min(p.at[2] as f64);
-    }
-    let slack = grid.h / 2.0;
+    let lowest = cells
+        .skin
+        .iter()
+        .map(|p| p.at[2] as f64)
+        .fold(f64::MAX, f64::min);
     let mut pinned = vec![false; grid.points()];
+    let mut springs = Vec::new();
     for (i, hold) in holds.iter().enumerate() {
-        let within = |p: P, slack: f64| match hold {
-            Hold::Floor => p[2] <= lowest + grid.h * 1.001,
-            Hold::Box { lo, hi } => {
-                (0..3).all(|k| p[k] >= lo[k] as f64 - slack && p[k] <= hi[k] as f64 + slack)
-            }
+        let (lo, hi) = match hold {
+            Hold::Floor => ([f64::MIN; 3], [f64::MAX, f64::MAX, lowest + 1.001 * grid.h]),
+            Hold::Box { lo, hi } => (lo.map(|v| v as f64), hi.map(|v| v as f64)),
         };
-        let grips = |l: usize| {
-            within(grid.point(l), slack)
-                || (0..8).all(|a| {
-                    let cell = l - grid.corner(a);
-                    !cells.solid(cell) || {
-                        let (c, heart) = (grid.centre(cell), cells.heart(cell));
-                        within([0, 1, 2].map(|k| c[k] + heart[k] * slack), 0.0)
-                    }
-                })
+        let within =
+            |p: P, slack: f64| (0..3).all(|k| p[k] >= lo[k] - slack && p[k] <= hi[k] + slack);
+        let grip = |slack: f64| -> Vec<bool> {
+            (0..in_use.len())
+                .into_par_iter()
+                .map(|l| in_use[l] && whole[l] && within(grid.point(l), slack))
+                .collect()
         };
-        let grip: Vec<bool> = (0..in_use.len())
-            .into_par_iter()
-            .map(|l| in_use[l] && grips(l))
-            .collect();
-        if !grip.contains(&true) {
+        let mut found = grip(1e-3 * grid.h);
+        // The surface in the box is held where it is, whatever the lattice.
+        // No spring where all corners are held anyway.
+        let mut surface = cells.inside(lo, hi);
+        surface.retain(|p| {
+            let l = p.cell as usize;
+            (0..8).any(|a| !found[l + grid.corner(a)])
+        });
+        if surface.is_empty() && !found.contains(&true) {
+            // The box falls between the lattice's points: take the nearest.
+            found = grip(grid.h / 2.0);
+        }
+        if surface.is_empty() && !found.contains(&true) {
             return Err(format!(
                 "Hold {} touches no part of the model. Move it onto the part.",
                 i + 1
             ));
         }
-        for (pinned, grip) in pinned.iter_mut().zip(grip) {
-            *pinned |= grip;
+        for (pinned, found) in pinned.iter_mut().zip(found) {
+            *pinned |= found;
         }
+        springs.extend(surface);
     }
-    Ok(pinned)
+    Ok((pinned, springs))
 }
 
 /// The pieces of the part: cells that hang together face to face.
@@ -1479,36 +1581,35 @@ fn whole_pieces(cells: &Cells) -> Vec<bool> {
     kept
 }
 
-/// The cells that are held firmly. A piece is kept if its pinned corners are
+/// The cells that are held firmly. A piece is kept if what is held of it is
 /// not all in one line: a loose piece would drift off, one joined to the rest
 /// by an edge alone would swing, and so would one held at a single spot.
-fn firm(cells: &Cells, pinned: &[bool]) -> Vec<bool> {
+fn firm(cells: &Cells, pinned: &[bool], springs: &[Patch]) -> Vec<bool> {
     let grid = &cells.grid;
-    let spread = |points: Vec<usize>| {
-        let mut points = points.into_iter();
-        let from = |a: [usize; 3], l: usize| {
-            let b = grid.index(l);
-            [0, 1, 2].map(|k| b[k] as i64 - a[k] as i64)
-        };
-        let Some(a) = points.next().map(|l| grid.index(l)) else {
-            return false;
-        };
-        let Some(ab) = points.by_ref().map(|l| from(a, l)).find(|d| *d != [0; 3]) else {
-            return false;
-        };
-        points.any(|l| {
-            let ac = from(a, l);
-            (0..3).any(|k| ab[(k + 1) % 3] * ac[(k + 2) % 3] != ab[(k + 2) % 3] * ac[(k + 1) % 3])
-        })
-    };
     let mut kept = vec![false; grid.points()];
-    for piece in pieces(cells) {
-        let corners = piece
+    let mut own = vec![NONE; grid.points()];
+    let pieces = pieces(cells);
+    let mut points: Vec<Vec<P>> = vec![Vec::new(); pieces.len()];
+    for (i, piece) in pieces.iter().enumerate() {
+        for l in piece {
+            own[*l] = i as u32;
+            let corners = (0..8).map(|a| *l + grid.corner(a));
+            points[i].extend(corners.filter(|l| pinned[*l]).map(|l| grid.point(l)));
+        }
+    }
+    for p in springs {
+        points[own[p.cell as usize] as usize].push(p.at.map(|v| v as f64));
+    }
+    for (piece, points) in pieces.iter().zip(&points) {
+        let Some(a) = points.first() else { continue };
+        let from = |p: &P| [0, 1, 2].map(|k| p[k] - a[k]);
+        let far = points
             .iter()
-            .flat_map(|l| (0..8).map(|a| *l + grid.corner(a)))
-            .filter(|l| pinned[*l])
-            .collect();
-        if spread(corners) {
+            .map(from)
+            .max_by(|p, q| length(*p).total_cmp(&length(*q)));
+        let far = far.unwrap_or([0.0; 3]);
+        let least = 1e-3 * grid.h * length(far);
+        if points.iter().any(|p| length(cross(far, from(p))) > least) {
             piece.iter().for_each(|l| kept[*l] = true);
         }
     }
@@ -1576,7 +1677,7 @@ pub fn run_with(
         .collect();
     // Right at a hold or under a push at a point the stress is a quirk of
     // holding and pushing at exact corners, so those cells do not count.
-    let (clear, quirk) = part.worst(&push.pushed, |c| stress[c]);
+    let [clear, quirk] = part.worst(&push.pushed, |c| stress[c]);
     let worst = match (clear, quirk) {
         (Some(clear), quirk) => {
             if let Some(quirk) = quirk.filter(|q| q.0 > clear.0) {
@@ -1601,7 +1702,7 @@ pub fn run_with(
     let load = match part.weak.is_empty() {
         true => worst.0,
         false => {
-            let (clear, quirk) = part.worst(&push.pushed, |c| stress[c] / part.weak[c]);
+            let [clear, quirk] = part.worst(&push.pushed, |c| stress[c] / part.weak[c]);
             clear.or(quirk).map_or(0.0, |v| v.0)
         }
     };

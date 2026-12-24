@@ -83,7 +83,9 @@ fn spread(mut a: Vec<Vec<f64>>) -> (Vec<f64>, Vec<Vec<f64>>) {
         .map(|i| (0..n).map(|j| (i == j) as u8 as f64).collect())
         .collect();
     for _ in 0..60 {
-        let off: f64 = (0..n).map(|i| (0..i).map(|j| a[i][j] * a[i][j]).sum::<f64>()).sum();
+        let off: f64 = (0..n)
+            .map(|i| (0..i).map(|j| a[i][j] * a[i][j]).sum::<f64>())
+            .sum();
         let all: f64 = (0..n).map(|i| a[i][i] * a[i][i]).sum();
         if off <= 1e-28 * all {
             break;
@@ -113,7 +115,10 @@ fn spread(mut a: Vec<Vec<f64>>) -> (Vec<f64>, Vec<Vec<f64>>) {
     let mut order: Vec<usize> = (0..n).collect();
     order.sort_by(|i, j| a[*j][*j].total_cmp(&a[*i][*i]));
     let sizes = order.iter().map(|i| a[*i][*i]).collect();
-    let ways = order.iter().map(|i| v.iter().map(|row| row[*i]).collect()).collect();
+    let ways = order
+        .iter()
+        .map(|i| v.iter().map(|row| row[*i]).collect())
+        .collect();
     (sizes, ways)
 }
 
@@ -130,7 +135,10 @@ fn less(a: C, b: C) -> C {
 
 fn over(a: C, b: C) -> C {
     let d = b[0] * b[0] + b[1] * b[1];
-    [(a[0] * b[0] + a[1] * b[1]) / d, (a[1] * b[0] - a[0] * b[1]) / d]
+    [
+        (a[0] * b[0] + a[1] * b[1]) / d,
+        (a[1] * b[0] - a[0] * b[1]) / d,
+    ]
 }
 
 fn root(a: C) -> C {
@@ -155,14 +163,21 @@ fn sizes(a: &[Vec<f64>]) -> Option<Vec<C>> {
         let size: f64 = v.iter().map(|v| v * v).sum();
         for j in 0..n {
             let s: f64 = v.iter().enumerate().map(|(i, v)| v * a[k + 1 + i][j]).sum();
-            v.iter().enumerate().for_each(|(i, v)| a[k + 1 + i][j] -= 2.0 * s / size * v);
+            v.iter()
+                .enumerate()
+                .for_each(|(i, v)| a[k + 1 + i][j] -= 2.0 * s / size * v);
         }
         for row in a.iter_mut() {
             let s: f64 = v.iter().enumerate().map(|(i, v)| v * row[k + 1 + i]).sum();
-            v.iter().enumerate().for_each(|(i, v)| row[k + 1 + i] -= 2.0 * s / size * v);
+            v.iter()
+                .enumerate()
+                .for_each(|(i, v)| row[k + 1 + i] -= 2.0 * s / size * v);
         }
     }
-    let mut h: Vec<Vec<C>> = a.iter().map(|r| r.iter().map(|v| [*v, 0.0]).collect()).collect();
+    let mut h: Vec<Vec<C>> = a
+        .iter()
+        .map(|r| r.iter().map(|v| [*v, 0.0]).collect())
+        .collect();
     let size = |c: C| c[0].abs() + c[1].abs();
     let mut out = Vec::with_capacity(n);
     let (mut end, mut tries) = (n, 0);
@@ -170,9 +185,7 @@ fn sizes(a: &[Vec<f64>]) -> Option<Vec<C>> {
         let e = end - 1;
         let from = (1..end)
             .rev()
-            .find(|i| {
-                size(h[*i][*i - 1]) <= 1e-15 * (size(h[*i][*i]) + size(h[*i - 1][*i - 1]))
-            })
+            .find(|i| size(h[*i][*i - 1]) <= 1e-15 * (size(h[*i][*i]) + size(h[*i - 1][*i - 1])))
             .unwrap_or(0);
         if from == e {
             out.push(h[e][e]);
@@ -185,13 +198,20 @@ fn sizes(a: &[Vec<f64>]) -> Option<Vec<C>> {
             return None;
         }
         // The size of the last 2 x 2 nearest to its last number.
-        let half = [(h[e - 1][e - 1][0] - h[e][e][0]) / 2.0, (h[e - 1][e - 1][1] - h[e][e][1]) / 2.0];
+        let half = [
+            (h[e - 1][e - 1][0] - h[e][e][0]) / 2.0,
+            (h[e - 1][e - 1][1] - h[e][e][1]) / 2.0,
+        ];
         let link = times(h[e - 1][e], h[e][e - 1]);
         let square = times(half, half);
         let r = root([square[0] + link[0], square[1] + link[1]]);
         let mean = [h[e][e][0] + half[0], h[e][e][1] + half[1]];
         let (x, y) = ([mean[0] + r[0], mean[1] + r[1]], less(mean, r));
-        let mut shift = if size(less(x, h[e][e])) < size(less(y, h[e][e])) { x } else { y };
+        let mut shift = if size(less(x, h[e][e])) < size(less(y, h[e][e])) {
+            x
+        } else {
+            y
+        };
         if tries % 20 == 0 {
             shift = [h[e][e][0] + size(h[e][e - 1]), h[e][e][1]];
         }
@@ -265,7 +285,7 @@ fn strongest(
         })
         .collect();
     // The directions so far, what stiffness makes of them and what b does.
-    let (mut v, mut kv, mut bv): (Vec<Vec<f64>>, Vec<Vec<f64>>, Vec<Vec<f64>>) = Default::default();
+    let [mut v, mut kv, mut bv]: [Vec<Vec<f64>>; 3] = Default::default();
     let mut table: Vec<Vec<f64>> = Vec::new();
     let mut before: Vec<f64> = Vec::new();
     loop {
@@ -311,7 +331,10 @@ fn strongest(
         let scale = top.first().copied().unwrap_or(0.0).abs();
         let still = top.len() == before.len()
             && top.len() == count.min(free)
-            && top.iter().zip(&before).all(|(a, b)| (a - b).abs() <= 1e-7 * a.abs().max(1e-6 * scale));
+            && top
+                .iter()
+                .zip(&before)
+                .all(|(a, b)| (a - b).abs() <= 1e-7 * a.abs().max(1e-6 * scale));
         progress((v.len() as f32 / most as f32).min(0.99));
         if still || starts.is_empty() || v.len() >= most {
             let shapes = ways
@@ -371,7 +394,12 @@ impl<'a, 'b> Shaking<'a, 'b> {
         if !answer.settled {
             return Err("The stress from the loads did not settle, so nothing more can be said. Use fewer cells.".into());
         }
-        Ok(self.part.locals(&answer.x).iter().map(|l| l.middle).collect())
+        Ok(self
+            .part
+            .locals(&answer.x)
+            .iter()
+            .map(|l| l.middle)
+            .collect())
     }
 
     /// A little of the mass's own stiffness, for a part that nothing holds:
@@ -381,17 +409,23 @@ impl<'a, 'b> Shaking<'a, 'b> {
             return Ok(0.0);
         }
         let dims = self.part.cells.grid.dims();
-        let thin = *dims.iter().min().unwrap_or(&1) as f64 / *dims.iter().max().unwrap_or(&1) as f64;
+        let thin =
+            *dims.iter().min().unwrap_or(&1) as f64 / *dims.iter().max().unwrap_or(&1) as f64;
         let fast = self.part.s.material.stiffness_mpa / self.part.density()?;
         Ok(0.1 * fast / self.part.longest.powi(2) * (thin * thin).max(1e-3))
     }
 
     fn net(&self, stress: Vec<[f64; 6]>, shift: f64) -> Net<'_> {
         self.part.net(Extra {
-            slopes: if stress.is_empty() { Vec::new() } else { self.slopes.clone() },
+            slopes: if stress.is_empty() {
+                Vec::new()
+            } else {
+                self.slopes.clone()
+            },
             stress,
             shift,
             mass: self.mass.clone(),
+            ..Extra::default()
         })
     }
 
@@ -449,7 +483,11 @@ impl Small {
             }
         }
         // Speeds and movements of one size, so that rounding hurts neither.
-        let scale = (0..n).map(|i| a[n + i][i].abs()).fold(0.0, f64::max).sqrt().max(1e-300);
+        let scale = (0..n)
+            .map(|i| a[n + i][i].abs())
+            .fold(0.0, f64::max)
+            .sqrt()
+            .max(1e-300);
         for i in 0..n {
             for j in 0..n {
                 a[i][n + j] *= scale;
@@ -462,7 +500,10 @@ impl Small {
         // They come in pairs, one each way round.
         let mut hz: Vec<f64> = found.iter().map(|c| c[1].abs() / (2.0 * PI)).collect();
         hz.sort_by(f64::total_cmp);
-        Some((hz.chunks_exact(2).map(|c| (c[0] + c[1]) / 2.0).collect(), grows))
+        Some((
+            hz.chunks_exact(2).map(|c| (c[0] + c[1]) / 2.0).collect(),
+            grows,
+        ))
     }
 }
 
@@ -496,7 +537,9 @@ impl Shaking<'_, '_> {
         }
         let table = |f: &dyn Fn(&[f64]) -> Vec<f64>| -> Vec<Vec<f64>> {
             let made: Vec<Vec<f64>> = v.iter().map(|x| f(x)).collect();
-            v.iter().map(|a| made.iter().map(|b| dot_all(a, b)).collect()).collect()
+            v.iter()
+                .map(|a| made.iter().map(|b| dot_all(a, b)).collect())
+                .collect()
         };
         let plain = self.net(Vec::new(), 0.0);
         let pull = |net: &Net, x: &[f64]| {
@@ -525,10 +568,13 @@ impl Shaking<'_, '_> {
         };
         let axis = turning.axis;
         let out = table(&|x| {
-            turn(&|v| {
-                let up: f64 = (0..3).map(|k| v[k] * axis[k]).sum();
-                [0, 1, 2].map(|k| v[k] - up * axis[k])
-            }, x)
+            turn(
+                &|v| {
+                    let up: f64 = (0..3).map(|k| v[k] * axis[k]).sum();
+                    [0, 1, 2].map(|k| v[k] - up * axis[k])
+                },
+                x,
+            )
         });
         let mut aside = table(&|x| turn(&|v| cross(axis, v).map(|v| 2.0 * v), x));
         for i in 0..v.len() {
@@ -600,7 +646,10 @@ fn steady(loads: &[Load]) -> Vec<Load> {
 /// A shape as a field: its largest movement is 1 mm, and the fourth number is
 /// how far each cell moves.
 fn picture(part: &Part, x: &[f64]) -> Field {
-    let most = x.chunks_exact(3).map(|v| super::dot(v, v).sqrt()).fold(0.0, f64::max);
+    let most = x
+        .chunks_exact(3)
+        .map(|v| super::dot(v, v).sqrt())
+        .fold(0.0, f64::max);
     let x: Vec<f64> = x.iter().map(|v| v / most.max(1e-300)).collect();
     let mut field = part.field(&x, |_| 0.0);
     for d in &mut field.data {
@@ -635,7 +684,10 @@ pub fn vibrate(
     let Some((turning, rpm)) = spin.filter(|s| s.1 != 0.0) else {
         let (squares, shapes) = shaking.slowest(rest, count, cancel, progress)?;
         progress(1.0);
-        let hz = squares.iter().map(|w| w.max(0.0).sqrt() / (2.0 * PI)).collect();
+        let hz = squares
+            .iter()
+            .map(|w| w.max(0.0).sqrt() / (2.0 * PI))
+            .collect();
         let modes = Modes {
             hz,
             notes,
@@ -648,7 +700,10 @@ pub fn vibrate(
     let speed = rpm * PI / 30.0;
     let both = sum_stress(&rest, &pull, 1.0);
     let (_, shapes) = shaking.slowest(both, count + 6, cancel, progress)?;
-    let each: Vec<[f64; 6]> = pull.iter().map(|s| s.map(|v| v / (speed * speed))).collect();
+    let each: Vec<[f64; 6]> = pull
+        .iter()
+        .map(|s| s.map(|v| v / (speed * speed)))
+        .collect();
     let small = shaking.small(&shapes.iter().collect::<Vec<_>>(), &rest, &each, &turning);
     let (mut hz, grows) = small.hz(speed).ok_or("The frequencies did not settle.")?;
     if grows {
@@ -663,11 +718,16 @@ pub fn vibrate(
         withheld,
         seconds: clock.elapsed().as_secs_f64(),
     };
-    let shown = shapes.iter().take(count).map(|x| picture(&part, x)).collect();
+    let shown = shapes
+        .iter()
+        .take(count)
+        .map(|x| picture(&part, x))
+        .collect();
     Ok((modes, shown))
 }
 
-const GROWS: &str = "hz: at this speed one way of moving grows by itself, so the part cannot run there.";
+const GROWS: &str =
+    "hz: at this speed one way of moving grows by itself, so the part cannot run there.";
 
 fn sum_stress(a: &[[f64; 6]], b: &[[f64; 6]], by: f64) -> Vec<[f64; 6]> {
     if a.is_empty() {
@@ -695,8 +755,16 @@ impl Shaking<'_, '_> {
         let all = self.stress(&[load], &mut Vec::new(), cancel)?;
         // Heat and wind are in every answer; take them off again.
         let same = self.part.options.heat.is_some() || self.part.options.wind.is_some();
-        let still = if same { self.stress(&[], &mut Vec::new(), cancel)? } else { Vec::new() };
-        Ok(if still.is_empty() { all } else { sum_stress(&all, &still, -1.0) })
+        let still = if same {
+            self.stress(&[], &mut Vec::new(), cancel)?
+        } else {
+            Vec::new()
+        };
+        Ok(if still.is_empty() {
+            all
+        } else {
+            sum_stress(&all, &still, -1.0)
+        })
     }
 }
 
@@ -752,8 +820,17 @@ pub fn campbell(
     };
     let square = speed(fastest).powi(2);
     let each: Vec<[f64; 6]> = pull.iter().map(|s| s.map(|v| v / square)).collect();
-    let small = shaking.small(&slow.iter().chain(&fast).collect::<Vec<_>>(), &rest, &each, &turning);
-    let at = |rpm: f64| small.hz(speed(rpm)).ok_or("The frequencies did not settle.".to_string());
+    let small = shaking.small(
+        &slow.iter().chain(&fast).collect::<Vec<_>>(),
+        &rest,
+        &each,
+        &turning,
+    );
+    let at = |rpm: f64| {
+        small
+            .hz(speed(rpm))
+            .ok_or("The frequencies did not settle.".to_string())
+    };
     let mut hz = Vec::new();
     let mut unsafe_from = None;
     for rpm in &rotor.rpms {
@@ -765,7 +842,9 @@ pub fn campbell(
         hz.push(found);
     }
     if let Some(rpm) = unsafe_from {
-        withheld.push(format!("hz: from {rpm:.0} rpm one way of moving grows by itself, so the part cannot run there."));
+        withheld.push(format!(
+            "hz: from {rpm:.0} rpm one way of moving grows by itself, so the part cannot run there."
+        ));
     }
     let mut crossings = Vec::new();
     for w in 0..rotor.rpms.len().saturating_sub(1) {
@@ -849,7 +928,9 @@ pub fn buckling(
     let mut withheld = part.withheld.clone();
     let factor = if m[0] > 1e-6 { 1.0 / m[0] } else { 1e6 };
     if factor >= 1e6 {
-        notes.push("Nothing in the part is pressed hard enough for it to buckle under this load.".into());
+        notes.push(
+            "Nothing in the part is pressed hard enough for it to buckle under this load.".into(),
+        );
     }
     notes.push("This is for a perfectly straight part whose material does not give. Real thin shells buckle at a quarter to a half of it, straight columns close to it. Check the stress as well: a stocky part gives before it buckles.".into());
     if factor < 1.0 {
@@ -871,8 +952,14 @@ mod tests {
 
     #[test]
     fn small_matrices_are_taken_apart_right() {
-        let (s, v) = spread(vec![vec![2.0, 1.0, 0.0], vec![1.0, 2.0, 0.0], vec![0.0, 0.0, 5.0]]);
-        assert!((s[0] - 5.0).abs() < 1e-12 && (s[1] - 3.0).abs() < 1e-12 && (s[2] - 1.0).abs() < 1e-12);
+        let (s, v) = spread(vec![
+            vec![2.0, 1.0, 0.0],
+            vec![1.0, 2.0, 0.0],
+            vec![0.0, 0.0, 5.0],
+        ]);
+        assert!(
+            (s[0] - 5.0).abs() < 1e-12 && (s[1] - 3.0).abs() < 1e-12 && (s[2] - 1.0).abs() < 1e-12
+        );
         assert!((v[1][0] - v[1][1]).abs() < 1e-12);
         // Sizes 1, 2 and 3 +- 4i.
         let a = [
@@ -894,7 +981,10 @@ mod tests {
         }
         let mut found = sizes(&a).unwrap();
         found.sort_by(|a, b| a[0].total_cmp(&b[0]).then(a[1].total_cmp(&b[1])));
-        for (got, want) in found.iter().zip([[1.0, 0.0], [2.0, 0.0], [3.0, -4.0], [3.0, 4.0]]) {
+        for (got, want) in found
+            .iter()
+            .zip([[1.0, 0.0], [2.0, 0.0], [3.0, -4.0], [3.0, 4.0]])
+        {
             assert!((got[0] - want[0]).abs() < 1e-10 && (got[1] - want[1]).abs() < 1e-10);
         }
     }

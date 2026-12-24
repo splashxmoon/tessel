@@ -70,11 +70,32 @@ pub(crate) struct Extra {
     pub shift: f64,
     /// For each shape, how its mass is shared by its corners, tonnes.
     pub mass: Vec<[[f64; 8]; 8]>,
+    /// The springs that hold the surface in some cells, N/mm.
+    pub grips: Grips,
+}
+
+/// Cells whose surface is held: each has its own springs between its corners.
+#[derive(Clone, Default)]
+pub(crate) struct Grips {
+    /// For each cell, which springs it has, or NONE. Empty for none at all.
+    pub of: Vec<u32>,
+    pub list: Vec<[[f64; 8]; 8]>,
+}
+
+impl Grips {
+    pub fn get(&self, cell: usize) -> Option<&[[f64; 8]; 8]> {
+        self.list.get(*self.of.get(cell)? as usize)
+    }
 }
 
 impl Extra {
     pub fn none(&self) -> bool {
         self.stress.is_empty() && self.shift == 0.0
+    }
+
+    /// Nothing besides its stiffness in this cell.
+    fn plain(&self, cell: usize) -> bool {
+        self.none() && self.grips.get(cell).is_none()
     }
 
     /// Between corners `a` and `b` of a cell, the same along x, y and z.
@@ -86,6 +107,9 @@ impl Extra {
         }
         if self.shift != 0.0 {
             sum += self.shift * self.mass[shape][a][b];
+        }
+        if let Some(grip) = self.grips.get(cell) {
+            sum += grip[a][b];
         }
         sum
     }
@@ -142,7 +166,13 @@ fn invert(k: [[f64; 3]; 3]) -> [f64; 9] {
     if det > 1e-12 * size {
         std::array::from_fn(|i| c(i % 3, i / 3) / det)
     } else {
-        std::array::from_fn(|i| if i % 4 == 0 { 1.0 / k[i / 3][i / 3].max(1e-300) } else { 0.0 })
+        std::array::from_fn(|i| {
+            if i % 4 == 0 {
+                1.0 / k[i / 3][i / 3].max(1e-300)
+            } else {
+                0.0
+            }
+        })
     }
 }
 
@@ -204,11 +234,22 @@ impl<'a> Net<'a> {
         let simple = net.soft.is_empty() && net.extra.none();
         net.plain = (0..joints.at.len())
             .into_par_iter()
-            .map(|n| simple && net.about(n).all(|(_, c)| net.shape[c] == FULL))
+            .map(|n| {
+                simple
+                    && net
+                        .about(n)
+                        .all(|(_, c)| net.shape[c] == FULL && net.extra.plain(c))
+            })
             .collect();
         net.ease = (0..joints.at.len())
             .into_par_iter()
-            .map(|n| if held[n] { [0.0; 9] } else { invert(net.own(n)) })
+            .map(|n| {
+                if held[n] {
+                    [0.0; 9]
+                } else {
+                    invert(net.own(n))
+                }
+            })
             .collect();
         net.blocks = net.divide();
         net
@@ -269,7 +310,7 @@ impl<'a> Net<'a> {
             for i in 0..3 {
                 out[i] += by * dot24(&k[3 * a + i], &u);
             }
-            if !self.extra.none() {
+            if !self.extra.plain(c) {
                 for b in 0..8 {
                     let link = self.extra.link(c, shape, self.grid.h, a, b);
                     for i in 0..3 {
@@ -328,11 +369,10 @@ impl<'a> Net<'a> {
         for l in &joints.cells {
             let of = joints.of(grid, *l as usize);
             for b in 1..8 {
-                for a in [b & (b - 1)] {
-                    if key(of[a], side) == key(of[b], side) {
-                        let (x, y) = (top(&mut up, of[a] as u32), top(&mut up, of[b] as u32));
-                        up[x.max(y) as usize] = x.min(y);
-                    }
+                let a = b & (b - 1);
+                if key(of[a], side) == key(of[b], side) {
+                    let (x, y) = (top(&mut up, of[a] as u32), top(&mut up, of[b] as u32));
+                    up[x.max(y) as usize] = x.min(y);
                 }
             }
         }
@@ -371,7 +411,6 @@ impl<'a> Net<'a> {
             shrink: 1.0 / side as f64,
             answer: Vec::new(),
         };
-        let plain = self.extra.none();
         type Pairs = HashMap<(u32, u32), [[f64; 6]; 6]>;
         let pairs: Vec<Pairs> = joints
             .cells
@@ -383,6 +422,7 @@ impl<'a> Net<'a> {
                     let c = chunk * 4 * CHUNK + i;
                     let corners = joints.of(grid, *l as usize);
                     let own = corners.map(|n| blocks.of[n]);
+                    let plain = self.extra.plain(c);
                     // A cell that moves with its block puts up no force.
                     if plain && own.iter().all(|b| *b == own[0]) {
                         continue;
@@ -395,8 +435,8 @@ impl<'a> Net<'a> {
                         let mut f = [[0.0; 6]; 24];
                         for r in 0..24 {
                             for w in 0..6 {
-                                f[r][w] =
-                                    by * (0..3).map(|j| k[r][3 * b + j] * ways[b][j][w]).sum::<f64>();
+                                f[r][w] = by
+                                    * (0..3).map(|j| k[r][3 * b + j] * ways[b][j][w]).sum::<f64>();
                             }
                         }
                         if !plain {
@@ -430,6 +470,19 @@ impl<'a> Net<'a> {
             for v in 0..6 {
                 for w in 0..6 {
                     m[(6 * *a as usize + v) * size + 6 * *b as usize + w] += k[v][w];
+                }
+            }
+        }
+        // A part that nothing holds can go anywhere: keep its largest block
+        // still, and the others move beside it.
+        let loose = !self.held.contains(&true)
+            && self.extra.grips.list.is_empty()
+            && self.extra.shift == 0.0;
+        if loose {
+            let still = (0..blocks.list.len()).max_by_key(|b| blocks.list[*b].len());
+            for p in still.into_iter().flat_map(|b| 6 * b..6 * b + 6) {
+                for i in 0..size {
+                    (m[p * size + i], m[i * size + p]) = (0.0, 0.0);
                 }
             }
         }

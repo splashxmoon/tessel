@@ -72,7 +72,8 @@ fn corner(a: usize) -> Poly {
 }
 
 fn read(poly: &Poly, p: P) -> f64 {
-    let power = |m: usize| p[0].powi(m as i32 % 3) * p[1].powi(m as i32 / 3 % 3) * p[2].powi(m as i32 / 9);
+    let power =
+        |m: usize| p[0].powi(m as i32 % 3) * p[1].powi(m as i32 / 3 % 3) * p[2].powi(m as i32 / 9);
     poly.iter().map(|(m, v)| v * power(*m)).sum()
 }
 
@@ -308,7 +309,9 @@ pub(crate) fn mass(moments: &Moments) -> [[f64; 8]; 8] {
     std::array::from_fn(|a| {
         std::array::from_fn(|b| {
             let mut sum = 0.0;
-            product(&corner(a), &corner(b), 1.0, &mut |m, v| sum += v * moments[m]);
+            product(&corner(a), &corner(b), 1.0, &mut |m, v| {
+                sum += v * moments[m]
+            });
             sum
         })
     })
