@@ -95,6 +95,7 @@ use serde::{Deserialize, Serialize};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
 
+mod body;
 mod stats;
 mod surface;
 use stats::mean;
@@ -422,7 +423,8 @@ struct Link {
 }
 
 /// One grid of the nest. Each is a box of cells half the size of those of the
-/// grid around it; only the finest holds the body.
+/// grid around it. The last of the chain of grids, the trunk, holds the
+/// body; patches of finer cells inside the trunk hold parts of it again.
 struct Level {
     n: [usize; 3],
     /// Cell size, and the centre of cell 0 in tunnel axes, both in mm.
@@ -436,9 +438,15 @@ struct Level {
     /// The cell of the grid around this one that holds this grid's first two
     /// cells of its own.
     at: [usize; 3],
-    /// The cells of this grid that a finer grid takes over: from the first
-    /// up to the second. They hold nothing but what the finer grid sends out.
-    hole: Option<[[usize; 3]; 2]>,
+    /// The grids inside this one, and the cells of this grid that each takes
+    /// over: from the first up to the second. They hold nothing but what the
+    /// finer grid sends out. Holes never touch each other.
+    kids: Vec<usize>,
+    holes: Vec<[[usize; 3]; 2]>,
+    /// Cell size over the trunk's.
+    ratio: f64,
+    /// Where the body crosses this grid's border.
+    cut: Option<body::Cut>,
     /// Empty when the body is not on this grid.
     solid: Vec<bool>,
     /// Per slab: the links, where each row's links start, and the solid runs.
@@ -705,6 +713,9 @@ impl Level {
             .map(|(z, out)| {
                 if !self.outer {
                     self.pass_border(src, out, z);
+                    if let Some(cut) = &self.cut {
+                        cut.bounce(self, src, out, z);
+                    }
                 }
                 if (self.lo[2]..self.hi[2]).contains(&z) {
                     self.step_slab(src, out, z)
@@ -829,9 +840,13 @@ impl Level {
         let mut f = [[0.0f32; B]; Q];
         let mut u = [[0.0f32; B]; 3];
         let mut nut = [0.0f32; B];
-        let hole = self.hole.filter(|[a, b]| (a[2]..b[2]).contains(&z));
+        let holes = self.holes.iter().filter(|[a, b]| (a[2]..b[2]).contains(&z));
         for y in self.lo[1]..self.hi[1] {
-            let hole = hole.filter(|[a, b]| (a[1]..b[1]).contains(&y));
+            let mut holes = holes
+                .clone()
+                .filter(|[a, b]| (a[1]..b[1]).contains(&y))
+                .peekable();
+            let whole = holes.peek().is_none();
             // Where each direction's populations come from in this row.
             let mut from = [0usize; Q];
             let mut push = [0.0f32; Q];
@@ -856,7 +871,7 @@ impl Level {
                 .peekable();
             for x in (self.lo[0]..self.hi[0]).step_by(B) {
                 // Cells a finer grid has taken over need no working out.
-                if hole.is_some_and(|[a, b]| x >= a[0] && x + B <= b[0]) {
+                if !whole && holes.clone().any(|[a, b]| x >= a[0] && x + B <= b[0]) {
                     continue;
                 }
                 for i in 0..Q {
@@ -956,7 +971,7 @@ impl Level {
                 out[row + *a as usize..row + *b as usize].fill(0.0);
             }
         }
-        if let Some([a, b]) = hole {
+        for [a, b] in holes {
             for i in 0..Q {
                 for y in a[1]..b[1] {
                     let row = (i * ny + y) * nx;
@@ -1059,7 +1074,7 @@ impl Level {
     }
 
     fn in_hole(&self, x: usize, y: usize, z: usize) -> bool {
-        self.hole.is_some_and(|[a, b]| {
+        self.holes.iter().any(|[a, b]| {
             (a[0]..b[0]).contains(&x) && (a[1]..b[1]).contains(&y) && (a[2]..b[2]).contains(&z)
         })
     }
@@ -1096,6 +1111,13 @@ impl Level {
     /// worked out between cells, so exactly the mass and momentum this grid
     /// sends is what the finer grid receives.
     fn hand_down(&self, f: &[f32], child: &Level, out: &mut [f32]) {
+        self.hand_down_whole(f, child, out);
+        if let Some(cut) = &child.cut {
+            cut.hand_down(self, f, child, out);
+        }
+    }
+
+    fn hand_down_whole(&self, f: &[f32], child: &Level, out: &mut [f32]) {
         let [nx, ny, _] = self.n;
         let [cnx, cny, _] = child.n;
         let mine = |k: usize, j: usize| {
@@ -1135,18 +1157,49 @@ impl Level {
     /// what that cell receives, so it is put where the cell will look for it:
     /// in the neighbour the population would have come from, which is a cell
     /// the finer grid has taken over and holds nothing else.
-    fn hand_up(&self, child: &Level, fine: &[f32], f: &mut [f32]) {
+    fn hand_up(&self, [a, b]: [[usize; 3]; 2], child: &Level, fine: &[f32], f: &mut [f32]) {
         let [nx, ny, _] = self.n;
         let [cnx, cny, _] = child.n;
         let (cslab, cplane) = (child.slab(), cnx * cny);
-        let Some([a, b]) = self.hole else { return };
+        // The average of the eight fine cells from `at` on, less those in the
+        // body.
+        let average = |at: usize, plane: usize| -> f32 {
+            let first = at + plane * cplane;
+            let eight = [
+                0,
+                1,
+                cnx,
+                cnx + 1,
+                cslab,
+                cslab + 1,
+                cslab + cnx,
+                cslab + cnx + 1,
+            ];
+            if child.cut.is_some() {
+                let (z, j) = (at / cslab, at % cslab);
+                let cell = |o: usize| (z + o / cslab) * cplane + j + o % cslab;
+                let (mut sum, mut n) = (0.0, 0.0f32);
+                for o in eight {
+                    if !child.solid[cell(o)] {
+                        sum += fine[first + o];
+                        n += 1.0;
+                    }
+                }
+                return sum / n.max(1.0);
+            }
+            let mut sum = fine[first];
+            for o in &eight[1..] {
+                sum += fine[first + o];
+            }
+            sum / 8.0
+        };
         f.par_chunks_mut(self.slab())
             .enumerate()
             .for_each(|(z, slab)| {
                 if z < a[2] || z >= b[2] {
                     return;
                 }
-                let lid = (z == a[2] && !self.ground) || z == b[2] - 1;
+                let lid = (z == a[2] && !child.ground) || z == b[2] - 1;
                 for y in a[1]..b[1] {
                     // Only cells on the outside of the hole have such neighbours.
                     let whole = lid || y == a[1] || y == b[1] - 1;
@@ -1163,16 +1216,8 @@ impl Level {
                             let first: [usize; 3] =
                                 std::array::from_fn(|k| child.lo[k] + 2 * (cell[k] - a[k]));
                             for i in VEL..VEL + 3 {
-                                let at = first[2] * cslab + i * cplane + first[1] * cnx + first[0];
-                                slab[(i * ny + y) * nx + x] = (fine[at]
-                                    + fine[at + 1]
-                                    + fine[at + cnx]
-                                    + fine[at + cnx + 1]
-                                    + fine[at + cslab]
-                                    + fine[at + cslab + 1]
-                                    + fine[at + cslab + cnx]
-                                    + fine[at + cslab + cnx + 1])
-                                    / 8.0;
+                                let at = first[2] * cslab + first[1] * cnx + first[0];
+                                slab[(i * ny + y) * nx + x] = average(at, i);
                             }
                             for i in 1..Q {
                                 let mut to: [i64; 3] =
@@ -1200,20 +1245,8 @@ impl Level {
                                 let first: [usize; 3] = std::array::from_fn(|k| {
                                     (child.lo[k] as i64 + 2 * (to[k] - a[k] as i64)) as usize
                                 });
-                                let at = first[2] * cslab
-                                    + as_it_is * cplane
-                                    + first[1] * cnx
-                                    + first[0];
-                                let v = (fine[at]
-                                    + fine[at + 1]
-                                    + fine[at + cnx]
-                                    + fine[at + cnx + 1]
-                                    + fine[at + cslab]
-                                    + fine[at + cslab + 1]
-                                    + fine[at + cslab + cnx]
-                                    + fine[at + cslab + cnx + 1])
-                                    / 8.0;
-                                slab[(i * ny + y) * nx + x] = v;
+                                let at = first[2] * cslab + first[1] * cnx + first[0];
+                                slab[(i * ny + y) * nx + x] = average(at, as_it_is);
                             }
                         }
                     }
@@ -1224,7 +1257,11 @@ impl Level {
 
 /// The grids, coarsest first, and what flows in them.
 struct Nest {
+    /// The chain up to the trunk, then the patches, each after the grid it
+    /// lies in.
     levels: Vec<Level>,
+    /// The last grid of the chain.
+    trunk: usize,
     now: Vec<Vec<f32>>,
     old: Vec<Vec<f32>>,
     /// Force on the body summed over the finest grid's steps.
@@ -1241,19 +1278,29 @@ impl Nest {
     /// steps of the next for each of this one. The finer grid goes first, so
     /// that what leaves it during those two steps is there for this one.
     fn advance(&mut self, l: usize) {
-        if l + 1 < self.levels.len() {
-            let (coarse, fine) = self.now.split_at_mut(l + 1);
-            self.levels[l].hand_down(&coarse[l], &self.levels[l + 1], &mut fine[0]);
-            self.advance(l + 1);
-            self.advance(l + 1);
-            let (coarse, fine) = self.now.split_at_mut(l + 1);
-            self.levels[l].hand_up(&self.levels[l + 1], &fine[0], &mut coarse[l]);
+        let kids = self.levels[l].kids.len();
+        for k in 0..kids {
+            let kid = self.levels[l].kids[k];
+            let mut fine = std::mem::take(&mut self.now[kid]);
+            self.levels[l].hand_down(&self.now[l], &self.levels[kid], &mut fine);
+            self.now[kid] = fine;
+            self.advance(kid);
+            self.advance(kid);
+        }
+        for k in 0..kids {
+            let (kid, hole) = (self.levels[l].kids[k], self.levels[l].holes[k]);
+            let mut coarse = std::mem::take(&mut self.now[l]);
+            self.levels[l].hand_up(hole, &self.levels[kid], &self.now[kid], &mut coarse);
+            self.now[l] = coarse;
         }
         let force = self.levels[l].step(&self.now[l], &mut self.old[l]);
         std::mem::swap(&mut self.now[l], &mut self.old[l]);
-        if l + 1 == self.levels.len() {
+        if l >= self.trunk {
+            // In the trunk's units, where a cell is `ratio` of the size and
+            // a step `ratio` of the time.
+            let r = self.levels[l].ratio;
             for k in 0..9 {
-                self.force[k] += force[k];
+                self.force[k] += force[k] * r * r * r * if (3..6).contains(&k) { r } else { 1.0 };
             }
         }
     }
@@ -1324,7 +1371,7 @@ impl Nest {
         most: usize,
         get: &(dyn Fn(usize, usize) -> [f32; 4] + Sync),
     ) -> Field {
-        let last = self.levels.last().unwrap();
+        let last = &self.levels[self.trunk];
         let (ground, speed) = (last.ground, last.speed);
         let mut cell = last.h;
         // `wide` of the way from the smaller view to the larger.
@@ -1737,25 +1784,16 @@ pub fn run_with(
     );
 
     // Fill the body: a cell is solid where a ray has entered more than left.
-    let mut hits: Vec<Vec<(f64, i32)>> = vec![Vec::new(); ny * nz];
-    cast(&tris, [origin[1], origin[2]], h, [ny, nz], |y, z, x, w| {
-        hits[z * ny + y].push((x, w))
-    });
-    let mut solid = vec![false; nx * ny * nz];
-    let mut leaks = 0;
-    for (row, hits) in hits.iter_mut().enumerate() {
-        hits.sort_by(|a, b| a.0.total_cmp(&b.0));
-        let mut depth = 0;
-        for i in 0..hits.len() {
-            depth += hits[i].1;
-            if depth != 0 && i + 1 < hits.len() {
-                let cell = |x: f64| (((x - origin[0]) / h).ceil().max(0.0) as usize).min(nx);
-                solid[row * nx + cell(hits[i].0)..row * nx + cell(hits[i + 1].0)].fill(true);
-            }
-        }
-        leaks += (depth != 0) as usize;
-    }
-    drop(hits);
+    let place = body::Place {
+        n,
+        h,
+        origin,
+        first,
+        end,
+        ground,
+        slippery: false,
+    };
+    let (solid, leaks) = body::fill(&tris, &place);
     let filled = solid.iter().filter(|s| **s).count();
     if filled == 0 {
         return Err("The body is thinner than one grid cell. Use more cells.".into());
@@ -1856,130 +1894,7 @@ pub fn run_with(
         0.0
     };
 
-    // How far each cell near the surface is from it, in cells.
-    let reach = 2.0f32;
-    let near: Vec<[V3; 3]> = tris
-        .iter()
-        .map(|t| t.map(|p| [0, 1, 2].map(|k| ((p[k] - origin[k]) / h) as f32)))
-        .collect();
-    let mut gap = vec![reach; nx * ny * nz];
-    // And which triangle is the nearest.
-    let mut nearest = vec![u32::MAX; nx * ny * nz];
-    gap.par_chunks_mut(nx * ny)
-        .zip(nearest.par_chunks_mut(nx * ny))
-        .enumerate()
-        .for_each(|(z, (gap, nearest))| {
-            for (index, t) in near.iter().enumerate() {
-                let lo = [0, 1, 2].map(|k| t[0][k].min(t[1][k]).min(t[2][k]) - reach);
-                let hi = [0, 1, 2].map(|k| t[0][k].max(t[1][k]).max(t[2][k]) + reach);
-                if (z as f32) < lo[2] || z as f32 > hi[2] {
-                    continue;
-                }
-                let span = |k: usize, n: usize| {
-                    (lo[k].ceil().max(0.0) as usize)
-                        ..((hi[k].floor() + 1.0).max(0.0) as usize).min(n)
-                };
-                for y in span(1, ny) {
-                    for x in span(0, nx) {
-                        let d = to_triangle([x as f32, y as f32, z as f32], *t);
-                        if d < gap[y * nx + x] {
-                            gap[y * nx + x] = d;
-                            nearest[y * nx + x] = index as u32;
-                        }
-                    }
-                }
-            }
-        });
-    // Each triangle's plane: its normal, and the normal times a corner.
-    let planes: Vec<([f32; 3], f32)> = near
-        .iter()
-        .map(|t| {
-            let n = crate::mesh::norm(crate::mesh::cross(sub(t[1], t[0]), sub(t[2], t[0])));
-            (n, dot(n, t[0]))
-        })
-        .collect();
-    drop(near);
-
-    // Where fluid touches the body.
-    let at = |x: usize, y: usize, z: usize| (z * ny + y) * nx + x;
-    let mut links = Vec::with_capacity(nz);
-    let mut rows = Vec::with_capacity(nz);
-    let mut runs = Vec::with_capacity(nz);
-    for z in 0..nz {
-        let (mut l, mut r, mut runs_z) = (Vec::new(), vec![0u32; ny + 1], Vec::new());
-        for y in 0..ny {
-            r[y] = l.len() as u32;
-            if !(first[1]..end[1]).contains(&y) || !(first[2]..end[2]).contains(&z) {
-                continue;
-            }
-            let mut x = first[0];
-            while x < end[0] {
-                if solid[at(x, y, z)] {
-                    let from = x;
-                    while x < end[0] && solid[at(x, y, z)] {
-                        x += 1;
-                    }
-                    runs_z.push([y as u32, from as u32, x as u32]);
-                    continue;
-                }
-                for (i, c) in C.iter().enumerate().skip(1) {
-                    let mut p = [x as i32 - c[0], y as i32 - c[1], z as i32 - c[2]];
-                    // The floor mirrors the body.
-                    let mirrored = slippery && p[2] == 0;
-                    if mirrored {
-                        p[2] = 1;
-                    }
-                    let inside = at(p[0] as usize, p[1] as usize, p[2] as usize);
-                    if !solid[inside] {
-                        continue;
-                    }
-                    let f = [x as i32 + c[0], y as i32 + c[1], z as i32 + c[2]];
-                    let far = !(ground && f[2] == 0)
-                        && !solid[at(f[0] as usize, f[1] as usize, f[2] as usize)];
-                    let here = gap[at(x, y, z)];
-                    let q = if mirrored {
-                        0.5
-                    } else {
-                        (here / (here + gap[inside]).max(1e-6)).clamp(0.02, 1.0)
-                    };
-                    // The wall the link meets: of the triangles nearest to
-                    // its two ends, the one whose plane lies between them.
-                    let ends = [[x as f32, y as f32, z as f32], p.map(|v| v as f32)];
-                    let crossed = [nearest[at(x, y, z)], nearest[inside]]
-                        .into_iter()
-                        .filter(|t| *t != u32::MAX)
-                        .map(|t| planes[t as usize])
-                        .max_by(|a, b| {
-                            let part = |(n, d): &([f32; 3], f32)| {
-                                let (near, far) = (dot(*n, ends[0]) - d, dot(*n, ends[1]) - d);
-                                // Opposite sides first, then the squarer hit.
-                                (if near * far <= 0.0 { 10.0 } else { 0.0 }) + (near - far).abs()
-                            };
-                            part(a).total_cmp(&part(b))
-                        });
-                    let mut n = crossed.map_or([0.0; 3], |(n, _)| n);
-                    if mirrored {
-                        n[2] = -n[2];
-                    }
-                    l.push(Link {
-                        x: x as u32,
-                        dir: i as u8,
-                        far,
-                        q,
-                        n,
-                    });
-                }
-                x += 1;
-            }
-        }
-        r[ny] = l.len() as u32;
-        links.push(l);
-        rows.push(r);
-        runs.push(runs_z);
-    }
-    drop(gap);
-    drop(nearest);
-    drop(planes);
+    let mut embedded = body::embed(&tris, &body::Place { slippery, ..place }, solid);
 
     // The grids.
     let mut levels = Vec::with_capacity(depth);
@@ -2015,30 +1930,38 @@ pub fn run_with(
                 let around = rim(l == 1, ground);
                 [0, 1, 2].map(|k| (b[0][k] / 2 - boxes[l - 1][0][k]) as usize + around[k][0])
             },
-            hole: boxes.get(l + 1).map(|finer| {
-                let from = [0, 1, 2].map(|k| (finer[0][k] / 2 - b[0][k]) as usize + rim_l[k][0]);
-                [
-                    from,
-                    [0, 1, 2].map(|k| from[k] + ((finer[1][k] - finer[0][k]) / 2) as usize),
-                ]
-            }),
+            kids: if finest { Vec::new() } else { vec![l + 1] },
+            ratio: scale,
+            cut: None,
+            holes: boxes
+                .get(l + 1)
+                .into_iter()
+                .map(|finer| {
+                    let from =
+                        [0, 1, 2].map(|k| (finer[0][k] / 2 - b[0][k]) as usize + rim_l[k][0]);
+                    [
+                        from,
+                        [0, 1, 2].map(|k| from[k] + ((finer[1][k] - finer[0][k]) / 2) as usize),
+                    ]
+                })
+                .collect(),
             solid: if finest {
-                std::mem::take(&mut solid)
+                std::mem::take(&mut embedded.solid)
             } else {
                 Vec::new()
             },
             links: if finest {
-                std::mem::take(&mut links)
+                std::mem::take(&mut embedded.links)
             } else {
                 vec![Vec::new(); n[2]]
             },
             rows: if finest {
-                std::mem::take(&mut rows)
+                std::mem::take(&mut embedded.rows)
             } else {
                 empty(n[1] + 1)
             },
             runs: if finest {
-                std::mem::take(&mut runs)
+                std::mem::take(&mut embedded.runs)
             } else {
                 vec![Vec::new(); n[2]]
             },
@@ -2081,6 +2004,7 @@ pub fn run_with(
     }
     let now: Vec<Vec<f32>> = levels.iter().map(|l| l.start()).collect();
     let mut nest = Nest {
+        trunk: depth - 1,
         old: now.clone(),
         now,
         levels,
@@ -2238,8 +2162,7 @@ pub fn run_with(
     let updates: f64 = nest
         .levels
         .iter()
-        .enumerate()
-        .map(|(l, lv)| (lv.cells() * rounds) as f64 * (1u64 << l) as f64)
+        .map(|lv| (lv.cells() * rounds) as f64 * per_round as f64 / lv.ratio)
         .sum();
     let updates_per_second = updates / clock.elapsed().as_secs_f64() / 1e6;
     if timing {
@@ -2251,7 +2174,7 @@ pub fn run_with(
     // air has run along the body to a point is taken from where the body
     // starts on the line through that point along the wind.
     let mirrored = (fr.axis == [1, 0, 2]) != fr.flip;
-    let finest = nest.levels.last().unwrap();
+    let finest = &nest.levels[nest.trunk];
     let front: Vec<f32> = (0..ny * nz)
         .into_par_iter()
         .map(|row| {
