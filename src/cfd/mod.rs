@@ -97,6 +97,7 @@ use std::time::Instant;
 
 mod stats;
 mod surface;
+mod wallmodel;
 use stats::mean;
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -460,6 +461,9 @@ struct Level {
     tau: Vec<f32>,
     /// Smagorinsky term, 0 when the flow is smooth.
     les: f32,
+    /// The boundary layer's grip on the flow, where the cells are too thick
+    /// to give it themselves.
+    wall: Option<wallmodel::Skin>,
 }
 
 /// Collide B cells: regularised, so only density, momentum and stress survive.
@@ -854,6 +858,7 @@ impl Level {
             let mut links = self.links[z][row[y] as usize..row[y + 1] as usize]
                 .iter()
                 .peekable();
+            let mut wall_cell = self.wall.as_ref().map_or(0, |w| w.row(y, z));
             for x in (self.lo[0]..self.hi[0]).step_by(B) {
                 // Cells a finer grid has taken over need no working out.
                 if hole.is_some_and(|[a, b]| x >= a[0] && x + B <= b[0]) {
@@ -916,6 +921,14 @@ impl Level {
                         }
                     }
                 }
+                // 1 where the wall holds the air, 0 where the model rules.
+                let mut held = [1.0f32; B];
+                if touching && let Some(wall) = &self.wall {
+                    let add = wall.slide(self, src, [x, y, z], &mut wall_cell, &mut f, &mut held);
+                    for k in 0..9 {
+                        force[k] += add[k];
+                    }
+                }
                 let mut tau: [f32; B] = self.tau[x..x + B].try_into().unwrap();
                 let mut les = [self.les; B];
                 if self.les > 0.0 && touching {
@@ -924,7 +937,7 @@ impl Level {
                     for k in 0..B {
                         if touches[k] {
                             tau[k] += 3.0 * nut[k];
-                            les[k] = WALL_SHARE * self.les;
+                            les[k] = WALL_SHARE * self.les * held[k];
                         }
                     }
                 }
@@ -2049,6 +2062,7 @@ pub fn run_with(
             speed: speed as f32,
             tau,
             les,
+            wall: None,
         });
     }
     let total: usize = levels.iter().map(|l| l.cells()).sum();
@@ -2089,6 +2103,20 @@ pub fn run_with(
         view,
     };
 
+    // The boundary layer, where it is thinner than a few cells.
+    let layer = 5.0 * across / reynolds.sqrt();
+    if turbulent && layer < 4.0 {
+        let finest = nest.levels.last().unwrap();
+        let wall = wallmodel::Skin::new(
+            finest,
+            speed * across / reynolds,
+            o.transition_reynolds.unwrap_or(surface::TRANSITION),
+            2.0 * across,
+            slender,
+        );
+        nest.levels.last_mut().unwrap().wall = Some(wall);
+    }
+
     // The far field, in cells of the outermost grid.
     let wide = nest.levels[0].h / h;
     let centre = [0, 1, 2].map(|k| {
@@ -2112,6 +2140,8 @@ pub fn run_with(
         .max((0.05 / per_length / per_round as f64) as usize)
         .clamp(1, rounds / 10);
     let half = rounds / 2;
+    // The wall model looks at the flow every twentieth of a body length.
+    let look = ((0.05 / per_length / per_round as f64) as usize).max(1);
     let to_cd = 1.0 / (0.5 * speed * speed * area);
     let mut history: Vec<[f32; 2]> = Vec::new();
     let mut forces: Vec<[f32; 4]> = Vec::new();
@@ -2135,6 +2165,13 @@ pub fn run_with(
             return Err("The wind tunnel was stopped.".into());
         }
         nest.advance(0);
+        if round.is_multiple_of(look) {
+            let finest = nest.levels.len() - 1;
+            if let Some(mut wall) = nest.levels[finest].wall.take() {
+                wall.refresh(&nest.levels[finest], &nest.now[finest], 0.1);
+                nest.levels[finest].wall = Some(wall);
+            }
+        }
         let lost = !nest.force.iter().all(|v| v.is_finite());
         if round.is_multiple_of(stretch) {
             let c = nest.force.map(|v| v / (stretch * per_round) as f64 * to_cd);
