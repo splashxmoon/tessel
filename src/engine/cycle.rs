@@ -30,7 +30,7 @@ pub(super) struct Values {
     pub t4: f64,
     pub reheat: Option<f64>,
     pub exhaust: f64,
-    intake_pressure: f64,
+    pub intake_pressure: f64,
     intake_eff: f64,
     pub fan_eff: f64,
     comp_eff: f64,
@@ -149,6 +149,8 @@ impl Values {
 #[derive(Clone, Copy, Debug)]
 pub(super) struct Point {
     pub w: f64,
+    /// Flow into the engine for its pressure and temperature, over design.
+    pub breath: f64,
     pub fan_pr: f64,
     /// Efficiency over its design value.
     pub fan_eff: f64,
@@ -184,6 +186,22 @@ pub(super) struct Sizes {
     pub hp: Turbine,
     pub lp: Turbine,
     pub areas: Vec<(&'static str, f64)>,
+    pub ducts: Ducts,
+}
+
+/// What the ducts pass, as `Turbine::swallow` counts it: into the combustor,
+/// the nozzle and the bypass nozzle.
+#[derive(Clone, Copy, Debug, Default)]
+pub(super) struct Ducts {
+    burner: f64,
+    nozzle: f64,
+    bypass: f64,
+}
+
+/// The share of pressure a duct keeps where it keeps `share` at its design
+/// flow, and now passes `ratio` of that. Friction goes with speed squared.
+pub(super) fn kept(share: f64, ratio: f64) -> f64 {
+    (1.0 - (1.0 - share) * ratio * ratio).max(0.3)
 }
 
 /// Mass and energy into and out of one part, kg/s and W. Heat is counted
@@ -229,6 +247,7 @@ pub(super) struct Pass {
     pub mixer: Option<(f64, f64, (f64, f64))>,
     pub flight_speed: f64,
     pub balance: Vec<Balance>,
+    pub ducts: Ducts,
 }
 
 pub(super) struct Cycle {
@@ -257,6 +276,7 @@ impl Cycle {
         let v = &self.v;
         Point {
             w: v.mass_flow,
+            breath: 1.0,
             fan_pr: v.fan_pr,
             fan_eff: 1.0,
             bypass: v.bypass,
@@ -393,9 +413,26 @@ impl Cycle {
         s.w * (self.gas(s).r() * s.t).sqrt() / s.p
     }
 
-    fn nozzle(&self, s: Stream, outside: f64) -> Result<Jet, String> {
+    /// Which of the two streams, if either, enters the mixer at nearly the
+    /// speed of sound, so that no more of it can pass.
+    pub fn mixer_full(&self, p: &Pass) -> Option<&'static str> {
+        let (_, _, (a, b)) = p.mixer?;
+        let full = |id: &str, area: f64| {
+            p.stations.iter().find(|s| s.0 == id).is_some_and(|(_, s)| {
+                let g = self.gas(*s);
+                s.w > 0.97 * area * g.flux(s.t, s.p, g.sonic(s.t))
+            })
+        };
+        if full("13", b) {
+            Some("the bypass air")
+        } else {
+            full("5", a).then_some("the core gas")
+        }
+    }
+
+    fn nozzle(&self, s: Stream, outside: f64, keeps: f64) -> Result<Jet, String> {
         let g = self.gas(s);
-        let p0 = s.p * self.v.nozzle_pressure;
+        let p0 = s.p * keeps;
         if p0 <= outside * 1.000_001 {
             return Err(format!(
                 "nothing is left to push the jet out: {:.1} kPa at the nozzle against {:.1} kPa outside",
@@ -500,7 +537,12 @@ impl Cycle {
 
     pub fn pass(&self, f: &Flight, at: &Point, built: Option<&Sizes>) -> Result<Pass, String> {
         let v = &self.v;
-        let (outside, face, speed) = self.intake(f, at.w);
+        let (outside, mut face, speed) = self.intake(f, at.w);
+        face.p *= kept(v.intake_pressure, at.breath) / v.intake_pressure;
+        let mut ducts = Ducts::default();
+        let over = |now: f64, then: fn(&Ducts) -> f64| {
+            built.map_or(1.0, |b| now / then(&b.ducts).max(1e-12))
+        };
         let mut stations = vec![("0", outside), ("2", face)];
         let mut balance: Vec<Balance> = Vec::new();
         let mut note = |part: &str, ins: &[Stream], outs: &[Stream], fuel: f64, power: f64| {
@@ -574,7 +616,9 @@ impl Cycle {
             };
             let to_burn = share(1.0 - v.bleed - v.vane_cooling - v.rotor_cooling);
             bled = Some(share(v.bleed));
-            let (four, burnt) = self.burn(to_burn, at.t4, v.burner_eff, v.burner_pressure)?;
+            ducts.burner = self.swallow(to_burn);
+            let keeps = kept(v.burner_pressure, over(ducts.burner, |d| d.burner));
+            let (four, burnt) = self.burn(to_burn, at.t4, v.burner_eff, keeps)?;
             fuel = burnt;
             note("combustor", &[to_burn], &[four], burnt, 0.0);
             stations.push(("4", four));
@@ -638,7 +682,9 @@ impl Cycle {
             core = out;
         }
         if self.kind == Kind::Ramjet {
-            let (four, burnt) = self.burn(face, at.t4, v.burner_eff, v.burner_pressure)?;
+            ducts.burner = self.swallow(face);
+            let keeps = kept(v.burner_pressure, over(ducts.burner, |d| d.burner));
+            let (four, burnt) = self.burn(face, at.t4, v.burner_eff, keeps)?;
             fuel = burnt;
             note("combustor", &[face], &[four], burnt, 0.0);
             stations.push(("4", four));
@@ -665,8 +711,19 @@ impl Cycle {
             note("afterburner", &[before], &[core], reheat_fuel, 0.0);
             stations.push(("7", core));
         }
-        let jet = self.nozzle(core, f.pressure)?;
-        let bypass_jet = cold.map(|c| self.nozzle(c, f.pressure)).transpose()?;
+        ducts.nozzle = self.swallow(core);
+        ducts.bypass = cold.map_or(0.0, |c| self.swallow(c));
+        // Lit, the nozzle opens to match the flow.
+        let ratio = if at.reheat.is_some() {
+            1.0
+        } else {
+            over(ducts.nozzle, |d| d.nozzle)
+        };
+        let jet = self.nozzle(core, f.pressure, kept(v.nozzle_pressure, ratio))?;
+        let keeps = kept(v.nozzle_pressure, over(ducts.bypass, |d| d.bypass));
+        let bypass_jet = cold
+            .map(|c| self.nozzle(c, f.pressure, keeps))
+            .transpose()?;
 
         // The whole engine, from the free air to the jets.
         let moving = |s: Stream, j: &Jet| {
@@ -726,6 +783,7 @@ impl Cycle {
             mixer,
             flight_speed: speed,
             balance,
+            ducts,
         })
     }
 }
@@ -840,6 +898,7 @@ pub(super) fn sizes(c: &Cycle, e: &Engine, p: &Pass) -> Sizes {
         hp: p.hp,
         lp: p.lp,
         areas,
+        ducts: p.ducts,
     }
 }
 

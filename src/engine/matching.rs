@@ -11,7 +11,7 @@
 //! with speed squared, flow with a power of speed that grows with pressure
 //! ratio, and turbines swallow gas as St. Venant's ellipse has it.
 
-use super::cycle::{Cycle, Pass, Point, Report, Sizes, Turbine, report, settled, sizes};
+use super::cycle::{Cycle, Pass, Point, Report, Sizes, Turbine, kept, report, settled, sizes};
 use super::{Engine, Flight, Kind, Technology};
 use serde::{Deserialize, Serialize};
 
@@ -233,11 +233,17 @@ impl Built {
         let mut at: Point = c.design_point();
         at.reheat = None;
         let (fan, core) = self.places(v);
+        // A light flow also loses less in the intake.
+        let breathe = |at: &mut Point, w: f64| {
+            let share = d.intake_pressure;
+            at.breath = w;
+            at.w = d.mass_flow * w * carried * kept(share, w) / share;
+        };
         let mut off = Vec::new();
         let mut core_flow = None;
         if let Some((n, x)) = fan {
             let (w, pr, eff) = self.fan.at(n, x);
-            at.w = d.mass_flow * w * carried;
+            breathe(&mut at, w);
             at.fan_pr = pr;
             at.fan_eff = eff;
             at.fan_speed = n * warm;
@@ -253,7 +259,7 @@ impl Built {
             if kind.has_bypass() {
                 core_flow = Some((n, w));
             } else {
-                at.w = d.mass_flow * w * carried;
+                breathe(&mut at, w);
                 at.core_speed = n * warm;
             }
         }
@@ -267,7 +273,7 @@ impl Built {
                 at.fan_speed = 1.0;
             }
             Kind::Ramjet => {
-                at.w = d.mass_flow * v[0];
+                breathe(&mut at, v[0]);
                 at.t4 = d.t4 * v[1];
             }
             Kind::ElectricFan => {}
@@ -336,13 +342,14 @@ impl Built {
         if k == Kind::MixedTurbofan {
             b.push("the pressures of core and bypass where they mix");
         }
-        b.push("the throttle setting");
+        b.push("everything at the throttle setting asked for");
         b
     }
 
     fn solve(&self, f: &Flight, hold: Throttle, from: &[f64]) -> Result<Vec<f64>, String> {
         let size = |r: &[f64]| r.iter().map(|x| x * x).sum::<f64>().sqrt();
         let mut v = from.to_vec();
+        let mut in_the_way = None;
         let (mut off, _) = self.trial(f, hold, &v)?;
         for _ in 0..40 {
             if size(&off) < 1e-9 {
@@ -376,25 +383,35 @@ impl Built {
             let mut better = false;
             for _ in 0..12 {
                 let u: Vec<f64> = v.iter().zip(&step).map(|(a, b)| a + scale * b).collect();
-                if self.sane(&u)
-                    && let Ok((o, _)) = self.trial(f, hold, &u)
-                    && size(&o) < size(&off)
-                {
-                    (v, off, better) = (u, o, true);
-                    break;
+                if self.sane(&u) {
+                    match self.trial(f, hold, &u) {
+                        Ok((o, _)) if size(&o) < size(&off) => {
+                            (v, off, better) = (u, o, true);
+                            break;
+                        }
+                        // Only what stops the smallest step is in the way.
+                        Ok(_) => in_the_way = None,
+                        Err(e) => in_the_way = Some(e),
+                    }
                 }
                 scale /= 2.0;
             }
             if !better {
                 break;
             }
+            in_the_way = None;
         }
         if size(&off) < 1e-6 {
             return Ok(v);
         }
         let worst = (0..off.len()).max_by(|a, b| off[*a].abs().total_cmp(&off[*b].abs()));
         let what = worst.map_or("the parts", |i| self.balances()[i]);
-        Err(format!("nothing balances {what}"))
+        if let Some(e) = in_the_way {
+            return Err(e);
+        }
+        Err(format!(
+            "no shaft speed, flow and pressure within its maps balances {what}"
+        ))
     }
 
     fn sane(&self, v: &[f64]) -> bool {
@@ -434,7 +451,15 @@ impl Built {
                 Err(e) => {
                     step /= 2.0;
                     if step < 0.004 {
-                        return Err(e);
+                        let last = between(&self.design_flight, f, done);
+                        let full = self
+                            .trial(&last, blend(start, hold, done), &v)
+                            .ok()
+                            .and_then(|(_, p)| self.cycle.mixer_full(&p));
+                        return Err(match full {
+                            Some(which) => format!("{which} chokes on its way into the mixer"),
+                            None => e,
+                        });
                     }
                 }
             }
@@ -519,7 +544,9 @@ impl Built {
             ("fan", m.fan, fan_speed),
             ("compressor", m.compressor, core_speed),
         ] {
-            if w.is_some_and(|w| w.surge_margin < 10.0) {
+            // Against the pressure it adds: a fan that adds a tenth can never
+            // have a tenth of the whole in hand.
+            if w.is_some_and(|w| w.surge_margin < 10.0 * (1.0 - 1.0 / w.pressure_ratio)) {
                 r.notes.push(format!("the {name} is close to surge"));
             }
             if speed.is_some_and(|s| s > 1.05) {

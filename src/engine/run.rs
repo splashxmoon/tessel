@@ -338,6 +338,14 @@ fn shown(e: &Engine, b: &Built, r: cycle::Report, f: &Flight, mut notes: Vec<Str
         .collect();
     assumed.push(format!("parts as good as those of {}", era(e.technology)));
     assumed.extend(e.rows.iter().flat_map(|r| r.assumed.iter().cloned()));
+    assumed.extend(
+        e.rows
+            .iter()
+            .filter(|r| {
+                r.material.is_empty() && matches!(r.role, Role::Turbine | Role::PowerTurbine)
+            })
+            .map(|r| format!("{}: made of {ALLOY}", r.name)),
+    );
 
     let m = r.matched;
     let margin = m.and_then(|m| {
@@ -428,6 +436,9 @@ fn tidy(v: f64) -> String {
     format!("{v:.places$}")
 }
 
+/// What turbine blades are taken to be cast from when nobody says.
+const ALLOY: &str = "Inconel 713C";
+
 /// The blade rows at this running point, checked against the cycle.
 fn fitted_rows(
     e: &Engine,
@@ -483,7 +494,7 @@ fn fitted_rows(
         for (row, s) in rows.iter_mut().zip(&stages) {
             let mut named = s.material.as_str();
             if named.is_empty() && matches!(role, Role::Turbine | Role::PowerTurbine) {
-                named = "Inconel 713C";
+                named = ALLOY;
             }
             if !named.is_empty() {
                 row.check_metal(&s.stage, rpm, named, cooling, coolant);

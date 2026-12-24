@@ -967,7 +967,7 @@ impl Row {
         let holds = strength * (1.0 - 0.8 * ((metal - 293.0) / (most - 293.0)).clamp(0.0, 1.0));
         if stress > holds / 1.5 {
             self.warnings.push(format!(
-                "overstressed: spin pulls the {} with {stress:.0} MPa, and {name} at {metal:.0} K holds about {holds:.0} MPa",
+                "overstressed: spin pulls the {} with {stress:.0} MPa, more than two thirds of the {holds:.0} MPa {name} holds at {metal:.0} K",
                 if matches!(stage, Stage::Centrifugal(_)) { "wheel" } else { "blade roots" }
             ));
         }

@@ -405,10 +405,10 @@ mod rows {
             m.efficiency = None;
             m.gap = 0.4;
         }
-        println!(
-            "own estimate {:#?}",
-            own.run("impeller", &i, 290.0 * 60.0, 1.0).unwrap()
-        );
+        // From geometry alone, with none of the book's own figures: the
+        // book's slip and power input stand in for losses put in by hand.
+        let r = own.run("impeller", &i, 290.0 * 60.0, 1.0).unwrap();
+        near("impeller by itself, ratio", r.pressure_ratio, 4.23, 0.12);
     }
 
     #[test]
@@ -615,6 +615,37 @@ mod reading {
         close("angle out, backwards", b.angle_out, 60.0, 1.0);
     }
 
+    #[test]
+    fn what_is_no_engine_is_refused_with_a_reason() {
+        let up = [0.0, 0.0, 1.0];
+        let no = |src: &str, axis: [f64; 3], centre: [f64; 3]| {
+            let m = build(src);
+            match read(&parts(&m), axis, centre) {
+                Err(why) => println!("{src}: {why}"),
+                Ok(e) => {
+                    let why = run(&e, &Point::default()).expect_err(src);
+                    println!("{src}: read, but: {why} {:?}", e.notes);
+                }
+            }
+        };
+        assert!(read(&[], up, [0.0; 3]).is_err());
+        no(r#"part("compressor", cylinder(10, 20));"#, up, [0.0; 3]);
+        no(r#"part("turbine", box(10, 10, 10));"#, up, [0.0; 3]);
+        no(r#"part("bracket", box(10, 10, 10));"#, up, [0.0; 3]);
+        no(r#"part("fan", sphere(9));"#, up, [0.0; 3]);
+        let fan = r#"part("fan", propeller([[10, 20, 35], [60, 20, 35]], 7, 15, 30, "0010"));"#;
+        no(fan, [0.0; 3], [0.0; 3]);
+        no(fan, [f64::NAN, 0.0, 1.0], [0.0; 3]);
+        no(fan, [1.0, 0.0, 0.0], [0.0; 3]);
+        no(fan, up, [500.0, 0.0, 0.0]);
+        // One blade is not a ring.
+        no(
+            r#"part("fan", cylinder(10, 20) + box(40, 2, 10).move(20, 0, 5));"#,
+            up,
+            [0.0; 3],
+        );
+    }
+
     const LEAN: f64 = 60.0;
     const SWEEP: f64 = 30.0;
 
@@ -712,10 +743,390 @@ part("tail cone", cone(20, 5, 45).move(0, 0, 125));
         assert!(r.thrust_n > 0.0 && r.rows.len() == 2);
         assert!(r.assumed.iter().any(|a| a.starts_with("rpm ")));
         assert!(r.assumed.iter().any(|a| a.starts_with("turbine_inlet ")));
+        assert!(r.assumed.contains(&"turbine: made of Inconel 713C".into()));
         // A person who knows the speed changes what follows from it.
         let slow = e.clone().with("rpm", 0.7 * e.inputs["rpm"].value);
         let s = run(&slow, &Point::default()).unwrap();
         assert!(s.mass_flow_kg_s < 0.8 * r.mass_flow_kg_s);
         assert!(!s.assumed.iter().any(|a| a.starts_with("rpm ")));
+    }
+}
+
+mod running {
+    use super::*;
+    use tessel::engine::matching::{Built, Throttle};
+    use tessel::engine::rows::{Blades, Fitted, Role, Stage};
+    use tessel::engine::{From, Point, line, run};
+
+    /// One ordinary engine of every kind, with where it flies.
+    fn each() -> Vec<(&'static str, Engine, Flight)> {
+        let still = Flight::STATIC;
+        let e = |k: Kind, inputs: &[(&str, f64)]| {
+            inputs
+                .iter()
+                .fold(Engine::new(k), |e, (n, v)| e.with(n, *v))
+        };
+        let core = [
+            ("mass_flow", 60.0),
+            ("pressure_ratio", 14.0),
+            ("turbine_inlet", 1450.0),
+            ("rpm", 9000.0),
+        ];
+        let jet = e(Kind::Turbojet, &core);
+        let fan = [
+            ("fan_pressure_ratio", 1.7),
+            ("bypass_ratio", 5.0),
+            ("mass_flow", 300.0),
+            ("fan_rpm", 5000.0),
+        ];
+        let mut turbofan = e(Kind::Turbofan, &core);
+        for (k, v) in fan {
+            turbofan = turbofan.with(k, v);
+        }
+        let mixed = e(Kind::MixedTurbofan, &core)
+            .with("pressure_ratio", 24.0)
+            .with("turbine_inlet", 1650.0)
+            .with("fan_pressure_ratio", 3.6)
+            .with("bypass_ratio", 0.6);
+        vec![
+            ("turbojet", jet.clone(), still),
+            ("afterburner", jet.with("afterburner", 1900.0), still),
+            ("turbofan", turbofan, still),
+            ("mixed turbofan", mixed.clone(), still),
+            (
+                "mixed turbofan, afterburner",
+                mixed
+                    .with("afterburner", 2000.0)
+                    .with("fan_pressure_ratio", 3.2)
+                    .with("bypass_ratio", 0.4),
+                Flight::at(9000.0, 1.6, 0.0).unwrap(),
+            ),
+            (
+                "turboprop",
+                e(Kind::Turboprop, &core)
+                    .with("mass_flow", 8.0)
+                    .with("propeller_diameter", 3.6),
+                Flight::at(5000.0, 0.45, 0.0).unwrap(),
+            ),
+            (
+                "turboshaft",
+                e(Kind::Turboprop, &core).with("mass_flow", 5.0),
+                still,
+            ),
+            (
+                "ramjet",
+                Engine::new(Kind::Ramjet)
+                    .with("mass_flow", 20.0)
+                    .with("turbine_inlet", 2000.0),
+                Flight::at(12_000.0, 2.5, 0.0).unwrap(),
+            ),
+            (
+                "electric fan",
+                Engine::new(Kind::ElectricFan)
+                    .of(Technology::Hobby)
+                    .with("mass_flow", 0.5)
+                    .with("fan_power", 2000.0)
+                    .with("rpm", 35_000.0),
+                still,
+            ),
+        ]
+    }
+
+    #[test]
+    fn mass_and_power_balance_in_every_kind() {
+        for (name, e, f) in each() {
+            let r = design(&e, &f).unwrap_or_else(|x| panic!("{name}: {x}"));
+            println!(
+                "{name}: {:.0} N, {:.1} kW, {:.4} kg/s, {:?} lb/lbf h, thermal {:.3}, propulsive {:.3}",
+                r.thrust,
+                r.shaft_power / 1000.0,
+                r.fuel_flow,
+                r.sfc_lb_lbf_h,
+                r.thermal_efficiency,
+                r.propulsive_efficiency
+            );
+            balanced(&r);
+            assert!(r.thrust > 0.0, "{name}");
+            assert!((0.0..1.0).contains(&r.thermal_efficiency), "{name}");
+            assert!((0.0..=1.0).contains(&r.propulsive_efficiency), "{name}");
+        }
+    }
+
+    #[test]
+    fn at_its_design_point_the_matched_engine_is_the_design() {
+        for (name, e, f) in each() {
+            let b = Built::new(&e, &f).unwrap_or_else(|x| panic!("{name}: {x}"));
+            let hold = if e.kind == Kind::ElectricFan {
+                Throttle::Speed(1.0)
+            } else {
+                Throttle::TurbineInlet(e.value("turbine_inlet").unwrap())
+            };
+            let lit = e.known("afterburner").is_some();
+            let r = b
+                .run(&f, hold, lit)
+                .unwrap_or_else(|x| panic!("{name}: {x}"));
+            balanced(&r);
+            near(name, r.thrust, b.design.thrust, 1e-4);
+            near(name, r.fuel_flow + 1.0, b.design.fuel_flow + 1.0, 1e-5);
+        }
+    }
+
+    #[test]
+    fn every_kind_throttles_down_an_operating_line() {
+        for (name, e, f) in each() {
+            let b = Built::new(&e, &f).unwrap();
+            let l = b.operating_line(&f, 0.7, 7);
+            let push: Vec<f64> = l
+                .points
+                .iter()
+                .map(|r| {
+                    balanced(r);
+                    if e.kind == Kind::Turboprop {
+                        r.shaft_power
+                    } else {
+                        r.thrust
+                    }
+                })
+                .collect();
+            let margins: Vec<f64> = l
+                .points
+                .iter()
+                .filter_map(|r| r.matched?.compressor.map(|c| c.surge_margin.round()))
+                .collect();
+            println!("{name}: {push:.0?} margins {margins:?} {:?}", l.ended);
+            assert!(push.len() >= 4, "{name}: {:?}", l.ended);
+            assert!(push.windows(2).all(|w| w[1] < w[0]), "{name}: {push:?}");
+            // An engine that stops short says why.
+            assert!(push.len() == 7 || l.ended.is_some());
+        }
+    }
+
+    #[test]
+    fn a_turbofan_climbs() {
+        let (_, e, _) = each().remove(2);
+        let at = |altitude_m, mach, throttle| Point {
+            altitude_m,
+            mach,
+            throttle,
+        };
+        let all = line(
+            &e,
+            &[at(0.0, 0.0, 1.0), at(0.0, 0.0, 0.3), at(10_668.0, 0.8, 1.0)],
+        );
+        let r: Vec<_> = all.into_iter().map(|r| r.unwrap()).collect();
+        println!(
+            "{:.0} N, {:.0} N, {:.0} N; sfc {:?} {:?}",
+            r[0].thrust_n, r[1].thrust_n, r[2].thrust_n, r[0].sfc_kg_n_h, r[2].sfc_kg_n_h
+        );
+        near("throttled", r[1].thrust_n, 0.3 * r[0].thrust_n, 1e-4);
+        assert!(r[1].rpm.unwrap() < r[0].rpm.unwrap());
+        assert!(r[1].fan_rpm.unwrap() < r[0].fan_rpm.unwrap());
+        // Big fans keep a fifth or so of their static thrust at cruise, and
+        // burn more for each newton of it.
+        let keeps = r[2].thrust_n / r[0].thrust_n;
+        assert!((0.12..0.35).contains(&keeps), "{keeps}");
+        assert!(r[2].sfc_kg_n_h > r[0].sfc_kg_n_h);
+        assert!(r.iter().all(|r| r.surge_margin.is_some()));
+    }
+
+    #[test]
+    fn it_says_why_when_nothing_balances() {
+        let (_, jet, f) = each().remove(0);
+        let b = Built::new(&jet, &f).unwrap();
+        for hold in [
+            Throttle::Speed(1.9),
+            Throttle::Speed(0.05),
+            Throttle::Thrust(b.design.thrust * 4.0),
+            Throttle::TurbineInlet(500.0),
+        ] {
+            let why = b.run(&f, hold, false).unwrap_err();
+            println!("{hold:?}: {why}");
+            assert!(why.len() > 30);
+        }
+        // Throttled back at speed, the bypass air chokes where it meets the core.
+        let mixed = Engine::new(Kind::MixedTurbofan)
+            .with("mass_flow", 60.0)
+            .with("pressure_ratio", 24.0)
+            .with("turbine_inlet", 1650.0)
+            .with("fan_pressure_ratio", 3.6)
+            .with("bypass_ratio", 0.6);
+        let fast = Flight::at(9000.0, 1.6, 0.0).unwrap();
+        let b = Built::new(&mixed, &fast).unwrap();
+        let why = b.run(&fast, Throttle::Speed(0.9), false).unwrap_err();
+        println!("{why}");
+        assert!(why.contains("mixer"), "{why}");
+        // At a third of its speed a fan on a fixed nozzle still runs, and its
+        // thrust goes with speed squared.
+        let (_, fan, still) = each().remove(8);
+        let b = Built::new(&fan, &still).unwrap();
+        let slow = b.run(&still, Throttle::Speed(0.3), false).unwrap();
+        near(
+            "fan at 0.3 speed",
+            slow.thrust,
+            0.09 * b.design.thrust,
+            0.15,
+        );
+        // Too cool to drive its own compressor.
+        let why = design(&jet.clone().with("turbine_inlet", 750.0), &f).unwrap_err();
+        println!("{why}");
+        assert!(why.contains("nothing is left"), "{why}");
+        let why = run(&Engine::new(Kind::Ramjet), &Point::default()).unwrap_err();
+        println!("{why}");
+        assert!(
+            run(
+                &jet,
+                &Point {
+                    throttle: 1.2,
+                    ..Point::default()
+                }
+            )
+            .is_err()
+        );
+        assert!(
+            run(
+                &jet,
+                &Point {
+                    mach: -1.0,
+                    ..Point::default()
+                }
+            )
+            .is_err()
+        );
+        assert!(
+            run(
+                &jet,
+                &Point {
+                    mach: f64::NAN,
+                    ..Point::default()
+                }
+            )
+            .is_err()
+        );
+        assert!(run(&Engine::new(Kind::Turbojet), &Point::default()).is_err());
+    }
+
+    /// A small compressor stage and turbine on one shaft, given by hand.
+    fn small() -> Engine {
+        let ring = |blades, hub, tip, angle_in, angle_out, chord| Blades {
+            blades,
+            hub_in: hub,
+            tip_in: tip,
+            hub_out: hub,
+            tip_out: tip,
+            angle_in,
+            angle_out,
+            chord,
+            gap: 0.3,
+            flow_angles: false,
+            loss: None,
+        };
+        let fitted = |name: &str, role, stage| Fitted {
+            name: name.into(),
+            role,
+            stage,
+            material: String::new(),
+            from: From::Given,
+            assumed: Vec::new(),
+        };
+        let mut e = Engine::new(Kind::Turbojet)
+            .of(Technology::Hobby)
+            .with("mass_flow", 1.7)
+            .with("pressure_ratio", 1.25)
+            .with("turbine_inlet", 1000.0)
+            .with("rpm", 38_000.0);
+        e.rows = vec![
+            fitted(
+                "stage 1",
+                Role::Compressor,
+                Stage::Axial {
+                    rotor: ring(21.0, 40.0, 70.0, 57.0, 42.0, 22.0),
+                    stator: Some(ring(23.0, 40.0, 70.0, 33.0, 2.0, 20.0)),
+                },
+            ),
+            fitted(
+                "turbine 1",
+                Role::Turbine,
+                Stage::Turbine {
+                    vanes: ring(24.0, 50.0, 105.0, 0.0, 48.0, 28.0),
+                    rotor: ring(37.0, 50.0, 105.0, -37.0, 50.0, 18.0),
+                },
+            ),
+        ];
+        e
+    }
+
+    #[test]
+    fn blades_in_trouble_are_flagged() {
+        let says = |e: &Engine, what: &str| {
+            let r = run(e, &Point::default()).unwrap();
+            println!("{what}? {:#?} {:?}", r.warnings, r.withheld);
+            r.warnings.iter().any(|w| w.contains(what))
+        };
+        let ok = small();
+        assert!(!says(&ok, "stall") && !says(&ok, "choked") && !says(&ok, "too hot"));
+        // Too little air for the speed: it meets the blades too steeply.
+        assert!(says(&ok.clone().with("mass_flow", 1.0), "stall"));
+        // More than the ring can pass.
+        assert!(says(&ok.clone().with("mass_flow", 2.6), "choked"));
+        // Turned far too much.
+        let mut bent = ok.clone();
+        if let Stage::Axial { rotor, .. } = &mut bent.rows[0].stage {
+            rotor.angle_out = 5.0;
+        }
+        assert!(says(&bent, "too much"));
+        assert!(says(&ok.clone().with("turbine_inlet", 1500.0), "too hot"));
+        let mut soft = ok.clone();
+        soft.rows[1].material = "6061".into();
+        assert!(says(&soft, "too hot"));
+    }
+
+    #[test]
+    fn an_engine_travels_as_json() {
+        let e = small();
+        let s = serde_json::to_string(&e).unwrap();
+        let back: Engine = serde_json::from_str(&s).unwrap();
+        assert_eq!(serde_json::to_string(&back).unwrap(), s);
+        // A bare number is given; what an agent may write by hand.
+        let e: Engine = serde_json::from_str(
+            r#"{"kind": "turbojet", "inputs": {"mass_flow": 20, "pressure_ratio": 8, "turbine_inlet": 1200}}"#,
+        )
+        .unwrap();
+        assert_eq!(e.inputs["mass_flow"].from, From::Given);
+        assert_eq!(e.inputs["mass_flow"].unit, "kg/s");
+        let celsius: Engine = serde_json::from_str(
+            r#"{"kind": "turbojet", "inputs": {"turbine_inlet": {"value": 900, "unit": "C", "from": "given"}}}"#,
+        )
+        .unwrap();
+        assert!(celsius.check().unwrap_err().contains("taken in K"));
+        let p: Point = serde_json::from_str(r#"{"altitude_m": 3000, "mach": 0.5}"#).unwrap();
+        let r = serde_json::to_value(run(&e, &p).unwrap()).unwrap();
+        for k in [
+            "thrust_n",
+            "fuel_kg_s",
+            "sfc_kg_n_h",
+            "shaft_power_w",
+            "rpm",
+            "thermal_efficiency",
+            "propulsive_efficiency",
+            "stations",
+            "rows",
+            "surge_margin",
+            "warnings",
+            "assumed",
+            "notes",
+            "withheld",
+        ] {
+            assert!(r.get(k).is_some(), "{k}");
+        }
+        for k in ["name", "total_kpa", "total_k", "speed_m_s", "kg_s"] {
+            assert!(r["stations"][0].get(k).is_some(), "{k}");
+        }
+        let assumed = r["assumed"].as_array().unwrap();
+        assert!(
+            !assumed
+                .iter()
+                .any(|a| a.as_str().unwrap().starts_with("mass_flow"))
+        );
+        assert!(assumed.len() > 10);
     }
 }

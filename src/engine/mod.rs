@@ -15,11 +15,29 @@
 //! - Every input carries where it came from (`From`). A thrust that rests on
 //!   assumed efficiencies is only as good as they are; the report lists them.
 //! - Against published engines, with nothing adjusted to suit them (see
-//!   `tests/engine.rs`, which prints these):
+//!   `tests/engine.rs`, which prints these and gives the sources):
 //!
-//! - Off the design point the component maps are generic shapes scaled to the
-//!   design point, not the engine's own. Trends are right; surge margin is a
-//!   guide to where trouble lies, not a figure to rely on.
+//!   | engine, at sea level, still | figure | here | published | off |
+//!   |---|---|---|---|---|
+//!   | J79-GE-17, dry | thrust | 48.2 kN | 52.8 kN | -8.6 % |
+//!   | | fuel per thrust | 0.870 lb/lbf h | 0.84 | +3.6 % |
+//!   | J79-GE-17, lit | fuel per thrust | 2.06 lb/lbf h | 1.965 | +4.9 % |
+//!   | CFM56-7B27 | thrust | 108.0 kN | 121.4 kN | -11.0 % |
+//!   | | fuel per thrust | 11.4 g/kN s | 10.6 | +8.0 % |
+//!   | AMT Olympus HP | thrust | 229 N | 230 N | -0.6 % |
+//!   | | fuel | 503 g/min | 640 | -21.3 % |
+//!
+//!   So: expect a tenth either way on a large engine whose cycle is known,
+//!   and more on fuel for hobby engines, whose losses are the least known.
+//!   What the makers do not publish was worked out from what they do: the
+//!   CFM56's temperature and flow from its combustor's, the J79's afterburner
+//!   temperature from its gain in thrust, the Olympus's from its exhaust.
+//!   The `Technology` chosen matters more than all of this: taken for one
+//!   era older, the J79 comes out 26 % low on thrust.
+//! - Off the design point nothing has been compared with a real engine. The
+//!   component maps are generic shapes scaled to the design point, not the
+//!   engine's own. Trends are right; surge margin is a guide to where trouble
+//!   lies, not a figure to rely on.
 //! - Mean-line losses are correlations from full-size cascade tests. Within
 //!   a few points of efficiency for ordinary blades; much looser for hobby
 //!   sizes, thin tip gaps and transonic tips.
@@ -342,7 +360,7 @@ pub struct Engine {
     pub technology: Technology,
     #[serde(default)]
     pub gas: GasModel,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "with_units")]
     pub inputs: BTreeMap<String, Value>,
     /// Blade rows, in flow order.
     #[serde(default)]
@@ -353,6 +371,17 @@ pub struct Engine {
     /// What was noticed while it was measured.
     #[serde(default)]
     pub notes: Vec<String>,
+}
+
+/// Inputs written as bare numbers get the unit they are taken in.
+fn with_units<'de, D: Deserializer<'de>>(d: D) -> Result<BTreeMap<String, Value>, D::Error> {
+    let mut all = BTreeMap::<String, Value>::deserialize(d)?;
+    for (name, v) in &mut all {
+        if v.unit.is_empty() {
+            v.unit = unit(name).into();
+        }
+    }
+    Ok(all)
 }
 
 /// Stations in flow order: number and what it is.
@@ -413,6 +442,13 @@ impl Engine {
                     _ => return Err(format!("an engine has no input called \"{name}\"")),
                 }
             };
+            let taken = unit(name);
+            if !i.unit.is_empty() && i.unit != taken {
+                return Err(match taken {
+                    "" => format!("{name} has no unit, but was given in {}", i.unit),
+                    _ => format!("{name} is taken in {taken}, but was given in {}", i.unit),
+                });
+            }
             if !(i.value >= low && i.value <= high) {
                 return Err(format!(
                     "{name} is {}, but must lie between {low} and {high}",
