@@ -234,7 +234,11 @@ pub const MATERIALS: &[Material] = &[
         68.9,
         276.0,
         "CNC machining, sheet, extrusion",
-    ).heats(167.0, 896.0, 23.6).tears(310.0).hot(ALUMINIUM_6061).tires(96.5, 5e8),
+    )
+    .heats(167.0, 896.0, 23.6)
+    .tears(310.0)
+    .hot(ALUMINIUM_6061)
+    .tires(96.5, 5e8),
     m(
         "7075-T6 aluminium",
         &["7075", "7075-t6"],
@@ -242,7 +246,11 @@ pub const MATERIALS: &[Material] = &[
         71.7,
         503.0,
         "CNC machining",
-    ).heats(130.0, 960.0, 23.6).tears(572.0).hot(ALUMINIUM_7075).tires(159.0, 5e8),
+    )
+    .heats(130.0, 960.0, 23.6)
+    .tears(572.0)
+    .hot(ALUMINIUM_7075)
+    .tires(159.0, 5e8),
     m(
         "5052-H32 aluminium",
         &["5052", "5052-h32"],
@@ -250,7 +258,10 @@ pub const MATERIALS: &[Material] = &[
         70.3,
         193.0,
         "sheet metal",
-    ).heats(138.0, 880.0, 23.8).tears(228.0).tires(117.0, 5e8),
+    )
+    .heats(138.0, 880.0, 23.8)
+    .tears(228.0)
+    .tires(117.0, 5e8),
     m(
         "304 stainless steel",
         &["304", "stainless", "ss304", "a2"],
@@ -258,7 +269,10 @@ pub const MATERIALS: &[Material] = &[
         193.0,
         215.0,
         "CNC machining, sheet",
-    ).heats(16.2, 500.0, 17.3).tears(505.0).hot(STAINLESS_304),
+    )
+    .heats(16.2, 500.0, 17.3)
+    .tears(505.0)
+    .hot(STAINLESS_304),
     m(
         "316 stainless steel",
         &["316", "ss316", "a4"],
@@ -266,7 +280,10 @@ pub const MATERIALS: &[Material] = &[
         193.0,
         205.0,
         "CNC machining, sheet",
-    ).heats(16.3, 500.0, 16.0).tears(550.0).hot(STAINLESS_316),
+    )
+    .heats(16.3, 500.0, 16.0)
+    .tears(550.0)
+    .hot(STAINLESS_316),
     m(
         "1018 steel",
         &["1018", "mild steel", "steel", "s235"],
@@ -274,7 +291,10 @@ pub const MATERIALS: &[Material] = &[
         205.0,
         370.0,
         "CNC machining, sheet, welding",
-    ).heats(51.9, 486.0, 0.0).tears(440.0).hot(STEEL),
+    )
+    .heats(51.9, 486.0, 0.0)
+    .tears(440.0)
+    .hot(STEEL),
     m(
         "4140 steel",
         &["4140", "42crmo4"],
@@ -282,7 +302,9 @@ pub const MATERIALS: &[Material] = &[
         205.0,
         655.0,
         "CNC machining, heat treated",
-    ).heats(42.6, 473.0, 12.2).tears(850.0),
+    )
+    .heats(42.6, 473.0, 12.2)
+    .tears(850.0),
     m(
         "Grey cast iron",
         &["cast iron", "gg25"],
@@ -290,7 +312,9 @@ pub const MATERIALS: &[Material] = &[
         110.0,
         250.0,
         "casting",
-    ).heats(50.0, 460.0, 10.5).tears(250.0),
+    )
+    .heats(50.0, 460.0, 10.5)
+    .tears(250.0),
     m(
         "C360 brass",
         &["brass", "c360"],
@@ -298,7 +322,9 @@ pub const MATERIALS: &[Material] = &[
         97.0,
         310.0,
         "CNC turning",
-    ).heats(115.0, 380.0, 20.5).tears(386.0),
+    )
+    .heats(115.0, 380.0, 20.5)
+    .tears(386.0),
     m(
         "Ti-6Al-4V titanium",
         &["titanium", "ti64", "ti-6al-4v"],
@@ -306,15 +332,29 @@ pub const MATERIALS: &[Material] = &[
         114.0,
         880.0,
         "CNC machining, metal printing",
-    ).heats(6.6, 580.0, 9.0).tears(895.0).hot(TITANIUM).tires(430.0, 1e7),
+    )
+    .heats(6.6, 580.0, 9.0)
+    .tears(895.0)
+    .hot(TITANIUM)
+    .tires(430.0, 1e7),
     m(
         "Inconel 718 nickel alloy",
-        &["inconel", "inconel 718", "718", "in718", "nickel superalloy"],
+        &[
+            "inconel",
+            "inconel 718",
+            "718",
+            "in718",
+            "nickel superalloy",
+        ],
         8.22,
         200.0,
         1034.0,
         "forging, CNC machining, metal printing; aged",
-    ).heats(11.4, 435.0, 13.2).tears(1276.0).hot(INCONEL).tires(621.0, 1e8),
+    )
+    .heats(11.4, 435.0, 13.2)
+    .tears(1276.0)
+    .hot(INCONEL)
+    .tires(621.0, 1e8),
     m(
         "POM (Delrin)",
         &["pom", "delrin", "acetal"],
@@ -322,7 +362,9 @@ pub const MATERIALS: &[Material] = &[
         3.1,
         65.0,
         "CNC machining, injection moulding",
-    ).heats(0.39, 1400.0, 122.0).tears(65.0),
+    )
+    .heats(0.39, 1400.0, 122.0)
+    .tears(65.0),
     m(
         "Nylon PA6",
         &["pa6", "nylon"],
@@ -330,7 +372,9 @@ pub const MATERIALS: &[Material] = &[
         2.8,
         70.0,
         "injection moulding, CNC machining",
-    ).heats(0.0, 0.0, 81.0).tears(70.0),
+    )
+    .heats(0.0, 0.0, 81.0)
+    .tears(70.0),
     m(
         "Nylon PA12",
         &["pa12", "sls nylon"],
@@ -338,7 +382,8 @@ pub const MATERIALS: &[Material] = &[
         1.7,
         48.0,
         "SLS / MJF printing",
-    ).tears(48.0),
+    )
+    .tears(48.0),
     m(
         "Polycarbonate",
         &["pc"],
@@ -346,7 +391,9 @@ pub const MATERIALS: &[Material] = &[
         2.4,
         62.0,
         "injection moulding",
-    ).heats(0.0, 1120.0, 65.0).tears(62.0),
+    )
+    .heats(0.0, 1120.0, 65.0)
+    .tears(62.0),
     m(
         "ABS",
         &["abs"],
@@ -354,7 +401,9 @@ pub const MATERIALS: &[Material] = &[
         2.2,
         40.0,
         "injection moulding, FDM printing",
-    ).heats(0.17, 850.0, 90.0).tears(40.0),
+    )
+    .heats(0.17, 850.0, 90.0)
+    .tears(40.0),
     m(
         "PEEK",
         &["peek"],
@@ -362,9 +411,15 @@ pub const MATERIALS: &[Material] = &[
         3.6,
         95.0,
         "CNC machining, injection moulding",
-    ).heats(0.27, 1100.0, 47.0).tears(95.0),
-    m("PLA", &["pla"], 1.24, 3.5, 50.0, "FDM printing").heats(0.18, 0.0, 0.0).tears(50.0),
-    m("PETG", &["petg"], 1.27, 2.1, 50.0, "FDM printing").heats(0.20, 1070.0, 66.0).tears(50.0),
+    )
+    .heats(0.27, 1100.0, 47.0)
+    .tears(95.0),
+    m("PLA", &["pla"], 1.24, 3.5, 50.0, "FDM printing")
+        .heats(0.18, 0.0, 0.0)
+        .tears(50.0),
+    m("PETG", &["petg"], 1.27, 2.1, 50.0, "FDM printing")
+        .heats(0.20, 1070.0, 66.0)
+        .tears(50.0),
     m("ASA", &["asa"], 1.07, 2.0, 40.0, "FDM printing").tears(40.0),
 ];
 
@@ -596,7 +651,11 @@ mod tests {
             if let Some(first) = m.hot.first() {
                 assert!(first.celsius <= 21.0 && first.stiffness == 1.0 && first.strength == 1.0);
             }
-            assert!(m.ultimate_mpa.is_none_or(|u| u >= m.yield_mpa), "{}", m.name);
+            assert!(
+                m.ultimate_mpa.is_none_or(|u| u >= m.yield_mpa),
+                "{}",
+                m.name
+            );
         }
         let inconel = material("Inconel 718").unwrap();
         assert_eq!(inconel.hot.last().unwrap().conductivity, Some(23.1));
