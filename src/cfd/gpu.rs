@@ -137,9 +137,18 @@ pub(super) struct Lease {
     chip: Arc<Chip>,
     /// The most cells the run may have.
     pub most_cells: usize,
+    /// Why the run is for the CPU after all.
+    declined: Mutex<Option<String>>,
 }
 
 impl Lease {
+    /// Leave the run to the CPU because it needs what the chip cannot do.
+    /// Nothing is wrong with the chip, which stays in use for the next run.
+    pub fn decline(&self, why: &str) -> String {
+        *self.declined.lock().unwrap_or_else(|e| e.into_inner()) = Some(why.into());
+        why.into()
+    }
+
     /// Hand the grids to the chip.
     pub fn start(&self, levels: &[Level]) -> Result<Runner, String> {
         let half = REHEARSE.load(Ordering::Relaxed) == 3;
@@ -179,8 +188,14 @@ pub(super) fn attempt<T>(
         let lease = Lease {
             chip,
             most_cells: most,
+            declined: Mutex::new(None),
         };
         let result = run(&lease);
+        let declined = lease.declined.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(why) = declined.clone() {
+            return Ok(Attempt::Left(Some(why)));
+        }
+        drop(declined);
         let Some(why) = lease.chip.trouble() else {
             return Ok(Attempt::Done(result));
         };
@@ -193,8 +208,8 @@ pub(super) fn attempt<T>(
 
 /// Options this path does not know yet and leaves to the CPU: the name of
 /// the first one found. Add to it what `cfd` learns before the shaders do.
-pub(super) fn unknown(_o: &Options) -> Option<&'static str> {
-    None
+pub(super) fn unknown(o: &Options) -> Option<&'static str> {
+    (o.wall == "model").then_some("wall")
 }
 
 impl Chip {
@@ -537,6 +552,14 @@ impl Runner {
         if storage.half && !chip.half {
             return Err(chip.fail("this chip has no 16-bit numbers"));
         }
+        let chain = levels.iter().enumerate().all(|(l, v)| {
+            v.kids.iter().eq((l + 1 < levels.len()).then_some(&(l + 1)))
+                && v.cut.is_none()
+                && v.wall.is_none()
+        });
+        if !chain {
+            return Err(chip.fail("it was given grids it cannot do"));
+        }
         if levels.iter().any(|l| l.n.iter().any(|n| *n >= 1 << 16)) {
             return Err(chip.fail("the grid is too long for the graphics chip"));
         }
@@ -645,7 +668,7 @@ impl Runner {
             ] {
                 flags |= on as u32 * flag;
             }
-            let [hole_lo, hole_hi] = lv.hole.unwrap_or_default().map(small);
+            let [hole_lo, hole_hi] = lv.holes.first().copied().unwrap_or_default().map(small);
             Job {
                 n: small(lv.n),
                 lo: small(lv.lo),
@@ -771,7 +794,7 @@ impl Runner {
                             let under = [0, 0, child.ground as usize];
                             (Pipe::Down, shell([under, child.n], [child.lo, child.hi]))
                         } else {
-                            let [a, b] = lv.hole.unwrap();
+                            let [a, b] = lv.holes[0];
                             let mut inner = [a.map(|v| v + 1), b.map(|v| v - 1)];
                             if lv.ground {
                                 inner[0][2] = a[2];

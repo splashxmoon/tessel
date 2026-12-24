@@ -68,7 +68,15 @@ fn both(src: &str, s: &Settings) -> Option<[(Report, Field); 2]> {
         println!("skipped: {}", chip.0.notes.last().unwrap());
         return None;
     }
-    let cpu = blow(src, s, &on("cpu"));
+    // The chip has no wall model, so the CPU does without it here.
+    let cpu = blow(
+        src,
+        s,
+        &Options {
+            wall: "off".into(),
+            ..on("cpu")
+        },
+    );
     assert_eq!(cpu.0.device, "cpu");
     assert_eq!(cpu.0.cell_mm, chip.0.cell_mm);
     assert_eq!(cpu.1.dims, chip.1.dims);
@@ -205,6 +213,58 @@ fn a_run_stops_within_a_fraction_of_a_second() {
     println!("stopped after {waited:?}");
     assert!(result.err().unwrap().contains("stopped"));
     assert!(waited.as_secs_f64() < 0.5, "took {waited:?} to stop");
+}
+
+/// Left to itself a run in fast air has the wall model, so it is the CPU's;
+/// on the chip by name it goes without and says so.
+#[test]
+fn the_wall_model_is_never_left_out_unsaid() {
+    let _one = one();
+    let s = settings("+x", 30.0, 20, 0.5);
+    let cube = "box(50, 50, 50)";
+    let (left, _) = blow(cube, &s, &on(""));
+    let (cpu, _) = blow(cube, &s, &on("cpu"));
+    assert_eq!(left.device, "cpu");
+    assert_eq!((left.cd, left.cl), (cpu.cd, cpu.cl));
+    let without = Options {
+        wall: "off".into(),
+        ..on("cpu")
+    };
+    let (bare, _) = blow(cube, &s, &without);
+    assert!(
+        (cpu.cd / bare.cd - 1.0).abs() > 1e-3,
+        "the wall model does nothing: {} {}",
+        cpu.cd,
+        bare.cd
+    );
+    let says = |r: &Report| {
+        r.notes
+            .iter()
+            .any(|n| n.contains("next to the surface was left out"))
+    };
+    assert!(!says(&cpu));
+    let (named, _) = blow(cube, &s, &on("gpu"));
+    if named.device != "gpu" {
+        return println!("skipped: {}", named.notes.last().unwrap());
+    }
+    assert!(says(&named));
+    // Declining a run is not a fault of the chip: it is there for the next.
+    assert!(!left.notes.is_empty());
+}
+
+/// Finer cells in a narrow gap are for the CPU, whoever is asked, and go
+/// without the wall model.
+#[test]
+fn narrow_passages_go_to_the_cpu() {
+    let _one = one();
+    let mut s = settings("+x", 30.0, 30, 0.2);
+    s.ground = true;
+    let floor = "box(90, 40, 12).move(0, 0, 9) + box(90, 4, 9).move(0, -18, 0) + box(90, 4, 9).move(0, 18, 0)";
+    let (r, _) = blow(floor, &s, &on("gpu"));
+    assert_eq!(r.device, "cpu");
+    let said = r.notes.join(" ");
+    assert!(said.contains("Narrow passages have finer cells"), "{said}");
+    assert!(said.contains("next to the surface was left out"), "{said}");
 }
 
 /// Without a chip, and when a run fails on it, the CPU takes over by itself

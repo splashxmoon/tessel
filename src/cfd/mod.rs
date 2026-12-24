@@ -28,6 +28,18 @@
 //!   Blasius and Prandtl with transition at a Reynolds number of 500,000 on
 //!   the distance run. Lift and side force stay as the cells gave them.
 //!   `Options` can switch it off or on.
+//! - Thin passages (`gaps.rs`). Air has to get through under a car's floor,
+//!   and a gap of three cells does not let it. Passages less than 8 cells
+//!   wide get patches of cells half, a quarter or an eighth the size, up to 4
+//!   million cells and seven times the work of the rest. The body runs through
+//!   the edges of a patch.
+//! - Turning parts (`spin.rs`, `run_moving`): fans, propellers, turbines,
+//!   wheels, at a given speed or turned by the air. The part's true surface
+//!   moves through the grid. Small ones get a patch of finer cells.
+//! - The three do not mix yet, because none was tested with another: where a
+//!   passage has patches or a part turns, the wall model is left out, and a
+//!   run on the graphics chip has neither patches, turning parts nor the wall
+//!   model. Left to itself a run goes to the CPU when it needs any of them.
 //! - The wind starts three percent askew and is straightened by the tunnel
 //!   within a few body lengths, so that wakes which shed eddies start to.
 //!
@@ -60,6 +72,23 @@
 //! | The same, drag                           | 120   | 0.029, 0.035, 0.073 | 0.030, 0.036, 0.074 | 0.016, 0.027, 0.047 |
 //! | Wing 22% thick, Re 490,000, 0, 8 deg, lift (planform) | 128 | 0.12, 0.36 | 0.12, 0.38 | 0.54, 0.95 |
 //! | The same, drag                           | 128   | 0.086, 0.178 | 0.089, 0.175 | 0.065, 0.145 |
+//!
+//! Passages and turning parts, all without the wall model. Car shapes near the
+//! road belong here too: with patches under it Ahmed's body gives 0.45.
+//!
+//! | Case                                     | Cells | Here  | Reference    |
+//! |------------------------------------------|-------|-------|--------------|
+//! | Body with a diffuser 50 mm off the road, lift | 60 | -0.87 | -0.73       |
+//! | The same, drag                           | 60    | 0.27  | 0.30         |
+//! | The same 20 mm off the road, lift        | 60    | -1.06 | about -1.18  |
+//! | The same, drag                           | 60    | 0.28  | about 0.35   |
+//! | Ball turning in a hollow one, torque     | 32    | 0.98 of it | exact   |
+//! | Ball at Re 100, surface at 0.5 and 1 of the wind, lift | 24 | 0.49, 0.72 | 0.50, 0.72 |
+//! | The same, drag                           | 24    | 1.26, 1.42 | 1.22, 1.38 |
+//! | Propeller B4-70, J 0.3, 0.6, 0.9, thrust KT | 96 | 0.296, 0.169, 0.019 | 0.355, 0.226, 0.080 |
+//! | The same, torque 10 KQ                   | 96    | 0.54, 0.36, 0.16 | 0.55, 0.37, 0.17 |
+//! | The same at J 0.6 with 64 and 144 cells, KT | -  | 0.138, 0.188 | 0.226     |
+//! | Swirl in its wake over shaft torque      | 64    | 1.07  | 1            |
 //!
 //! Cells are along the longest side. The thin wings' references are
 //! Helmbold's formula for their aspect ratio with a section's drag, not a
@@ -132,11 +161,15 @@ use serde::{Deserialize, Serialize};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
 
+mod body;
+mod gaps;
 #[doc(hidden)]
 pub mod gpu;
+mod spin;
 mod stats;
 mod surface;
 mod wallmodel;
+pub use spin::{Spinner, Spun, run_moving};
 use stats::mean;
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -179,8 +212,13 @@ pub struct Options {
     /// smooth body in clean air. A rough body or gusty air: 100,000 or less.
     pub transition_reynolds: Option<f64>,
     /// What works it out: "gpu" (the graphics chip), "cpu", or "auto" and
-    /// left empty for the graphics chip where there is a usable one.
+    /// left empty for the graphics chip where there is a usable one that can
+    /// do all the run needs. By name it also runs without the wall model.
     pub device: String,
+    /// The model of the boundary layer that acts on the flow: "off", or
+    /// "model", "auto" or left empty for wherever the layer is thinner than a
+    /// few cells and there are no patches or turning parts.
+    pub wall: String,
 }
 
 #[derive(Clone, Serialize)]
@@ -276,6 +314,9 @@ pub struct Report {
     pub updates_per_second: f64,
     /// What worked it out: "gpu" or "cpu".
     pub device: String,
+    /// Each turning part of `run_moving`, in the order given. Empty for
+    /// `run` and `run_with`.
+    pub spinners: Vec<Spun>,
 }
 
 #[derive(Clone)]
@@ -929,6 +970,7 @@ impl Level {
                 .iter()
                 .peekable();
             let mut wall_cell = self.wall.as_ref().map_or(0, |w| w.row(y, z));
+            let mut turned = swing.map_or(0, |s| s.first(y, z));
             for x in (self.lo[0]..self.hi[0]).step_by(B) {
                 // Cells a finer grid has taken over need no working out.
                 if !whole && holes.clone().any(|[a, b]| x >= a[0] && x + B <= b[0]) {
@@ -996,6 +1038,9 @@ impl Level {
                     for k in 0..9 {
                         force[k] += add[k];
                     }
+                }
+                if let Some(s) = swing {
+                    touching |= s.bounce([x, y, z], &mut turned, &mut f, &mut touches);
                 }
                 let mut tau: [f32; B] = self.tau[x..x + B].try_into().unwrap();
                 let mut les = [self.les; B];
@@ -1605,14 +1650,19 @@ const ENOUGH: f64 = 12.0;
 
 /// How far off the drag and lift of a body like this one came out in tests
 /// against experiments (`tests/cfd_validation.rs`). `narrow` is the Reynolds
-/// number on the body's smaller width across the wind.
-fn trust(slender: bool, ground: bool, reynolds: f64, narrow: f64) -> &'static str {
+/// number on the body's smaller width across the wind, `walled` whether the
+/// wall model was at work.
+fn trust(slender: bool, ground: bool, reynolds: f64, narrow: f64, walled: bool) -> &'static str {
     if reynolds < 500.0 {
         "How far to trust this: at Reynolds numbers this low, drag came out within about 5% of experiments on a sphere."
+    } else if slender && ground && !walled {
+        "How far to trust this: on car shapes near the road, drag came out 60 to 75% higher than experiments, and downforce within about 20%. Use it to compare shapes with care, not as the real figure."
     } else if slender && ground {
         "How far to trust this: on car shapes near the road, drag came out 40 to 65% higher than experiments, mostly from the rounded nose. Use it to compare shapes with care, not as the real figure."
     } else if slender {
         "How far to trust this: on thin wings, lift came out within about 10% of the reference at 8 degrees but a quarter or more too low at small angles, and drag 0.01 to 0.03 (on the planform area) too high. On a wing 22% thick, lift was a third to three quarters too low."
+    } else if narrow > 250_000.0 && !walled {
+        "How far to trust this: on sharp-edged blunt bodies drag came out within about 15% of experiments, but on a round body this fast it was about four times too high, because the real air clings on further round the back."
     } else if narrow > 250_000.0 {
         "How far to trust this: on sharp-edged blunt bodies drag came out within about 15% of experiments, but on a round body this fast it was two to three times too high, because the real air clings on further round the back."
     } else {
@@ -1780,11 +1830,13 @@ pub fn run_with(
     progress: &Progress,
 ) -> Result<(Report, Field), String> {
     // On the graphics chip if it can be, else and if that fails on the CPU.
-    let why = match gpu::attempt(o, |chip| tunnel(mesh, s, o, Some(chip), cancel, progress))? {
+    let why = match gpu::attempt(o, |chip| {
+        tunnel(Some(mesh), &[], s, o, Some(chip), cancel, progress)
+    })? {
         gpu::Attempt::Done(result) => return result,
         gpu::Attempt::Left(why) => why,
     };
-    let (mut report, field) = tunnel(mesh, s, o, None, cancel, progress)?;
+    let (mut report, field) = tunnel(Some(mesh), &[], s, o, None, cancel, progress)?;
     if let Some(why) = why {
         report.notes.push(format!(
             "Worked out on the CPU, not the graphics chip: {why}."
@@ -1793,9 +1845,11 @@ pub fn run_with(
     Ok((report, field))
 }
 
-/// The run itself: on the graphics chip when one is given, else on the CPU.
+/// The wind tunnel itself, for a body that stands still, parts that turn, or
+/// both: on the graphics chip when one is given, else on the CPU.
 fn tunnel(
-    mesh: &Mesh,
+    still: Option<&Mesh>,
+    spinners: &[(Mesh, Spinner)],
     s: &Settings,
     o: &Options,
     chip: Option<&gpu::Lease>,
@@ -1920,16 +1974,27 @@ fn tunnel(
     };
     // Too many cells: first keep the finest cells to a thin shell around the
     // body, then to a thinner one, then make all cells larger.
-    let thickness = frontal / size[1].max(size[2]);
-    let slender = size[0] >= SLENDER * thickness;
-    let mut tight = 0;
-    let mut boxes = layout(lo, hi, length, h, datum, ground, tight);
+    let thickness = frontal / still_size[1].max(still_size[2]);
+    let slender = still.is_some() && still_size[0] >= SLENDER * thickness;
+    // Parts too small for the body's cells get finer ones of their own.
+    let own_cells = |p: &spin::Part, h: f64| {
+        let wanted = (0.75 * cells).min(110.0);
+        (wanted * h / (2.0 * p.radius)).log2().ceil().max(0.0) as usize
+    };
+    let alone = turning && parts.iter().any(|p| own_cells(p, h) == 0);
+    let (rooms, most): (&[[f64; 3]], usize) = if alone {
+        (&SPIN_ROOM, TIGHT + 1)
+    } else {
+        (&ROOM, TIGHT)
+    };
+    let mut tight = if alone { 2 } else { 0 };
+    let mut boxes = layout(lo, hi, length, h, datum, ground, &rooms[most - tight..]);
     // The graphics chip has room for more, but takes the shells the CPU would:
     // the same question gets the same grid on both, and the room goes into
     // smaller cells. How far out the fine cells reach changes a wing's lift.
-    let shells = |tight, count| tight < TIGHT && count > MAX_CELLS as f64;
+    let shells = |tight, count| tight < most && count > MAX_CELLS as f64;
     while shells(tight, count(&boxes)) || count(&boxes) > most_cells as f64 {
-        if tight < TIGHT {
+        if tight < most {
             tight += 1;
         } else {
             h *= (count(&boxes) / most_cells as f64).cbrt().max(1.002);
@@ -2036,9 +2101,26 @@ fn tunnel(
             "That is too thin in cells for a wing: with fewer than {ENOUGH:.0} the lift comes out a tenth or more too low and the drag far too high. Use more cells."
         ));
     }
-    let turbulent = simulated >= 500.0;
-    let across_wind = size[1].min(size[2]) / length;
-    notes.push(trust(slender, ground, simulated, simulated * across_wind).into());
+    let turbulent = simulated * rush >= 500.0;
+    // The wall model is for boundary layers thinner than a few cells.
+    let layer = 5.0 * across / reynolds.sqrt();
+    let thin = match o.wall.as_str() {
+        "" | "auto" | "model" => turbulent && layer < 4.0,
+        "off" => false,
+        w => {
+            return Err(format!(
+                "Unknown wall \"{w}\". Use auto, model or off, or leave it out."
+            ));
+        }
+    };
+    // Asked for by name the chip runs without it; else accuracy comes first.
+    if let Some(c) = chip
+        && thin
+        && !turning
+        && o.device != "gpu"
+    {
+        return Err(c.decline("it does not have the model of the air next to the surface yet"));
+    }
     let slippery = ground && turbulent;
     let les = if turbulent {
         (18.0 * 2f64.sqrt() * SMAGORINSKY * SMAGORINSKY) as f32
@@ -2317,6 +2399,30 @@ fn tunnel(
             v[0][2] = road;
         }
     }
+    if let Some(c) = chip
+        && levels.len() > depth
+    {
+        return Err(c.decline("it cannot do the finer cells in narrow passages yet"));
+    }
+    // Neither patches nor turning parts were ever tested with the wall model.
+    let walled = thin && levels.len() == depth && !turning && chip.is_none();
+    if still.is_some() {
+        let across_wind = still_size[1].min(still_size[2]) / length;
+        let narrow = simulated * across_wind;
+        notes.push(trust(slender, ground, simulated, narrow, walled).into());
+    }
+    if thin && !walled {
+        notes.push(format!(
+            "The model of the air next to the surface was left out: {}. Drag of smooth, rounded shapes comes out higher for it.",
+            if turning {
+                "it does not work with turning parts yet"
+            } else if chip.is_some() {
+                "the graphics chip does not have it yet"
+            } else {
+                "it does not work with the finer cells in narrow passages yet"
+            }
+        ));
+    }
     let mut run = chip.map(|c| c.start(&levels)).transpose()?;
     // On the chip the populations are there and not here.
     let now: Vec<Vec<f32>> = match run {
@@ -2334,9 +2440,7 @@ fn tunnel(
         view,
     };
 
-    // The boundary layer, where it is thinner than a few cells.
-    let layer = 5.0 * across / reynolds.sqrt();
-    if turbulent && layer < 4.0 {
+    if walled {
         let finest = nest.levels.last().unwrap();
         let wall = wallmodel::Skin::new(
             finest,
@@ -2428,6 +2532,13 @@ fn tunnel(
             }
         } else {
             nest.advance(0);
+            if round.is_multiple_of(look) {
+                let finest = nest.levels.len() - 1;
+                if let Some(mut wall) = nest.levels[finest].wall.take() {
+                    wall.refresh(&nest.levels[finest], &nest.now[finest], 0.1);
+                    nest.levels[finest].wall = Some(wall);
+                }
+            }
         }
         let lost = !nest.force.iter().all(|v| v.is_finite());
         if round.is_multiple_of(stretch) {
@@ -2874,6 +2985,7 @@ fn tunnel(
         withheld,
         updates_per_second,
         device: if chip.is_some() { "gpu" } else { "cpu" }.into(),
+        spinners: turned,
         ref_area_mm2: ref_area,
         ref_length_mm: ref_length,
         frontal_area_mm2: frontal,

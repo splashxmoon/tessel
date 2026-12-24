@@ -106,9 +106,19 @@ fn nest(s: Setting) -> Nest {
                 let around = rim(l == 1, s.ground);
                 [0, 1, 2].map(|k| (b[0][k] / 2 - boxes[l - 1][0][k]) as usize + around[k][0])
             },
-            hole: boxes.get(l + 1).map(|finer| {
-                [0, 1].map(|e| [0, 1, 2].map(|k| (finer[e][k] / 2 - b[0][k]) as usize + edge[k][0]))
-            }),
+            kids: if l < 2 { vec![l + 1] } else { Vec::new() },
+            holes: boxes
+                .get(l + 1)
+                .into_iter()
+                .map(|finer| {
+                    [0, 1].map(|e| {
+                        [0, 1, 2].map(|k| (finer[e][k] / 2 - b[0][k]) as usize + edge[k][0])
+                    })
+                })
+                .collect(),
+            ratio: scale,
+            cut: None,
+            wall: None,
             solid,
             links,
             rows,
@@ -132,6 +142,8 @@ fn nest(s: Setting) -> Nest {
     Nest {
         old: now.clone(),
         now,
+        trunk: levels.len() - 1,
+        swings: levels.iter().map(|_| None).collect(),
         levels,
         force: [0.0; 9],
         datum: [0.0; 3],
@@ -411,7 +423,7 @@ fn the_edges_of_a_grid_leak() {
     let change = |y: usize| {
         let mut nest = nest(STILL);
         let level = &nest.levels[0];
-        let [a, _] = level.hole.unwrap();
+        let [a, _] = level.holes[0];
         let [nx, ny, _] = level.n;
         // Air on the slant towards +x and -y, just ahead of the hole.
         let i = C.iter().position(|c| *c == [1, -1, 0]).unwrap();

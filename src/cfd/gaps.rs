@@ -399,6 +399,7 @@ pub(super) fn lay(
             let held = body::embed(tris, &place, solid);
             let at = [0, 1, 2].map(|k| (b[0][k] / 2 - around[0][k]) as usize + up.lo[k]);
             let mut level = Level {
+                wall: None,
                 n,
                 h,
                 origin,

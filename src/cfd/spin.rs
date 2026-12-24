@@ -87,7 +87,13 @@ pub fn run_moving(
     if spinners.len() > 200 {
         return Err("The wind tunnel turns 200 parts at most.".into());
     }
-    super::tunnel(still, spinners, settings, options, cancel, progress)
+    let mut done = super::tunnel(still, spinners, settings, options, None, cancel, progress)?;
+    if options.device == "gpu" {
+        done.0
+            .notes
+            .push("Worked out on the CPU, not the graphics chip: it cannot turn parts yet.".into());
+    }
+    Ok(done)
 }
 
 /// The lattice speed blade tips are run at. Higher is quicker, but the
