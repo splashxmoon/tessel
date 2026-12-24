@@ -109,6 +109,38 @@ PARTS, CHECKS AND MESSAGES
                               to change that too), drop_part("leg", 2) takes it out,
                               rename_part("leg", 2, "back leg") names it. The number can be left out for the first
 
+MOTION (parts by name, places as built; the Simulate tab and the agent's motion run play it. Without any of this nothing moves)
+  Joints: name, the part it hangs on, the part that moves, a point, an axis. "ground" is the world; fix("base") holds a part still.
+  hinge("crank", "base", "wheel", [x, y, z], [0, 0, 1])   slider("bore", "base", "piston", [x, y, z], [1, 0, 0])
+  cylindrical("bolt", "base", "bolt", [x, y, z], [0, 0, 1])   turns and slides
+  ball("tip", "ground", "top", [x, y, z])   weld("stay", "a", "b", [x, y, z])
+  Joints count from 0 as built, degrees or mm, right-handed about the axis; speeds are rpm or mm/s, efforts N m or N.
+  gear_pair("j1", "j2", teeth1, teeth2)   two hinges in opposite turns; teeth2 < 0 for a ring gear. belt_pair("j1", "j2", d1, d2)
+  rack_pair("hinge", "slider", pitch_radius)   screw_pair("j", lead)   a cylindrical joint advancing lead mm a turn
+      For planet gears, hinge the sun, the ring and every planet to the carrier. "j:slide" means the sliding of a cylindrical joint
+  motor_speed("j", speed)   motor_speed("j", speed, ramp_s)   motor_speed("j", speed, ramp_s, most_torque)
+  motor_torque("j", nm)   motor_curve("j", [[0, 0.5], [3000, 0]])   [speed, torque] points, slowest first
+  joint_limits("j", lo, hi)   joint_friction("j", nm)   joint_spring("j", stiffness, rest, damping)   N m/rad and N m s/rad with rest in
+      degrees, or N/mm and N s/mm with it in mm
+  spring_between("a", [x, y, z], "b", [x, y, z], n_per_mm, free_length, damping)   push_on("a", [x, y, z], [fx, fy, fz])  N
+  twist_on("a", [tx, ty, tz])  N m      contact("a", "b", friction)   contact("a", "b", friction, bounce)   only these pairs push each other;
+      every other pair that runs together is reported as a hit
+  start_speed("j", speed)   launch("a", [mm/s in x, y, z], [rpm about x, y, z])   gravity([x, y, z])  m/s2, else 9.81 down
+  motion_time(seconds)   motion_time(seconds, frames_per_second)   else 2 s at 100      motion_step(ms)   only to check or steady a run
+  Give moving parts made_of(...): their weight comes from it.
+  MOTION EXAMPLE: a crank and piston
+  let r = 20.0; let rod = 60.0;
+  part("crank", hull([cylinder(6, 4), cylinder(6, 4).move(r, 0, 0)]));
+  part("rod", hull([cylinder(5, 4), cylinder(5, 4).move(rod, 0, 0)]).move(r, 0, 4.2));
+  part("piston", box(20, 16, 4).move(r + rod, 0, 8.4));
+  for p in ["crank", "rod", "piston"] { made_of(p, "6061"); }
+  hinge("shaft", "ground", "crank", [0, 0, 0], [0, 0, 1]);
+  hinge("big end", "crank", "rod", [r, 0, 4], [0, 0, 1]);
+  hinge("small end", "rod", "piston", [r + rod, 0, 8], [0, 0, 1]);
+  slider("bore", "ground", "piston", [r + rod, 0, 8], [1, 0, 0]);
+  motor_speed("shaft", 300, 0.1);
+  motion_time(1);
+
 LANGUAGE (Rhai)
   let x = 1.0;   x += 2.0;   if a > b { } else { }   for i in 0..6 { }   fn rib(h) { box(2, 20, h) }
   Functions cannot see outer variables: pass everything in as arguments.
