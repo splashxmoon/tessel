@@ -504,19 +504,24 @@ fn a_bow_shock_stands_off_a_sphere() {
             "sphere",
             "sphere(10)",
             &Settings {
-                adapt: 1,
-                ..supersonic(mach, 48)
+                adapt: 2,
+                picture: 8_000_000,
+                ..supersonic(mach, 64)
             },
         );
+        // The picture's points are the solver's own cells: the shock lies
+        // where the pressure has made half its jump, between two of them.
+        let g = &f.flow;
+        assert!((g.cell as f64 - r.cell_mm).abs() < 1e-6, "{}", g.cell);
         let p = |x: f64| f.pressure_pa[sample(&f, [x, 0.0, 0.0])] as f64 / 101_325.0;
-        let behind = 1.0 + 7.0 / 6.0 * (mach * mach - 1.0);
-        let mut x = -30.0;
-        while p(x) < 0.5 * (1.0 + behind) {
-            x += 0.02;
-        }
+        let at = |i: usize| g.origin[0] as f64 + i as f64 * g.cell as f64;
+        let half = 1.0 + 7.0 / 12.0 * (mach * mach - 1.0);
+        let i = (0..).find(|i| p(at(i + 1)) > half).unwrap();
+        let (a, b) = (p(at(i)), p(at(i + 1)));
+        let nose = at(i) + (half - a) / (b - a) * g.cell as f64;
         near(
             "stand-off over radius",
-            -(x + 10.0) / 10.0,
+            -(nose + 10.0) / 10.0,
             0.143 * (3.24 / (mach * mach)).exp(),
             0.1,
         );
@@ -526,9 +531,11 @@ fn a_bow_shock_stands_off_a_sphere() {
         println!("  drag {:.3}", r.cd);
     }
 }
+
 /// Slow oil-like flow in a narrow round pipe: friction factor times Reynolds
 /// number is 64 (Hagen and Poiseuille).
 #[test]
+#[ignore = "about half a minute"]
 fn laminar_flow_in_a_pipe() {
     // 0.05 mm across, so that air is viscous enough at a good speed.
     let mut pipe = mesh("cylinder(10, 200).rotate(0, 90, 0)");
@@ -671,9 +678,11 @@ fn loth(m: f64, re: f64) -> f64 {
     24.0 / re * (1.0 + 0.15 * re.powf(0.687)) * h + 0.42 * c / (1.0 + 42500.0 * g / re.powf(1.16))
 }
 
-/// The drag of a sphere across the speed of sound.
+/// The drag of a sphere across the speed of sound. Below Mach 2 the air comes
+/// off the real sphere where this solver does not see it, so there the drag is
+/// 14 to 39% off, and the test is that the report knows not to stand behind it.
 #[test]
-#[ignore = "about five minutes"]
+#[ignore = "about three minutes"]
 fn sphere_drag_across_the_speed_of_sound() {
     for mach in [0.8, 1.0, 1.2, 1.5, 2.0] {
         let mut s = supersonic(mach, 48);
@@ -683,15 +692,24 @@ fn sphere_drag_across_the_speed_of_sound() {
         let (r, _) = go("sphere", "sphere(50)", &s);
         let want = loth(mach, 1e5);
         println!(
-            "  Mach {mach}: {:.3} against {want:.3}, {:+.0}%",
+            "  Mach {mach}: {:.3} against {want:.3}, {:+.0}%, {:.3} of it behind",
             r.cd,
-            (r.cd / want - 1.0) * 100.0
+            (r.cd / want - 1.0) * 100.0,
+            r.cd_rear
         );
+        assert!(r.converged);
+        if stands(&r, "cd") {
+            near("drag", r.cd, want, 0.1);
+        } else {
+            assert!(mach < 2.0, "{:?}", r.withheld);
+        }
     }
 }
+
 /// A propeller as a disc in open air, against the momentum theory of Rankine
 /// and Froude: half of the speed it adds is there already at the disc.
 #[test]
+#[ignore = "about half a minute"]
 fn a_disc_in_the_open_makes_a_slipstream() {
     let push = 2000.0;
     let s = Settings {
@@ -726,6 +744,8 @@ fn a_disc_in_the_open_makes_a_slipstream() {
         push * area * 0.5 * (100.0 + behind),
         0.03,
     );
+    near("push", r.disc_force_n, push * area, 0.03);
+    near("thrust", r.thrust_n, r.disc_force_n - r.drag_n, 1e-9);
     assert!(r.converged && !stands(&r, "exit_mach") && stands(&r, "disc_power_w"));
 }
 

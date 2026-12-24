@@ -72,10 +72,15 @@ pub fn hllc(air: &Air, l: &State, r: &State, axis: usize, shock: f64) -> Kept {
         return sharp;
     }
     let d = 1.0 / (sr - sl);
-    std::array::from_fn(|i| {
-        let soft = (sr * fl[i] - sl * fr[i] + sl * sr * (kr[i] - kl[i])) * d;
-        sharp[i] + shock * (soft - sharp[i])
-    })
+    let mut soft: Kept =
+        std::array::from_fn(|i| (sr * fl[i] - sl * fr[i] + sl * sr * (kr[i] - kl[i])) * d);
+    // The gas crossing from each side brings its own total enthalpy. HLLE's
+    // own energy flux left it 2 to 3% too high behind a steady bow shock,
+    // which has to leave it as it is.
+    let enthalpy = |s: &State, k: &Kept| (k[4] + s.p) / k[0];
+    soft[4] =
+        (l.rho * sr * (ul - sl) * enthalpy(l, &kl) + r.rho * sl * (sr - ur) * enthalpy(r, &kr)) * d;
+    std::array::from_fn(|i| sharp[i] + shock * (soft[i] - sharp[i]))
 }
 
 /// The change of the flux along `axis` with a small change `d` of what a

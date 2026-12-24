@@ -41,8 +41,9 @@ pub struct Actuator {
     pub swirl: f64,
     /// Cells just ahead of the disc.
     pub ahead: Vec<u32>,
-    /// Work going into the gas, W.
+    /// Work going into the gas, W, and force on it, N.
     pub power: f64,
+    pub force: P,
 }
 
 /// Heat put in evenly over a region.
@@ -475,6 +476,7 @@ impl<'a> Solver<'a> {
                 d.work += 0.1 * (work - d.work);
             }
             d.power = 0.0;
+            d.force = [0.0; 3];
             for s in &d.shares {
                 let w = &now[s.cell as usize];
                 let un = dot(w.u, d.axis);
@@ -502,7 +504,9 @@ impl<'a> Solver<'a> {
                 };
                 let q = &mut self.source[s.cell as usize];
                 for k in 0..3 {
-                    q[1 + k] += (push * d.axis[k] + turn * s.turn[k]) * s.volume;
+                    let f = (push * d.axis[k] + turn * s.turn[k]) * s.volume;
+                    q[1 + k] += f;
+                    d.force[k] += f;
                 }
                 q[4] += power * s.volume;
                 d.power += power * s.volume;

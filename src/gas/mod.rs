@@ -60,6 +60,9 @@ pub struct Settings {
     pub adapt: u32,
     /// Most steps to take; 0 leaves it to the solver.
     pub steps: u32,
+    /// Most points in the picture; 0 leaves it to the solver. They never lie
+    /// closer than the finest cells.
+    pub picture: u32,
     /// Runs a duct with closed ends in time, from two gases at rest.
     pub tube: Option<Tube>,
 }
@@ -150,6 +153,7 @@ impl Default for Settings {
             moment_about_mm: None,
             adapt: 2,
             steps: 0,
+            picture: 0,
             tube: None,
         }
     }
@@ -219,6 +223,9 @@ pub struct Report {
     pub ld: f64,
     pub cd_pressure: f64,
     pub cd_friction: f64,
+    /// The part of `cd_pressure` that comes from the suction on skin facing
+    /// away from the wind.
+    pub cd_rear: f64,
     /// Force of the gas on the walls, along the model's x, y and z. In a duct
     /// it counts the pressure above that of the air outside.
     pub force_n: P,
@@ -263,11 +270,16 @@ pub struct Report {
     pub total_temperature_in_k: f64,
     pub total_temperature_out_k: f64,
     /// A duct's gross thrust: the momentum leaving, and the pressure at the
-    /// outlet above that outside times its area. In a tunnel, minus the drag.
+    /// outlet above that outside times its area. In a tunnel, what the discs
+    /// push the gas with less the drag of the walls: the net thrust of a body
+    /// that carries them.
     pub thrust_n: f64,
     pub heat_w: f64,
     /// Work the discs do on the gas.
     pub disc_power_w: f64,
+    /// Force of the discs on the gas along the flow. The shaft that carries
+    /// them feels it the other way; `drag_n` and `force_n` leave it out.
+    pub disc_force_n: f64,
     pub stations: Vec<Station>,
     pub cp_vertex: Vec<f32>,
     /// Height of the point the law of the wall is fed from, in wall units.
@@ -639,6 +651,7 @@ fn case(s: &Settings, g: &Grid, corner: P, far: State) -> Result<Case, String> {
             efficiency: d.efficiency,
             swirl: d.swirl_m_s,
             power: 0.0,
+            force: [0.0; 3],
         });
     }
     let mut burners = Vec::new();
@@ -871,7 +884,7 @@ pub fn run(
             }
             if step % 100 == 99 {
                 if still > 0.8 * earlier && report.residual_drop < 3.0 {
-                    top = (0.6 * top).max(1.5);
+                    top = (0.6 * top).max(10.0);
                 }
                 earlier = still;
             }
@@ -901,15 +914,6 @@ pub fn run(
                 [taken as f32, value as f32]
             });
             report.residual_drop = (worst / still).log10();
-            if std::env::var("GAS_TALK").is_ok() && step % 50 == 0 {
-                eprintln!(
-                    "round {round} step {step} cells {} cfl {cfl:.0} {} still {still:.3e} drop {:.2} value {value:.5} held {}",
-                    g.len(),
-                    solver.frozen,
-                    report.residual_drop,
-                    solver.held
-                );
-            }
             if taken % 10 == 0 {
                 let share = taken as f32 / (limit + 150 * rounds) as f32;
                 let f = (taken % 100 == 0)
@@ -959,7 +963,11 @@ pub fn run(
             report.history = std::mem::take(&mut history);
             report.unsteadiness = wander(&watched, 100, least);
             finish(mesh, s, &room, &solver, axis, sign, &mut report);
-            let f = field(mesh, &room, &solver, axis, sign, &far, 700_000);
+            let points = match s.picture {
+                0 => 700_000,
+                n => n.min(20_000_000) as usize,
+            };
+            let f = field(mesh, &room, &solver, axis, sign, &far, points);
             report.seconds = began.elapsed().as_secs_f64();
             return Ok((report, f));
         }
@@ -1099,6 +1107,7 @@ fn finish(
     r.grid = std::array::from_fn(|k| (room.plan.roots[k] << room.plan.finest) as usize);
     r.mach_max = solver.now.iter().map(|s| air.mach(s)).fold(0.0, f64::max);
     r.heat_w = solver.case.burners.iter().map(|b| b.power).sum();
+    r.disc_force_n = solver.case.discs.iter().map(|d| d.force[axis] * sign).sum();
     r.disc_power_w = solver.case.discs.iter().map(|d| d.power).sum();
     r.cp_vertex = vec![0.0; mesh.verts.len()];
     if let Some(k) = &solver.skin {
@@ -1134,6 +1143,16 @@ fn finish(
         r.cs = r.side_n / qa;
         r.cd_pressure = pressed[axis] * sign / qa;
         r.cd_friction = rubbed[axis] * sign / qa;
+        r.cd_rear = g
+            .edges
+            .iter()
+            .enumerate()
+            .filter(|(_, e)| e.kind == Kind::Wall && e.area[axis] * sign < 0.0)
+            .map(|(n, e)| {
+                let rub = solver.skin.as_ref().map_or(0.0, |s| s.drag[n][axis]);
+                (solver.out[n][1 + axis] - rub - still * e.area[axis]) * sign / qa
+            })
+            .sum();
         r.cm = r.moment_nmm.map(|m| m / (qa * r.ref_length_mm));
         r.ld = if r.drag_n != 0.0 {
             r.lift_n / r.drag_n
@@ -1143,7 +1162,7 @@ fn finish(
         r.mach = air.mach(far);
         r.reynolds =
             far.rho * speed2(far.u).sqrt() * r.ref_length_mm * 1e-3 / Air::viscosity(far.t);
-        r.thrust_n = -r.drag_n;
+        r.thrust_n = r.disc_force_n - r.drag_n;
     }
     // Pressure at the mesh's corners, read a third of a cell off the wall.
     let q = 0.5 * reference.rho * speed2(reference.u);
@@ -1323,7 +1342,7 @@ fn judge(s: &Settings, room: &Room, solver: &Solver, r: &mut Report) {
             }
         }
     };
-    const FORCES: [&str; 14] = [
+    const FORCES: [&str; 15] = [
         "drag_n",
         "lift_n",
         "side_n",
@@ -1334,6 +1353,7 @@ fn judge(s: &Settings, room: &Room, solver: &Solver, r: &mut Report) {
         "ld",
         "cd_pressure",
         "cd_friction",
+        "cd_rear",
         "force_n",
         "moment_nmm",
         "thrust_n",
@@ -1370,7 +1390,7 @@ fn judge(s: &Settings, room: &Room, solver: &Solver, r: &mut Report) {
         hold(&["cd_friction", "y_plus"], "the run is without friction");
     }
     if s.discs.is_empty() {
-        hold(&["disc_power_w"], "there is no disc");
+        hold(&["disc_power_w", "disc_force_n"], "there is no disc");
     }
     if s.heat.is_empty() {
         hold(&["heat_w"], "no heat is added");
@@ -1441,6 +1461,18 @@ fn judge(s: &Settings, room: &Room, solver: &Solver, r: &mut Report) {
     if !duct && s.friction == "none" && r.mach < 1.0 {
         let why = "below the speed of sound the drag of a body comes from friction and the wake it leaves, and this run has no friction";
         hold(&["drag_n", "cd", "cd_pressure", "ld", "thrust_n"], why);
+    }
+    let rear = r.cd_rear / r.cd.abs().max(1e-9);
+    // Only a sphere has been measured, and only from Mach 2 did its drag fit.
+    if !duct && rear > if r.mach < 1.75 { 0.1 } else { 0.3 } {
+        let why = format!(
+            "{:.0}% of it is suction behind the body, which this solver gets too strong or too weak because it does not see where the air comes off: on a sphere the drag was 14 to 34% high from Mach 1.5 to 1 and 39% low at Mach 0.8",
+            rear * 100.0
+        );
+        hold(
+            &["drag_n", "cd", "cd_pressure", "cd_rear", "ld", "thrust_n"],
+            &why,
+        );
     }
     let hottest = solver.now.iter().map(|s| s.t).fold(0.0, f64::max);
     if hottest > 2500.0 {
@@ -1517,10 +1549,24 @@ fn field(
         }
     }
     let block: f64 = (0..3).map(|k| hi[k] - lo[k]).product();
-    let step = (block / most as f64).cbrt().max(room.cell) * 1.02;
-    let dims: [usize; 3] =
-        std::array::from_fn(|k| ((hi[k] - lo[k]) / step).ceil().max(1.0) as usize);
-    let origin: P = std::array::from_fn(|k| 0.5 * (lo[k] + hi[k] - (dims[k] as f64 - 1.0) * step));
+    let step = (block / most as f64).cbrt();
+    // Where they are few enough, the points are the middles of the solver's
+    // own finest cells, and nothing is lost between two of them.
+    let own = step <= room.cell;
+    let step = if own { room.cell } else { step * 1.02 };
+    let dims: [usize; 3] = std::array::from_fn(|k| {
+        let n = (hi[k] - lo[k]) / step;
+        (if own { n.round() } else { n.ceil() }).max(1.0) as usize
+    });
+    let origin: P = std::array::from_fn(|k| {
+        let first = 0.5 * (lo[k] + hi[k] - (dims[k] as f64 - 1.0) * step);
+        if own {
+            let n = ((first - room.corner[k]) / step - 0.5).round();
+            room.corner[k] + (n + 0.5) * step
+        } else {
+            first
+        }
+    });
     let reference = if duct {
         let mut r = Report::default();
         ends(solver, axis, sign, &mut r)
