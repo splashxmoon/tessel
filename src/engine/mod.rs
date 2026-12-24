@@ -31,6 +31,10 @@ pub mod gas;
 pub mod matching;
 pub mod read;
 pub mod rows;
+mod run;
+
+pub use read::read;
+pub use run::{Place, Point, Report, line, run};
 
 use gas::GasModel;
 use serde::{Deserialize, Deserializer, Serialize};
@@ -340,6 +344,15 @@ pub struct Engine {
     pub gas: GasModel,
     #[serde(default)]
     pub inputs: BTreeMap<String, Value>,
+    /// Blade rows, in flow order.
+    #[serde(default)]
+    pub rows: Vec<rows::Fitted>,
+    /// Height and speed it is designed for; the throttle there is full.
+    #[serde(default)]
+    pub design: Point,
+    /// What was noticed while it was measured.
+    #[serde(default)]
+    pub notes: Vec<String>,
 }
 
 /// Stations in flow order: number and what it is.
@@ -366,6 +379,9 @@ impl Engine {
             technology: Technology::default(),
             gas: GasModel::Real,
             inputs: BTreeMap::new(),
+            rows: Vec::new(),
+            design: Point::default(),
+            notes: Vec::new(),
         }
     }
     pub fn of(mut self, t: Technology) -> Engine {

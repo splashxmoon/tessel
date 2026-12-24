@@ -802,6 +802,8 @@ pub struct Report {
     pub thermal_efficiency: f64,
     pub propulsive_efficiency: f64,
     pub overall_efficiency: f64,
+    /// J taken from each kg of gas by the first turbine and by the second.
+    pub turbine_work: [f64; 2],
     pub balance: Vec<Balance>,
     /// How the maps are being used, away from the design point.
     pub matched: Option<Match>,
@@ -1049,6 +1051,7 @@ pub(super) fn report(
         thermal_efficiency: made / spent,
         propulsive_efficiency: if made > 0.0 { work / made } else { 0.0 },
         overall_efficiency: work / spent,
+        turbine_work: [p.hp.work, p.lp.work],
         balance: p.balance,
         jets,
         matched,
