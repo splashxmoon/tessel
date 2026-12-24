@@ -80,13 +80,13 @@ export function LiveBar({ poll, name, items, onStop }: { poll: Poll; name: strin
   const [began] = useState(Date.now), [, tick] = useState(0);
   useEffect(() => { const t = setInterval(() => tick((n) => n + 1), 1000); return () => clearInterval(t); }, []);
   const c = poll.chat, step = items.findLast((i) => i.kind === "step" && i.state === "running");
-  const testing = poll.flow.running, drawing = c.kind === "draft";
-  const what = testing ? "Running the wind tunnel" : c.live ? "Building" : drawing ? "Drawing" : step ? step.name! : c.status || "Working";
-  const line = testing ? `${Math.round(poll.flow.progress * 100)}%` : c.live ? c.live.line : drawing ? c.sketching.trimEnd().split("\n").at(-1) : step?.summary;
+  const test = poll.flow.running ? { what: "Running the wind tunnel", at: poll.flow.progress } : poll.stress.running ? { what: "Checking the stress", at: poll.stress.progress } : null, drawing = c.kind === "draft";
+  const what = test ? test.what : c.live ? "Building" : drawing ? "Drawing" : step ? step.name! : c.status || "Working";
+  const line = test ? `${Math.round(test.at * 100)}%` : c.live ? c.live.line : drawing ? c.sketching.trimEnd().split("\n").at(-1) : step?.summary;
   return (
     <div className="float live-bar" role="status">
       <span className="live-dot" />
-      <div><b>{name} · {what}</b>{line && (testing ? <div className="bar"><i style={{ width: line }} /></div> : <code key={line}>{line}</code>)}</div>
+      <div><b>{name} · {what}</b>{line && (test ? <div className="bar"><i style={{ width: line }} /></div> : <code key={line}>{line}</code>)}</div>
       {c.live && c.live.row > 0 && <small>line {c.live.row}</small>}
       <time>{clock((Date.now() - began) / 1000)}</time>
       <IconButton icon={Icons.stop} label="Stop the agent" size="sm" onClick={onStop} />

@@ -1,3 +1,5 @@
+import type { StressState } from "./sim";
+
 /** The Rust core. In the app it is a direct call; in the browser (development) a local server. */
 type Tauri = { core: { invoke<T>(cmd: string, args?: Record<string, unknown>): Promise<T> } };
 const tauri = (window as unknown as { __TAURI__?: Tauri }).__TAURI__;
@@ -89,6 +91,8 @@ export type ChatItem = {
 export type ChatHead = { id: string; title: string; created: number; used: number; deleted: number; preview: string; model: boolean; news: boolean };
 export type ChatList = { chats: ChatHead[]; deleted: ChatHead[]; broken: number; total: number };
 export type FlowReport = {
+  /** Figures the run cannot support, each "name: why". */
+  withheld?: string[];
   drag_n: number; lift_n: number; side_n: number; cd: number; cl: number; frontal_area_mm2: number;
   reynolds: number; reynolds_simulated: number; unsteadiness: number; settled: boolean;
   grid: Vec3; cell_mm: number; seconds: number; notes: string[];
@@ -109,12 +113,13 @@ export type SliceSummary = { layers: number; height: number; minutes: number; gr
 export type Poll = {
   slice: { running: boolean; error: string | null; summary: SliceSummary | null };
   flow: { running: boolean; progress: number; history: [number, number][]; field: number; report: FlowReport | null; error: string | null; direction: string };
+  stress: StressState;
   chat: {
     /** The chat on show, the one the agent works in, and one with an answer not seen yet. */
     id: string; title: string; work: { id: string; title: string } | null; news: { id: string; title: string } | null;
     running: boolean; status: string; clock?: string; from: number; items: ChatItem[]; rev: number; script: string | null; draw: { id: number; script: string } | null;
     /** The answer being written, the kind of block it is in, and a drawing's commands so far. */
-    typing: string; kind: "" | "rhai" | "draft" | "flow"; sketching: string;
+    typing: string; kind: "" | "rhai" | "draft" | "flow" | "stress"; sketching: string;
     /** The model being written: its text, the step on show, and the number of the picture of it. */
     live: { script: string; line: string; row: number; rev: number } | null };
   printer: PrinterState;

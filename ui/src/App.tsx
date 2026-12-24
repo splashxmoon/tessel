@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { Button } from "@/components/ui/button";
 import { Dialog } from "@/components/ui/dialog";
 import { DropdownMenu } from "@/components/ui/dropdown-menu";
@@ -14,6 +14,8 @@ import { cap, DesignPanel, type Tab, type Version } from "@/components/DesignPan
 import { FlowPanel, type Flags, type Run } from "@/components/FlowPanel";
 import { Icons } from "@/components/icons";
 import { MenuAt, PartBar, PartDialogs, useParts } from "@/components/Parts";
+import { TestHead } from "@/components/Simulate";
+import { StressPanel } from "@/components/StressPanel";
 import { PrintPanel } from "@/components/PrintPanel";
 import { Edge, Palette, Shortcuts, type Action } from "@/components/Shell";
 import { ChosenBar, CommandLine, Ribbon, ToolBar, useTools, type Tools } from "@/components/Tools";
@@ -21,6 +23,8 @@ import { TOOLS } from "@/lib/tools";
 import { LayerBar, LiveBar, LOOKS, ViewBar, type Eyes } from "@/components/ViewBar";
 import { pivot } from "@/lib/edits";
 import { usePlate } from "@/lib/plate";
+import { askOf, heldBack, isTest, missing, TESTS, type TestId } from "@/lib/sim";
+import { stressStore } from "@/lib/stressview";
 import { bin, call, DEFAULTS, inApp, keep, openUrl, recall, pickOpen, pickSave, reveal, tone, type Account, type Attached, type ChatItem, type Check, type ModelInfo, type Param, type Poll, type Prefs, type Skill, type Start } from "@/lib/api";
 import { Viewport, type Camera, type From, type Handle, type Mode, type Unit } from "@/lib/viewport";
 import type { DropdownMenuItem } from "@/components/ui/dropdown-menu";
@@ -117,6 +121,9 @@ export function App() {
   const [work, setWork] = useState<Poll["chat"]["live"]>(null);
   const [grid, setGrid] = useState(() => recall("grid", true));
   const [flowRev, setFlowRev] = useState(-1);
+  /** The test last looked at. */
+  const [test, setTest] = useState<TestId>("flow");
+  useEffect(() => { if (isTest(mode)) setTest(mode); }, [mode]);
   const [dark, setDark] = useState(document.documentElement.classList.contains("dark"));
   const [path, setPath] = useState<string | null>(null);
   const [past, setPast] = useState<{ list: Version[]; at: number }>({ list: [], at: -1 });
@@ -127,7 +134,7 @@ export function App() {
   const [sketchOn, setSketchOn] = useState<{ session: Session | null } | null>(null);
   const host = useRef<HTMLDivElement>(null);
   const view = useRef<Viewport | null>(null);
-  const live = useRef({ mode: "design" as Mode, tools: null as Tools | null, menu: (_i: number, _x: number, _y: number) => {}, handle: (_k: Handle, _v: [number, number, number], _d: boolean) => {}, script: "", prefs: DEFAULTS, rev: 0, items: 0, chatRev: 0, field: 0, flowing: false, slicing: false, polling: false, drawn: 0, frame: 0, shown: false, phase: "", name: "Claude", asked: "", line: "", version: "", tested: "", chat: "", newBed: () => {} });
+  const live = useRef({ mode: "design" as Mode, tools: null as Tools | null, menu: (_i: number, _x: number, _y: number) => {}, handle: (_k: Handle, _v: [number, number, number], _d: boolean) => {}, script: "", prefs: DEFAULTS, rev: 0, items: 0, chatRev: 0, field: 0, strained: "", flowing: false, slicing: false, polling: false, drawn: 0, frame: 0, shown: false, phase: "", name: "Claude", asked: "", line: "", version: "", tested: "", chat: "", newBed: () => {} });
   /** The agent's drawing as it grows, one command at a time. */
   const sketch = useRef<{ engine: Engine; text: string; at: number; whole: boolean } | null>(null);
   live.current.script = script;
@@ -164,7 +171,10 @@ export function App() {
         view.current?.setModel(data, r.model.parts.map((p) => p.color), r.model.min, r.model.max, !!opts.fit);
         live.current.rev = r.rev;
         live.current.shown = false;
-        if (opts.fresh) { setBase(Object.fromEntries(r.model.params.map((p) => [p.name, p.value]))); setHiddenState([]); setSelState([]); }
+        // The colours belong to the shape that was checked.
+        view.current?.setStress(null);
+        live.current.strained = "";
+        if (opts.fresh) { stressStore.reset(); setBase(Object.fromEntries(r.model.params.map((p) => [p.name, p.value]))); setHiddenState([]); setSelState([]); }
         // Parts are known by their place, so a different set starts visible.
         else setHiddenState((h) => { const l = h.filter((i) => i < r.model.parts.length); view.current?.setHidden(l); return l; });
         // After an edit, the parts it made or changed stay chosen.
@@ -345,6 +355,9 @@ export function App() {
   const remember = useCallback((p: string) => setRecent((o) => { const n = [p, ...o.filter((x) => x !== p)].slice(0, 8); keep("recent", n); return n; }), []);
 
   useEffect(() => { view.current?.setMode(mode); }, [mode]);
+  const { picking } = useSyncExternalStore(stressStore.subscribe, stressStore.get);
+  useEffect(() => { if (mode !== "stress") stressStore.pick(null); }, [mode]);
+  useEffect(() => { view.current?.chooseFace(picking ? (s) => stressStore.take(s, view.current!.across) : null); }, [picking]);
   useEffect(() => {
     const m = boot?.machines.find((x) => x.name === prefs.machine);
     if (m) view.current?.setBed(m.bed);
@@ -405,7 +418,7 @@ export function App() {
       const c = p.chat;
       if (c.running) {
         // Go where the work is when it moves, and otherwise leave the person be.
-        const phase = p.flow.running ? "flow" : c.kind === "rhai" ? "design" : c.kind === "draft" ? "draft" : "";
+        const phase = p.flow.running ? "flow" : p.stress.running ? "stress" : c.kind === "rhai" ? "design" : c.kind === "draft" ? "draft" : "";
         if (phase && phase !== l.phase) { l.phase = phase; setMode(phase as Mode); }
         if (c.live) setWork(c.live);
         if (c.live && c.live.rev && c.live.rev !== l.frame) {
@@ -453,11 +466,18 @@ export function App() {
         view.current?.setStreams(await bin("streamlines"));
         setFlowRev(l.rev);
       }
+      // Only on the very shape that was checked, and not while the next one is on its way here.
+      const strained = `${p.stress.field}:${p.stress.model}`;
+      if (p.stress.report && p.stress.fits && p.stress.model === l.rev && strained !== l.strained) {
+        const data = await bin("stress");
+        if (p.stress.model === l.rev) { l.strained = strained; view.current?.setStress(data, p.stress); }
+      }
       if (p.flow.running && !l.flowing && !l.field) view.current?.setField(null);
       if (p.flow.running && !l.flowing) l.tested = l.version === "Where you left off" ? "As opened" : l.version;
       if (l.flowing && !p.flow.running && p.flow.report) {
         const r = p.flow.report, f = l.prefs.flow;
-        setRuns((o) => [...o, { cd: r.cd, drag: r.drag_n, lift: r.lift_n, what: `${f.fluid}, ${p.flow.direction}, ${f.speed} m/s`, at: Date.now(), label: l.tested || undefined, area: r.frontal_area_mm2 }].slice(-8));
+        // Without a drag to go by there is nothing to compare.
+        if (!heldBack(r.withheld, "cd")) setRuns((o) => [...o, { cd: r.cd, drag: r.drag_n, lift: r.lift_n, what: `${f.fluid}, ${p.flow.direction}, ${f.speed} m/s`, at: Date.now(), label: l.tested || undefined, area: r.frontal_area_mm2 }].slice(-8));
       }
       l.flowing = p.flow.running;
       if (l.slicing && !p.slice.running) {
@@ -474,7 +494,7 @@ export function App() {
   }, [load, build, say, engine]);
   /** Another chat is on show: fetch it now, not at the next look. */
   const turned = useCallback(async () => { while (live.current.polling) await new Promise((r) => setTimeout(r, 20)); await look(); }, [look]);
-  const active = !!(poll?.chat.running || poll?.flow.running || poll?.slice.running || poll?.printer.busy);
+  const active = !!(poll?.chat.running || poll?.flow.running || poll?.stress.running || poll?.slice.running || poll?.printer.busy);
   useEffect(() => { void look(); }, [look]);
   useEffect(() => {
     const t = setInterval(look, poll?.chat.kind ? 110 : active ? 220 : 1500);
@@ -530,6 +550,7 @@ export function App() {
     await look();
   });
   const flow = (over: Partial<Prefs["flow"]> = {}) => attempt(async () => { await call("flow", { settings: { ...prefs.flow, ...over } }); await look(); });
+  const strain = () => attempt(async () => { stressStore.pick(null); await call("stress", { settings: askOf(stressStore.get().setup), material: prefs.material }); await look(); });
   const ask = (t: string, files: Attached[] = [], chat = live.current.chat, about = mode === "design" ? tools.tell() : null) => attempt(async () => {
     const drawing = mode === "draft" ? engine.describe() : null;
     Object.assign(live.current, { frame: 0, phase: "", asked: t.split("\n")[0].slice(0, 60) });
@@ -648,6 +669,8 @@ export function App() {
   ] : mode === "print" ? [
     ...(check?.issues.filter((i, n, all) => (i.level === "stop" || i.level === "warn") && all.findIndex((j) => j.title === i.title) === n).slice(0, 2).map((i) => ({ label: `Fix: ${i.title.toLowerCase()}`, ask: `Fix this for printing: ${i.title}. ${i.detail}` })) ?? []),
     { label: "Use less plastic", ask: "Use less plastic without making it weaker where it matters" },
+  ] : mode === "stress" ? [
+    { label: "Check that it holds", ask: "Check that this holds its load. Say what you held, what you pushed with, and the safety factor" },
   ] : mode === "flow" ? [
     { label: "Lower the drag", ask: "Lower the drag of this shape, keep its size and purpose, and measure the result" },
   ] : [
@@ -683,8 +706,9 @@ export function App() {
     if (h.includes("draft")) setMode("draft");
     if (h.includes("print")) setMode("print");
     if (h.includes("flow")) setMode("flow");
+    if (h.includes("stress")) setMode("stress");
     if (h.includes("slice")) void slice();
-    if (h.includes("run")) void flow();
+    if (h.includes("run")) void (h.includes("stress") ? strain() : flow());
   });
 
   const focus = () => { const both = panels.showLeft || panels.showRight; setPanels({ showLeft: !both, showRight: !both }); };
@@ -695,7 +719,7 @@ export function App() {
       const k = e.key.toLowerCase(), box = document.querySelector("dialog[open], .ui-dm__panel");
       const go = (f: () => void) => { e.preventDefault(); f(); };
       if (e.metaKey || e.ctrlKey) {
-        const spaces = ["draft", "design", "print", "flow"] as const;
+        const spaces = ["draft", "design", "print", test] as const;
         if (k === "k") return go(() => setAsking((o) => !o));
         if (box) return;
         if (spaces[+k - 1]) return go(() => setMode(spaces[+k - 1]));
@@ -739,7 +763,7 @@ export function App() {
       }
       if (e.altKey) return;
       if (k === "?") return go(() => setKeys(true));
-      if (k === "escape") { if (eyes.measure) setEyes({ measure: false }); else if (mode !== "design" || !tools.escape()) setPart(-1); return; }
+      if (k === "escape") { if (picking) stressStore.pick(null); else if (eyes.measure) setEyes({ measure: false }); else if (mode !== "design" || !tools.escape()) setPart(-1); return; }
       const v = view.current, solo: Record<string, () => void> = {
         f: () => v?.fit(mode === "design" ? part : -1), 1: () => v?.view("front"), 2: () => v?.view("right"), 3: () => v?.view("top"), 4: () => v?.view("back"), 5: () => v?.view("left"), 6: () => v?.view("bottom"),
         m: () => setEyes({ measure: !eyes.measure }), d: () => setEyes({ sizes: !eyes.sizes }), x: () => setEyes({ cutting: !eyes.cutting }), o: () => setEyes({ flat: !eyes.flat }),
@@ -757,6 +781,7 @@ export function App() {
     { group: "Do", label: "Past chats", icon: Icons.search, words: "agent conversation history find", run: () => { setPanels({ showLeft: true }); setTimeout(() => document.getElementById("past-chats")?.click(), 80); } },
     { group: "Do", label: "Slice for printing", icon: Icons.layers, off: !model || locked, run: () => { setMode("print"); void slice(); } },
     { group: "Do", label: "Run the wind tunnel", icon: Icons.wind, words: "airflow cfd drag", off: !model || locked, run: () => { setMode("flow"); void flow(); } },
+    { group: "Do", label: "Check the stress", icon: Icons.bed, words: "strength fea load safety bend", off: !model || locked, run: () => { setMode("stress"); setPanels({ showRight: true }); if (!missing(stressStore.get().setup)) void strain(); } },
     { group: "Do", label: "Measure", icon: Icons.ruler, keys: "M", words: "distance", off: mode === "draft", run: () => setEyes({ measure: true }) },
     { group: "Do", label: "Sketch", icon: Icons.pen, words: "draw plane face constraint rules dimension profile", off: !model || locked, run: () => { setMode("design"); setTimeout(() => acts.SKETCH()); } },
     { group: "Do", label: "Look inside", icon: Icons.cut, keys: "X", words: "section cut", off: mode === "draft", run: () => setEyes({ cutting: !eyes.cutting }) },
@@ -777,7 +802,7 @@ export function App() {
     { group: "Go to", label: "Draft", icon: Icons.pen, keys: "⌘1", words: "drawing 2d", run: () => setMode("draft") },
     { group: "Go to", label: "Design", icon: Icons.cube, keys: "⌘2", words: "model 3d", run: () => setMode("design") },
     { group: "Go to", label: "Print", icon: Icons.layers, keys: "⌘3", words: "bambu slicer", run: () => setMode("print") },
-    { group: "Go to", label: "Airflow", icon: Icons.wind, keys: "⌘4", words: "cfd", run: () => setMode("flow") },
+    ...TESTS.map((t) => ({ group: "Go to", label: t.label, about: "Simulate", icon: t.id === "flow" ? Icons.wind : Icons.bed, keys: t.id === test ? "⌘4" : undefined, words: `simulate ${t.about} cfd fea strength`, run: () => setMode(t.id) })),
     ...([["script", "Script"], ["versions", "Versions"], ["help", "Help with the script language"]] as const).map(([t, label]) => ({ group: "Go to", label, icon: Icons.file, run: () => { setMode("design"); setTab(t); setPanels({ showRight: true }); } })),
     ...(model?.params ?? []).map((p) => ({ group: "Sizes", label: cap(p.name), about: String(+p.value.toFixed(3)), icon: Icons.sizes, words: "size parameter", off: locked, run: () => { setMode("design"); setTab("sizes"); setPanels({ showRight: true }); keep("section:sizes", true); setTimeout(() => document.getElementById(`size-${p.name}`)?.focus(), 80); } })),
     ...(mode === "draft" ? Object.entries(COMMANDS).map(([n, c]) => ({ group: "Drawing commands", label: c[0], about: n, icon: Icons.pen, run: () => engine.start(n) })) : []),
@@ -851,8 +876,8 @@ export function App() {
             { label: "Export picture", disabled: !model, onSelect: () => save("png") },
           ]} />
         </div>
-        <SegmentedControl aria-label="Workspace" value={mode} onChange={setMode}
-          options={[{ value: "draft", label: "Draft", ariaLabel: "Draft", hint: "Draft", shortcut: "⌘1", icon: Icons.pen }, { value: "design", label: "Design", ariaLabel: "Design", hint: "Design", shortcut: "⌘2", icon: Icons.cube }, { value: "print", label: "Print", ariaLabel: "Print", hint: "Print", shortcut: "⌘3", icon: Icons.layers }, { value: "flow", label: "Airflow", ariaLabel: "Airflow", hint: "Airflow", shortcut: "⌘4", icon: Icons.wind }]} />
+        <SegmentedControl aria-label="Workspace" value={isTest(mode) ? "sim" : mode} onChange={(m) => setMode(m === "sim" ? test : m)}
+          options={[{ value: "draft", label: "Draft", ariaLabel: "Draft", hint: "Draft", shortcut: "⌘1", icon: Icons.pen }, { value: "design", label: "Design", ariaLabel: "Design", hint: "Design", shortcut: "⌘2", icon: Icons.cube }, { value: "print", label: "Print", ariaLabel: "Print", hint: "Print", shortcut: "⌘3", icon: Icons.layers }, { value: "sim", label: "Simulate", ariaLabel: "Simulate", hint: "Simulate", shortcut: "⌘4", icon: Icons.test }]} />
         <div className="top-end">
           <Tooltip content="Undo" shortcut="⌘Z"><IconButton icon={Icons.undo} label="Undo" size="sm" disabled={locked || (board ? !board.canUndo : past.at < 1)} onClick={() => (board ? board.undo() : travel(-1))} /></Tooltip>
           <Tooltip content="Redo" shortcut="⇧⌘Z"><IconButton icon={Icons.redo} label="Redo" size="sm" disabled={locked || (board ? !board.canRedo : past.at >= past.list.length - 1)} onClick={() => (board ? board.redo() : travel(1))} /></Tooltip>
@@ -889,12 +914,20 @@ export function App() {
           onAsk={(t) => { setDraft(t); write(); }} onOpenInSlicer={() => attempt(() => call("handoff", bed.ask))} />
       )}
       {panels.showRight && mode === "flow" && (
-        <FlowPanel runs={runs} onForget={() => setRuns([])} prefs={prefs} setPrefs={setPrefs} flow={poll?.flow ?? null} stale={flowRev >= 0 && flowRev !== rev} busy={locked || !model} flags={flags} plane={plane}
+        <FlowPanel head={<TestHead at="flow" onTest={setMode} />} runs={runs} onForget={() => setRuns([])} prefs={prefs} setPrefs={setPrefs} flow={poll?.flow ?? null} stale={flowRev >= 0 && flowRev !== rev} busy={locked || !model} flags={flags} plane={plane}
           setFlags={(f) => { setFlagsState(f); view.current?.setFlags(f); }} setPlane={(k) => { setPlaneState(k); view.current?.setPlane(k); }}
           onRun={flow} onStop={() => void call("flow_stop")}
           onImprove={() => {
             const f = prefs.flow;
             setDraft(`Lower the drag of this shape with ${f.fluid} going ${f.direction} at ${f.speed} m/s${f.ground ? " over moving ground" : ""}. It is ${poll?.flow.report?.cd.toFixed(2)} Cd now. Keep its size and purpose, and measure the result.`);
+          }} />
+      )}
+      {panels.showRight && mode === "stress" && (
+        <StressPanel head={<TestHead at="stress" onTest={setMode} />} model={model} material={prefs.material} stress={poll?.stress ?? null} stale={!!poll?.stress.report && !poll.stress.fits} busy={locked || !model} windy={flowRev === rev && !!poll?.flow.report && !poll.flow.running}
+          onRun={strain} onStop={() => void call("stress_stop")}
+          onStrengthen={(why) => {
+            const { setup } = stressStore.get(), a = poll?.stress.settings ?? askOf(setup), strong = (poll?.stress.report?.safety ?? 0) >= 3 && !poll?.stress.withheld.length;
+            setDraft(`${strong ? "Make this lighter, and keep a safety factor of 2 or more" : "Make this stronger, so that it holds with a safety factor of 2 or more"}. In the last check ${why}, with ${JSON.stringify({ part: a.part, holds: a.holds, loads: a.loads })}. Keep its size and purpose, and check the stress of the result.`);
           }} />
       )}
 

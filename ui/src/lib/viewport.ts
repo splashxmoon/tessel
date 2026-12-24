@@ -7,13 +7,16 @@ import { LineSegmentsGeometry } from "three/examples/jsm/lines/LineSegmentsGeome
 import type { Vec3 } from "./api";
 import { FlowView, flowStore } from "./flowview";
 import { length, Overlay } from "./overlay";
+import { StressView } from "./stressview";
+import type { Mover } from "./motion";
+import type { StressState } from "./sim";
 import type { Spot as Laid } from "./plate";
 import { PlateView, type PlateHit } from "./plateview";
 import { catches, type Spot } from "./spots";
 
 /** Draft is flat and draws itself; the 3D view waits behind it. */
 type Hit = { p: THREE.Vector3; i: number; x: number; y: number; t: number; far: number; line?: THREE.LineSegments };
-export type Mode = "draft" | "design" | "print" | "flow";
+export type Mode = "draft" | "design" | "print" | "flow" | "stress";
 export type Look = "edges" | "plain" | "xray" | "wire";
 export type Axis = "x" | "y" | "z";
 /** The handles on a chosen part: move, turn or scale it. */
@@ -49,6 +52,10 @@ export class Viewport {
   /** What the air looks like: lines, slice, surface pressure, legend. */
   private flow: FlowView;
   private clip = new THREE.Plane(new THREE.Vector3(0, -1, 0), 0);
+  /** The checked parts, coloured and bent, with their holds and pushes. */
+  private stress: StressView;
+  /** A face is being chosen for a test, outside Design. */
+  private facing: ((s: Spot) => void) | null = null;
   /** On the print bed: the pieces as they will be printed. */
   readonly plate = new PlateView(this.clip, () => (this.dirty = true));
   private mode: Mode = "design";
@@ -65,6 +72,8 @@ export class Viewport {
   /** Room taken by the panels at the sides, so the model sits in the gap. */
   private inset = { left: 0, right: 0 };
   private pieces: Piece[] = [];
+  private mover: Mover | null = null;
+  private turn = new THREE.Quaternion();
   private hidden = new Set<number>();
   private lit = -1;
   private look: Look = "edges";
@@ -151,6 +160,8 @@ export class Viewport {
       host, air: this.air, camera: this.camera, canvas: r.domElement, redraw: () => (this.dirty = true),
       hold: (on) => (this.controls.enabled = !on), orbit: (a) => { (this.controls as unknown as Inner)._rotateLeft(a); this.dirty = true; },
     });
+    this.stress = new StressView({ host, clip: this.clip, redraw: () => { this.dirty = true; if (this.covered !== this.stress.covers.join()) this.dress(); } });
+    this.scene.add(this.stress.group);
     // The cube is small: a drag on it turns the view three times as far.
     this.overlay = new Overlay(host, (d) => this.look3(d), (dx, dy) => this.spin(dx * 3, dy * 3));
     this.gizmo = new TransformControls(this.camera, r.domElement);
@@ -190,6 +201,7 @@ export class Viewport {
         this.dirty = true;
       }
       if (this.glow) this.shine(t);
+      if (this.mover?.tick(t)) this.pose();
       this.controls.update();
       // Moving air alone is drawn at 30 frames a second: its pulses keep time
       // by the clock, so they run as fast, and the screen's own 60 or 120 a
@@ -219,6 +231,7 @@ export class Viewport {
     this.controls.dispose();
     this.gizmo.dispose();
     this.overlay.remove();
+    this.stress.dispose();
     this.renderer.dispose();
     this.renderer.domElement.remove();
   }
@@ -365,6 +378,7 @@ export class Viewport {
   private frame(lo: Vec3, hi: Vec3) {
     this.lo.set(...lo);
     this.hi.set(...hi);
+    this.stress.setSize(this.across);
     this.place();
     this.setSection(this.section);
   }
@@ -431,9 +445,10 @@ export class Viewport {
   }
   /** Shading, hidden parts and the part under the pointer. */
   private dress() {
-    const dark = document.documentElement.classList.contains("dark");
+    const dark = document.documentElement.classList.contains("dark"), covers = this.stress.covers;
+    this.covered = covers.join();
     this.pieces.forEach((p, i) => {
-      const m = p.mesh.material, on = !this.hidden.has(i), thin = this.look === "xray" || this.look === "wire";
+      const m = p.mesh.material, on = !this.hidden.has(i) && !covers.includes(i), thin = this.look === "xray" || this.look === "wire";
       p.mesh.visible = on;
       // A chosen part is outlined in the accent colour, whatever the style.
       const picked = this.chosen.has(i);
@@ -450,6 +465,8 @@ export class Viewport {
     });
     this.dirty = true;
   }
+  /** The parts the stress view draws in place of these, as last seen. */
+  private covered = "";
   setLook(l: Look) { this.look = l; this.dress(); }
   setHidden(list: number[]) { this.hidden = new Set(list); this.dress(); }
   light(i: number) { if (i !== this.lit) { this.lit = i; this.dress(); } }
@@ -569,6 +586,18 @@ export class Viewport {
   private unpreview() {
     if (!this.bit.matrixAutoUpdate) { this.bit.matrixAutoUpdate = true; this.bit.matrix.identity(); this.bit.updateMatrix(); }
     for (const p of this.pieces) for (const o of [p.mesh, p.line]) if (!o.matrixAutoUpdate) { o.matrixAutoUpdate = true; o.matrix.identity(); o.updateMatrix(); }
+    this.dirty = true;
+  }
+  /** Parts that move by themselves: a movement being played, or fans turning. Null stands them as built. */
+  setMover(m: Mover | null) { if (this.mover && !m) this.unpreview(); this.mover = m; if (m) this.pose(); }
+  private pose() {
+    const l = this.mover?.poses();
+    if (!l || this.under) return;
+    l.forEach((p, i) => {
+      if (!p) return;
+      this.turn.set(p[3], p[4], p[5], p[6]);
+      for (const o of [this.pieces[i]?.mesh, this.pieces[i]?.line]) if (o) { o.matrixAutoUpdate = false; o.matrix.makeRotationFromQuaternion(this.turn).setPosition(p[0], p[1], p[2]); o.matrixWorldNeedsUpdate = true; }
+    });
     this.dirty = true;
   }
   /** The middle of a piece's box and its size, in model space. */
@@ -846,6 +875,9 @@ export class Viewport {
         if (this.measuring) {
           // Past the edge of a hole its centre still catches.
           this.overlay.aim = h && this.overlay.points.length < 2 ? this.corner(h) : null;
+        } else if (this.facing && this.mode === "stress") {
+          this.point(h && this.faceAt(h));
+          el.style.cursor = this.overKey ? "pointer" : "";
         } else if (this.mode === "design" && (this.aim === "face" || this.aim === "edge")) {
           this.point(grip ? null : this.aim === "face" ? h && this.faceAt(h) : this.edgeAt(h));
           el.style.cursor = this.overKey || grip ? "pointer" : "";
@@ -882,6 +914,7 @@ export class Viewport {
       if (!this.measuring && this.mode === "print" && this.plate.shown) return this.plate.click(h as unknown as PlateHit | null);
       if (!this.measuring) {
         if (again && this.aim !== "place") return;
+        if (this.facing && this.mode === "stress") { if (h) this.facing(this.faceAt(h)); return; }
         if (this.mode === "design") {
           if (this.aim === "face") return this.onSpot(h && this.faceAt(h), add);
           if (this.aim === "edge") return this.onSpot(this.edgeAt(h), add);
@@ -914,7 +947,8 @@ export class Viewport {
   setMode(mode: Mode) {
     this.mode = mode;
     if (mode !== "design") { this.setHandles(null, null, false); this.point(null); }
-    this.spots.visible = this.over.visible = this.bit.visible = this.bitOver.visible = mode === "design";
+    this.over.visible = mode === "design" || mode === "stress";
+    this.spots.visible = this.bit.visible = this.bitOver.visible = mode === "design";
     this.overlay.points = [];
     this.place();
     this.view("iso");
@@ -950,6 +984,7 @@ export class Viewport {
     this.bed.visible = !flow || !this.flow.field;
     this.bed.position.z = print ? 0 : Math.min(0, this.lo.z);
     this.flow.show(flow);
+    this.stress.show(this.mode === "stress");
     const [lo, hi] = this.span(), size = hi.clone().sub(lo), mid = lo.clone().add(hi).multiplyScalar(0.5);
     const r = Math.max(size.length() / 2, 5);
     this.key.target.position.copy(mid);
@@ -1081,6 +1116,22 @@ export class Viewport {
     (this.paths.material as THREE.ShaderMaterial).uniforms.last.value = l;
     this.dirty = true;
   }
+
+  // ---- Stress: drawn by stressview.ts ----
+
+  /** An answer of the core about these parts, or none. */
+  setStress(data: ArrayBuffer | null, told: StressState | null = null) {
+    const get = (g: THREE.BufferGeometry, name: string) => g.getAttribute(name).array as Float32Array;
+    this.stress.setField(data, told, (told?.parts ?? []).flatMap((i) => { const p = this.pieces[i]; return p ? [{ pos: get(p.mesh.geometry, "position"), normal: get(p.mesh.geometry, "normal"), edges: get(p.line.geometry, "position"), ink: p.ink }] : []; }));
+  }
+  /** Faces light up under the pointer and a click hands one over, until this is called with null. */
+  chooseFace(f: ((s: Spot) => void) | null) {
+    this.facing = f;
+    if (!f) this.point(null);
+    this.renderer.domElement.style.cursor = "";
+  }
+  /** The length across the whole model, mm. */
+  get across() { return this.lo.distanceTo(this.hi); }
 
   // ---- Airflow: drawn by flowview.ts ----
 
