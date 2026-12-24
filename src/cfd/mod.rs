@@ -95,6 +95,8 @@ use serde::{Deserialize, Serialize};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
 
+#[doc(hidden)]
+pub mod gpu;
 mod stats;
 mod surface;
 use stats::mean;
@@ -138,6 +140,9 @@ pub struct Options {
     /// at which the boundary layer turns turbulent. Left out, 500,000: a
     /// smooth body in clean air. A rough body or gusty air: 100,000 or less.
     pub transition_reynolds: Option<f64>,
+    /// What works it out: "gpu" (the graphics chip), "cpu", or "auto" and
+    /// left empty for the graphics chip where there is a usable one.
+    pub device: String,
 }
 
 #[derive(Clone, Serialize)]
@@ -231,6 +236,8 @@ pub struct Report {
     pub withheld: Vec<String>,
     /// Cell updates per second, in millions.
     pub updates_per_second: f64,
+    /// What worked it out: "gpu" or "cpu".
+    pub device: String,
 }
 
 #[derive(Clone)]
@@ -1618,8 +1625,32 @@ pub fn run_with(
     cancel: &AtomicBool,
     progress: &Progress,
 ) -> Result<(Report, Field), String> {
+    // On the graphics chip if it can be, else and if that fails on the CPU.
+    let why = match gpu::attempt(o, |chip| tunnel(mesh, s, o, Some(chip), cancel, progress))? {
+        gpu::Attempt::Done(result) => return result,
+        gpu::Attempt::Left(why) => why,
+    };
+    let (mut report, field) = tunnel(mesh, s, o, None, cancel, progress)?;
+    if let Some(why) = why {
+        report.notes.push(format!(
+            "Worked out on the CPU, not the graphics chip: {why}."
+        ));
+    }
+    Ok((report, field))
+}
+
+/// The run itself: on the graphics chip when one is given, else on the CPU.
+fn tunnel(
+    mesh: &Mesh,
+    s: &Settings,
+    o: &Options,
+    chip: Option<&gpu::Lease>,
+    cancel: &AtomicBool,
+    progress: &Progress,
+) -> Result<(Report, Field), String> {
     let clock = Instant::now();
     let mut notes = Vec::new();
+    let most_cells = chip.map_or(MAX_CELLS, |c| c.most_cells);
     let fr = Frame::new(&s.direction).ok_or_else(|| {
         format!(
             "Unknown wind direction \"{}\". Use +x, -x, +y, -y, +z or -z.",
@@ -1710,11 +1741,11 @@ pub fn run_with(
     let slender = size[0] >= SLENDER * thickness;
     let mut tight = 0;
     let mut boxes = layout(lo, hi, length, h, datum, ground, tight);
-    while count(&boxes) > MAX_CELLS as f64 {
+    while count(&boxes) > most_cells as f64 {
         if tight < TIGHT {
             tight += 1;
         } else {
-            h *= (count(&boxes) / MAX_CELLS as f64).cbrt().max(1.002);
+            h *= (count(&boxes) / most_cells as f64).cbrt().max(1.002);
         }
         boxes = layout(lo, hi, length, h, datum, ground, tight);
     }
@@ -1722,7 +1753,7 @@ pub fn run_with(
         notes.push(format!(
             "The grid was coarsened from {cells:.0} to {:.0} cells along the longest side to stay under {} million cells.",
             longest / h,
-            MAX_CELLS / 1_000_000
+            most_cells / 1_000_000
         ));
     }
     let depth = boxes.len();
@@ -2079,7 +2110,12 @@ pub fn run_with(
             v[0][2] = road;
         }
     }
-    let now: Vec<Vec<f32>> = levels.iter().map(|l| l.start()).collect();
+    let mut run = chip.map(|c| c.start(&levels)).transpose()?;
+    // On the chip the populations are there and not here.
+    let now: Vec<Vec<f32>> = match run {
+        Some(_) => vec![Vec::new(); depth],
+        None => levels.iter().map(|l| l.start()).collect(),
+    };
     let mut nest = Nest {
         old: now.clone(),
         now,
@@ -2119,13 +2155,17 @@ pub fn run_with(
     let mut average: Vec<Vec<[f32; 4]>> = nest
         .levels
         .iter()
-        .map(|l| vec![[0.0f32; 4]; l.cells()])
+        .map(|l| vec![[0.0f32; 4]; if run.is_some() { 0 } else { l.cells() }])
         .collect();
     let mut averaged = 0;
     let average_every = ((rounds - half) / 64).max(1);
     let mut told = Instant::now();
     let mut shown = Instant::now();
-    progress(0.0, Some(nest.preview(fr)), &history);
+    let first = match &mut run {
+        Some(run) => run.preview(&nest, fr)?,
+        None => nest.preview(fr),
+    };
+    progress(0.0, Some(first), &history);
     let timing = std::env::var("TESSEL_CFD_SPEED").is_ok();
     if timing {
         eprintln!("set up in {:.2} s", clock.elapsed().as_secs_f64());
@@ -2134,7 +2174,16 @@ pub fn run_with(
         if cancel.load(Ordering::Relaxed) {
             return Err("The wind tunnel was stopped.".into());
         }
-        nest.advance(0);
+        let check = round.is_multiple_of((512 / per_round).max(1)) || round == rounds;
+        if let Some(run) = &mut run {
+            let read = check || round.is_multiple_of(stretch);
+            run.round(&mut nest.force, read, cancel)?;
+            if cancel.load(Ordering::Relaxed) {
+                return Err("The wind tunnel was stopped.".into());
+            }
+        } else {
+            nest.advance(0);
+        }
         let lost = !nest.force.iter().all(|v| v.is_finite());
         if round.is_multiple_of(stretch) {
             let c = nest.force.map(|v| v / (stretch * per_round) as f64 * to_cd);
@@ -2143,8 +2192,12 @@ pub fn run_with(
             // The far field follows the drag, slowly.
             cda += 0.05 * (c[0].clamp(0.0, 3.0) * area / (wide * wide) - cda);
             let outer = &nest.levels[0];
-            outer.far_field(&mut nest.now[0], centre, volume, cda as f32);
-            outer.far_field(&mut nest.old[0], centre, volume, cda as f32);
+            if let Some(run) = &mut run {
+                run.far_field(ground, centre, volume, cda as f32)?;
+            } else {
+                outer.far_field(&mut nest.now[0], centre, volume, cda as f32);
+                outer.far_field(&mut nest.old[0], centre, volume, cda as f32);
+            }
             let middle = (round as f64 - 0.5 * stretch as f64) * per_round as f64;
             history.push([(middle * per_length) as f32, c[0] as f32]);
             forces.push([
@@ -2154,21 +2207,25 @@ pub fn run_with(
                 c[1] as f32,
             ]);
         }
-        let check = round.is_multiple_of((512 / per_round).max(1)) || round == rounds;
-        if lost
-            || (check
-                && nest
+        let absurd = check
+            && match &mut run {
+                Some(run) => run.fastest()? > ABSURD_SPEED,
+                None => nest
                     .levels
                     .iter()
                     .zip(&nest.now)
-                    .any(|(l, f)| l.fastest(f) > ABSURD_SPEED))
-        {
+                    .any(|(l, f)| l.fastest(f) > ABSURD_SPEED),
+            };
+        if lost || absurd {
             return Err(format!(
                 "The simulation became unstable after {:.1} body lengths of wind: the speeds in it are no longer physical, so there is no result. Try more cells or a lower wind speed.",
                 (round * per_round) as f64 * per_length
             ));
         }
         if round > half && (round - half).is_multiple_of(average_every) {
+            if let Some(run) = &mut run {
+                run.average()?;
+            }
             for (l, sum) in average.iter_mut().enumerate() {
                 let (lv, f) = (&nest.levels[l], &nest.now[l]);
                 sum.par_iter_mut().enumerate().for_each(|(i, o)| {
@@ -2182,14 +2239,22 @@ pub fn run_with(
         }
         if told.elapsed().as_millis() > 100 {
             told = Instant::now();
-            let picture = (shown.elapsed().as_millis() > 700).then(|| {
+            let mut picture = None;
+            if shown.elapsed().as_millis() > 700 {
                 shown = Instant::now();
-                nest.preview(fr)
-            });
+                picture = Some(match &mut run {
+                    Some(run) => run.preview(&nest, fr)?,
+                    None => nest.preview(fr),
+                });
+            }
             progress(round as f32 / rounds as f32, picture, &history);
         }
     }
 
+    // From here on it is all on the CPU.
+    if let Some(run) = run {
+        average = run.sums()?;
+    }
     if timing {
         eprintln!("stepped by {:.2} s", clock.elapsed().as_secs_f64());
     }
@@ -2491,6 +2556,7 @@ pub fn run_with(
         gci: None,
         withheld,
         updates_per_second,
+        device: if chip.is_some() { "gpu" } else { "cpu" }.into(),
         ref_area_mm2: ref_area,
         ref_length_mm: ref_length,
         frontal_area_mm2: frontal,
