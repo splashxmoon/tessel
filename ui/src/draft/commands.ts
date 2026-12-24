@@ -7,7 +7,7 @@ import { MORE } from "./more.ts";
 import { goodMark, GUIDE, RELEASE, viewWords } from "./release.ts";
 import type { Sheet } from "./sheet.ts";
 import { settle, type Std } from "./tables.ts";
-import { distorts, dress, isView, roundTie, type Job, type PartRow } from "./views.ts";
+import { distorts, loose, dress, isView, roundTie, type Job, type PartRow } from "./views.ts";
 
 export type Layer = { name: string; color: string; ltype: string; lw: number; on: boolean; frozen: boolean; locked: boolean; /** Seen on screen, left off paper. */ noplot?: boolean };
 export type Unit = "mm" | "cm" | "m" | "in" | "ft";
@@ -587,13 +587,14 @@ export class Engine {
   /** New dimensions take the style in use, and hold on to the objects at their points. */
   dim(s: Extract<Shape, { t: "dim" }>, ties = true): Extract<Ent, { t: "dim" }> {
     const near = (p?: P) => (p && ties ? tieAt(p, this.shown.filter((e) => e.t !== "dim" && G.boxHit(this.box(e), [p[0], p[1], p[0], p[1]], 1e-3 + (e.t === "arc" ? e.r * 2 : 0))), this.doc.blocks) : undefined);
-    const a = s.tie?.a ?? near(s.a), b = s.tie?.b ?? near(s.b), c0 = s.tie?.c ?? ((s.kind === "angular" || s.kind === "ordinate") && ties && [a, b].some((t) => t?.[1][0] === "v") ? viewTie(near(s.c)) : undefined), view = this.viewAt(s.kind === "ordinate" ? [s.a] : s.kind === "arc" || s.kind === "angular" || s.kind === "linear" || s.kind === "aligned" ? [s.a, s.b] : [s.a]);
+    const a = s.tie?.a ?? near(s.a), b = s.tie?.b ?? near(s.b), c0 = s.tie?.c ?? ((s.kind === "angular" || s.kind === "ordinate") && ties && [a, b].some((t) => viewTie(t)) ? viewTie(near(s.c)) : undefined), view = this.viewAt(s.kind === "ordinate" ? [s.a] : s.kind === "arc" || s.kind === "angular" || s.kind === "linear" || s.kind === "aligned" ? [s.a, s.b] : [s.a]);
     if (view && this.doc.blocks[view.name].view!.kind === "iso") throw new Error("Sizes on a slanted view are not the true ones. Put this on a view that faces the edge.");
     const tie = { ...(a ? { a } : {}), ...(b ? { b } : {}), ...(c0 ? { c: c0 } : {}) }, turned = s.kind === "linear" && s.rot === undefined ? { rot: G.upright(s) ? Math.PI / 2 : 0 } : {};
-    const { tie: _, from: _f, real: _r, ...rest } = s, on = (t?: G.Tie) => { const h = t && t[1][0] === "v" ? this.get(t[0]) : null, q = h && spot(h, t![1], this.doc.blocks); return q || null; }, pa = on(a), pb = on(b), pc = on(c0);
+    const { tie: _, from: _f, real: _r, ...rest } = s, on = (t?: G.Tie) => { const h = t && /^[vre]\|/.test(t[1]) && t !== s.tie?.c ? this.get(t[0]) : null, q = h && spot(h, t![1], this.doc.blocks); return q || null; }, pa = on(a), pb = on(b), pc = on(c0);
     let e = this.add({ ...rest, ...(pa ? { a: pa } : {}), ...(pb ? { b: pb } : {}), ...(pc ? { c: pc } : {}), ...turned, style: this.doc.dim, ...(Object.keys(tie).length ? { tie } : {}) }) as Extract<Ent, { t: "dim" }>;
     // Sizes on an enlarged or broken view say the true size.
-    if (view && s.kind !== "angular" && distorts(view, this.doc.blocks, this.doc.units.unit)) { e = size({ ...e, from: view.id }, null, new Map([[view.id, view]]), this.doc); this.put(e.id, e); }
+    const flat = view && !distorts(view, this.doc.blocks, this.doc.units.unit), free = view && s.kind !== "angular" && loose({ ...e, from: view.id }); if (free) this.print("This size is not on a corner, edge or hole of the model, so it cannot follow a change. It will be marked lost instead.");
+    if (view && s.kind !== "angular" && (!flat || free)) { e = size({ ...e, from: view.id }, null, new Map([[view.id, view]]), this.doc); this.put(e.id, e); }
     return e;
   }
   /** The view of the model that holds all these points. */
@@ -1199,7 +1200,7 @@ export class Engine {
   }
 }
 export const JUST: G.Just[] = ["L", "C", "R", "TL", "TC", "TR", "ML", "MC", "MR"];
-const viewTie = (t?: G.Tie) => (t?.[1][0] === "v" ? t : undefined);
+const viewTie = (t?: G.Tie) => (t && /^[vre]\|/.test(t[1]) ? t : undefined);
 /** One side of a polyline as a line or arc of its own, for commands that work on those. */
 export function loosen(x: Pick): { e: Shape; p: P } { if (x.e.t !== "pline") return x; const S = G.segs(x.e); return { e: G.loose(S[Math.min(S.length - 1, Math.floor(G.nearest(x.e, x.p).t))]), p: x.p }; }
 /** The arc that leaves a point in a direction and ends at another. */

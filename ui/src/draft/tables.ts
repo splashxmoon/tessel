@@ -5,7 +5,7 @@ import type { Rules } from "./gdt.ts";
 import * as G from "./geom.ts";
 import type { DimTol, Ent, P } from "./geom.ts";
 import { stack, type Link } from "./stack.ts";
-import { holeTags, isView, type Hole, type PartRow, type View } from "./views.ts";
+import { holeKind, holeTags, isView, trueAt, type Hole, type PartRow, type View } from "./views.ts";
 
 /** The rules a drawing follows, how its views are laid out, and its general tolerances. */
 export type Std = { rules: Rules; angle: 1 | 3; general?: string };
@@ -31,7 +31,7 @@ export function callout(h: Hole, n: number, d: Doc): string {
   const u = d.units.unit, asme = stdOf(d).rules === "asme", f = (x: number) => short(x, u), l = [`${n > 1 ? `${n}${asme ? "X" : "×"} ` : ""}⌀${f(h.d)}${h.depth === null ? " THRU" : ` ↧${f(h.depth)}`}`];
   if (h.bore) l.push(`⌴ ⌀${f(h.bore[0])} ↧${f(h.bore[1])}`); if (h.sink) l.push(`⌵ ⌀${f(h.sink[0])} × ${G.fmt(h.sink[1], 1)}°`); if (h.far) l.push("FROM FAR SIDE"); return l.join("\n");
 }
-export const alike = (v: View, h: Hole) => v.holes.filter((x) => x.part === h.part && x.far === h.far && Math.abs(x.d - h.d) < 1e-3 && JSON.stringify([x.depth, x.bore, x.sink]) === JSON.stringify([h.depth, h.bore, h.sink]));
+export const alike = (v: View, h: Hole) => v.holes.filter((x) => x.part === h.part && holeKind(x) === holeKind(h));
 export function holeRows(v: View, zero: P, d: Doc): string[][] { const u = d.units.unit; return [["Hole", "X", "Y", "Size"], ...holeTags(v).map(({ tag, hole }) => [tag, short(hole.at[0] - zero[0], u), short(hole.at[1] - zero[1], u), callout(hole, 1, d).replace(/\n/g, "  ")])]; }
 const mass = (g: number) => (g >= 1000 ? `${G.fmt(g / 1000, 3)} kg` : `${G.fmt(g, g < 10 ? 2 : 1)} g`);
 export function partRows(parts: PartRow[]): string[][] {
@@ -58,7 +58,7 @@ export function settle(d: Doc): Doc {
       if (e.t === "leader" && e.hole && e.tie?.a) { const v = viewOf(e.tie.a[0]), n = e.tie.a[1].split("|")[1], h = v?.holes.find((x) => x.pin === n); if (!v || !h) return e; const text = callout(h, alike(v, h).length, d); return text === e.text ? e : { ...e, text }; }
       if (e.t === "table" && e.of) {
         const of = e.of; let rows: string[][] | null = null, next = of; if (of.k === "parts" && d.parts) rows = partRows(d.parts); if (of.k === "stack") rows = stackRows(chain(of.dims, d, find));
-        if (of.k === "holes") { const v = viewOf(of.view), pin = of.pin && v?.pins.find(([n]) => n === of.pin); if (v) { const zero: P = pin ? (G.mul(pin[1], 1 / v.k) as P) : of.zero; if (!G.same(zero, of.zero, 1e-6)) next = { ...of, zero }; rows = holeRows(v, zero, d); } }
+        if (of.k === "holes") { const v = viewOf(of.view), pin = of.pin && v?.pins.find(([n]) => n === of.pin); if (v) { const zero: P = pin ? trueAt(v.spec, G.mul(pin[1], 1 / v.k)) : of.low ? trueAt(v.spec, [v.box[0] / v.k, v.box[1] / v.k]) : of.zero; if (!G.same(zero, of.zero, 1e-6)) next = { ...of, zero }; rows = holeRows(v, zero, d); } }
         return rows && (next !== of || JSON.stringify(rows) !== JSON.stringify(e.rows)) ? { ...e, rows, of: next } : e;
       }
     } catch (x) { if (e.t === "table" && e.of?.k === "stack") { const rows = [[x instanceof Error ? x.message : String(x)]]; return JSON.stringify(rows) === JSON.stringify(e.rows) ? e : { ...e, rows }; } }

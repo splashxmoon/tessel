@@ -27,6 +27,7 @@ import type { DropdownMenuItem } from "@/components/ui/dropdown-menu";
 import { blank, COMMANDS, Engine, type Doc } from "@/draft/commands.ts";
 import { DraftView } from "@/draft/DraftView";
 import { readDxf, toSolid, views, writeDxf } from "@/draft/files.ts";
+import { refresh } from "@/draft/views.ts";
 
 const NEW = `// A new part. Sizes in millimetres.
 let width = param("width", 40.0, 10.0, 120.0);
@@ -119,7 +120,7 @@ export function App() {
   const [dark, setDark] = useState(document.documentElement.classList.contains("dark"));
   const [path, setPath] = useState<string | null>(null);
   const [past, setPast] = useState<{ list: Version[]; at: number }>({ list: [], at: -1 });
-  const [engine] = useState(() => new Engine());
+  const [engine] = useState(() => { const e = new Engine(); e.model = (job) => call("drawing", job); return e; });
   const [, sketched] = useState(0);
   const [plan, setPlan] = useState<string | null>(null);
   const host = useRef<HTMLDivElement>(null);
@@ -365,6 +366,9 @@ export function App() {
     tone(dark);
   }, [dark]);
 
+  // Views on the drawing follow the model, or say that they no longer show it.
+  useEffect(() => { if (mode === "draft" && model) void refresh(engine).then((t) => { if (t) say(t); }).catch((e) => say(String(e), true)); }, [mode, model, engine, plan, say]);
+
   // ---- Watching the work ----
 
   const scribble = useCallback((t: string, whole: boolean) => {
@@ -438,7 +442,7 @@ export function App() {
         for (let i = 0; i < 60 && sketch.current && sketch.current.at < sketch.current.text.split("\n").length; i++) await new Promise((done) => setTimeout(done, 100));
         sketch.current = null;
         setGhost(null);
-        const r = engine.batch(p.chat.draw.script);
+        const r = await engine.batchLater(p.chat.draw.script);
         engine.shell.zoom?.("extents");
         await new Promise((done) => setTimeout(done, 250));
         await call("drawn", { id: l.drawn, ok: r.ok, text: r.ok ? `${r.said}\n${engine.describe()}` : r.said, picture: picture() });

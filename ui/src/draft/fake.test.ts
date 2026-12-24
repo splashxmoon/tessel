@@ -12,7 +12,7 @@ export const fakeModel = (now: { which: "before" | "after" }) => (job: Job): unk
   const views = job.views.map(({ spec, pins }): Raw => {
     const i = fixture.specs.findIndex((s) => key(s) === key(spec));
     if (i < 0 || !a.views?.[i]) { if (process.env.RECORD && i < 0) { const f = JSON.parse(readFileSync(FILE, "utf8")) as Kept; if (!f.specs.some((s) => key(s) === key(spec))) { f.specs.push(spec); writeFileSync(FILE, JSON.stringify(f)); } } throw new Error(`No answer is kept for this view: ${JSON.stringify(spec)}`); }
-    const v = structuredClone(a.views[i]); return { ...v, moved: Object.fromEntries(pins.map((p) => [p, v.pins.some((q) => q.n === p) ? { n: p } : (v.moved?.[p] ?? null)])) };
+    const v = structuredClone(a.views[i]); return { ...v, moved: Object.fromEntries(pins.map((p) => [p, v.pins.find((q) => q.n === p) ?? v.moved?.[p] ?? null])) };
   });
   return { ...structuredClone(a), views };
 };

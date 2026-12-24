@@ -214,7 +214,7 @@ export function DraftView({ engine, ghost, dark, inset, onSave, onOpen, onNew, o
   /** Double-click opens what is most often wanted for that kind of object. */
   const twice = () => {
     if (onSheet() || (engine.ask && engine.name !== "GRIP")) return; const e = engine.at(c.raw, reach()); if (!e) return; if (engine.ask) engine.cancel();
-    const n = e.t === "text" || e.t === "leader" || e.t === "dim" ? "TEXTEDIT" : e.t === "pline" ? "PEDIT" : e.t === "hatch" ? "HATCHEDIT" : e.t === "insert" ? (e.attrs ? "ATTEDIT" : "BEDIT") : ""; if (!n) return;
+    const n = e.t === "text" || e.t === "leader" || e.t === "dim" || e.t === "sym" ? "TEXTEDIT" : e.t === "pline" ? "PEDIT" : e.t === "hatch" ? "HATCHEDIT" : e.t === "insert" ? (engine.doc.blocks[e.name]?.view ? "VIEWEDIT" : e.attrs ? "ATTEDIT" : "BEDIT") : ""; if (!n) return;
     engine.sel.clear(); engine.start(n); const a = engine.ask as Engine["ask"]; if (a?.k === "pick") engine.click(c.raw, e); else if (a?.k === "select") { engine.click(c.raw, e); engine.enter(); }
   };
 

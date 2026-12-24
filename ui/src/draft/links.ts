@@ -1,20 +1,20 @@
 /** Dimensions, notes and hatches that follow the objects they were put on. */
 import * as G from "./geom.ts";
 import type { Blocks, Ent, P, Shape, Tie } from "./geom.ts";
-import { held, pinAt, truth, isView } from "./views.ts";
+import { edgeTie, held, pinAt, truth, isView } from "./views.ts";
 import type { Unit } from "./commands.ts";
 
 type Dim = Extract<Ent, { t: "dim" }>;
 const seg = (e: Shape, at: string): { s: G.Seg; t: number } | null => { const [i, t] = at.slice(1).split(":").map(Number), s = G.segs(e)[i]; return s ? { s, t: t || 0 } : null; };
 /** Where a tie points on its object: a named point, or a place along one side ("s2:0.5"). */
 export function spot(e: Shape, at: string, blocks: Blocks = {}): P | null {
-  if (/^[vr]\|/.test(at)) return held(e as Ent, at, blocks)?.p ?? null;
+  if (/^[vre]\|/.test(at)) return held(e as Ent, at, blocks)?.p ?? null;
   if (at[0] === "s") { const x = seg(e, at); return x && G.segAt(x.s, x.t); }
   return G.anchors(e).find(([k]) => k === at)?.[1] ?? null;
 }
 /** The object and point name at a place, for a new dimension to hold on to. */
 export function tieAt(p: P, near: Ent[], blocks: Blocks = {}): Tie | undefined {
-  for (const e of near) if (isView(e, blocks)) { const n = pinAt(e, blocks, p); if (n) return [e.id, `v|${n.name}`]; }
+  for (const e of near) if (isView(e, blocks)) { const n = pinAt(e, blocks, p), t: Tie | undefined = n ? [e.id, `v|${n.name}`] : edgeTie(e, blocks, p); if (t) return t; }
   for (const e of near) for (const [k, q] of G.anchors(e)) if (G.same(p, q, 1e-6)) return [e.id, k];
 }
 /** The arc or circle a tie names, on an object or in a view. */

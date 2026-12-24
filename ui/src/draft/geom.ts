@@ -30,7 +30,7 @@ export type Shape =
   | { t: "table"; at: P; rows: string[][]; title?: string; h?: number; style?: string; of?: TableOf };
 /** Signed deviations from the size, or how it is shown. */
 export type DimTol = { k: "equal" | "apart" | "limits" | "basic" | "ref" | "fit"; up?: number; low?: number; fit?: string };
-export type TableOf = { k: "holes"; view: number; /** Zero of the X and Y columns: a pin, or a place in true millimetres. */ pin?: string; zero: P } | { k: "parts" } | { k: "stack"; dims: [id: number, way: 1 | -1][] };
+export type TableOf = { k: "holes"; view: number; /** Zero of the X and Y columns: a pin, or a place in true millimetres. */ pin?: string; /** Zero is the lower left of the view. */ low?: boolean; zero: P } | { k: "parts" } | { k: "stack"; dims: [id: number, way: 1 | -1][] };
 export type Ent = Base & Shape;
 export type Seg = { k: "l"; a: P; b: P } | { k: "a"; c: P; r: number; s: number; sweep: number };
 export type Box = [number, number, number, number];

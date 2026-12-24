@@ -7,12 +7,12 @@ import type { DimTol, Ent, P, Shape, Tie } from "./geom.ts";
 import { tieAt } from "./links.ts";
 import { sayScale } from "./sheet.ts";
 import { alike, callout, chain, fitted, holeRows, limitsOf, partRows, stackRows, stdOf } from "./tables.ts";
-import { askFor, beside, block, cross3, distorts, FACES, freeLetter, freeName, held, isView, local, outward, partNames, pinAt, plain, renew, roundTie, withLayers, type Answer, type Spec, type V3, type View } from "./views.ts";
+import { askFor, astray, beside, block, cross3, distorts, FACES, freeLetter, freeName, held, heldAt, isView, local, loose, middle as middleOf, outward, partNames, pinAt, plain, renew, roundTie, steer, withLayers, type Answer, type Spec, type V3, type View } from "./views.ts";
 
 type Insert = Extract<Ent, { t: "insert" }>;
 type Dim = Extract<Ent, { t: "dim" }>;
 type Go<T> = Generator<Ask, T, unknown>;
-const said = (n: number, w: string) => `${n} ${w}${n === 1 ? "" : "s"}`;
+const said = (n: number, w: string, many = `${w}s`) => `${n} ${n === 1 ? w : many}`;
 
 // ---- Views ----
 
@@ -27,8 +27,9 @@ function place(E: Engine, got: Answer, i: number, made: Parameters<typeof block>
 const outline = (b: G.Box, k: number, c: P): Shape => { const w = ((b[2] - b[0]) * k) / 2, h = ((b[3] - b[1]) * k) / 2; return box4([c[0] - w, c[1] - h], [c[0] + w, c[1] + h]); };
 const upright = (e: Insert) => { if (e.rot || e.flip || e.scale !== 1) throw new Error("That view has been turned, scaled or mirrored. Undo that first, or start from another view."); };
 /** New specs for views that are there already. */
-function* again(E: Engine, list: string[], specs: Record<string, Spec> = {}, change: Record<string, Partial<View>> = {}): Go<void> {
-  const got = (yield { k: "wait", msg: "Drawing the views", job: askFor(E.doc, list, specs) }) as Answer, r = renew(E.doc, list, got, Object.fromEntries(list.map((n) => [n, { ...(specs[n] ? { spec: specs[n] } : {}), ...change[n] }]))); if (r.failed.length && Object.keys(specs).length) throw new Error(r.failed.join("; ")); E.doc = r.doc; if (r.lost) E.print(`${said(r.lost, "size or note")} lost the edge it was on.`); r.failed.forEach((f) => E.print(`Not drawn: ${f}.`));
+function* again(E: Engine, list: string[], given: Record<string, Spec> = {}, more: Record<string, Partial<View>> = {}): Go<void> {
+  const ask = (s: Record<string, Spec>): Ask => ({ k: "wait", msg: "Drawing the views", job: askFor(E.doc, list, s) }); let got = (yield ask(given)) as Answer; const s = steer(E.doc, list, got), specs = { ...s.specs, ...given }, change = { ...s.change, ...more }; if (Object.keys(s.specs).length) got = (yield ask(specs)) as Answer;
+  const r = renew(E.doc, list, got, Object.fromEntries(list.map((n) => [n, { ...(specs[n] ? { spec: specs[n] } : {}), ...change[n] }]))); if (r.failed.length && Object.keys(given).length) throw new Error(r.failed.join("; ")); E.doc = r.doc; if (r.lost) E.print(`${said(r.lost, "size or note")} lost the edge it was on.`); r.failed.forEach((f) => E.print(`Not drawn: ${f}.`));
 }
 /** Unit vector of a drawing direction in the model. */
 const along3 = (s: Spec, d: P): V3 => s.right.map((r, i) => { const n = r * d[0] + s.up[i] * d[1]; return Math.abs(n - Math.round(n)) < 1e-12 ? Math.round(n) + 0 : n; }) as V3;
@@ -37,7 +38,7 @@ const along3 = (s: Spec, d: P): V3 => s.right.map((r, i) => { const n = r * d[0]
 
 const near = (E: Engine, p: P, reach = 1e-3) => E.shown.filter((e) => e.t !== "dim" && e.t !== "sym" && e.t !== "leader" && G.boxHit(E.box(e), [p[0], p[1], p[0], p[1]], reach));
 /** What an arrow's tip holds on to, if there is something to hold. */
-const holdOn = (E: Engine, p: P): { p: P; tie?: { a: Tie } } => { const t = tieAt(p, near(E, p), E.doc.blocks), e = t && E.get(t[0]), pin = e && isView(e, E.doc.blocks) ? pinAt(e, E.doc.blocks, p) : null; return { p: pin?.at ?? p, ...(t ? { tie: { a: t } } : {}) }; };
+const holdOn = (E: Engine, p: P): { p: P; tie?: { a: Tie } } => { const t = tieAt(p, near(E, p), E.doc.blocks), e = t && E.get(t[0]), on = e && isView(e, E.doc.blocks) ? held(e, t[1], E.doc.blocks) : null; return { p: on?.p ?? p, ...(t ? { tie: { a: t } } : {}) }; };
 const mark = (E: Engine, s: Omit<Extract<Shape, { t: "sym" }>, "t">) => E.add({ t: "sym", ...s, style: E.doc.dim });
 const letterSize = (E: Engine) => E.dimStyle.h * E.dimStyle.all;
 /** Refuses a frame that makes no sense, saying why; remarks are only said. */
@@ -80,12 +81,14 @@ export const RELEASE: Record<string, (E: Engine) => Run> = {
     const spec: Spec = { right, up, hidden: false, tangent: true, centre: true, cut: { along: D, line }, ...(v.spec.without ? { without: v.spec.without } : {}) }, got = yield* views(E, [spec]), c = middle(got.views[0].box, v.k), o = G.sub(at, c), letter = freeLetter(E.doc), long = v.box.map((x) => x / v.k), ends = [flat[0], ...flat.slice(1, -1), flat.at(-1)!];
     // The line on the parent runs past the part, except where a half section stops.
     const span = [[long[0], long[1]], [long[2], long[1]], [long[2], long[3]], [long[0], long[3]]].map((p) => G.dot([p[0], p[1]], d)), lo = Math.min(ends[0][0], ...span), hi = Math.max(ends.at(-1)![0], ...span), path = ends.map((p, i): P => (i === 0 && !(how === "Half" && line[0][1] === null) ? [lo, p[1]] : i === ends.length - 1 && !(how === "Half" && line[1][1] === null) ? [hi, p[1]] : p)).map(back);
-    place(E, got, 0, { spec, title: `Section ${letter}`, kind: "section", scale: v.scale, parent: from.name, letter, path, look }, tall && d[0] === 0 ? [o[0], from.at[1]] : !tall && d[1] === 0 ? [from.at[0], o[1]] : o); E.print(`Section ${letter}-${letter}, ${said(got.views[0].faces.length, "cut face")}.`);
+    // Each run keeps to the hole or shaft it goes through; a half cut stops at its middle.
+    const hold = flat.flatMap((a, i) => { const b = flat[i + 1]; if (!b || Math.abs(a[1] - b[1]) > 1e-9) return []; const [x0, x1] = [Math.min(a[0], b[0]), Math.max(a[0], b[0])], c = G.dot(true2[0], d), h = heldAt(v, how === "Half" ? (p) => Math.hypot(G.dot(p, d) - c, G.dot(p, n) - a[1]) : (p) => (G.dot(p, d) < x0 || G.dot(p, d) > x1 ? Infinity : Math.abs(G.dot(p, n) - a[1])), 0.01); return h.filter((q) => middleOf(q.pin)).map((q) => ({ ...q, v: [i, i + 1] })); });
+    place(E, got, 0, { spec, ...(hold.length ? { hold } : {}), title: `Section ${letter}`, kind: "section", scale: v.scale, parent: from.name, letter, path, look }, tall && d[0] === 0 ? [o[0], from.at[1]] : !tall && d[1] === 0 ? [from.at[0], o[1]] : o); E.print(`Section ${letter}-${letter}, ${said(got.views[0].faces.length, "cut face")}.`);
   },
   *VIEWDETAIL(E) {
     const from = yield* pickView(E, "Enlarge part of which view", (v) => v.kind !== "iso"), v = viewOf(E, from), B = E.doc.blocks; upright(from); const c = yield* E.must("Middle of the detail"), r0 = yield* E.point("Edge of its circle, or the radius", { base: c, num: true, show: (q) => [{ t: "circle", c, r: Math.max(1e-6, G.dist(c, q)) }] }), r = Array.isArray(r0) ? G.dist(c, r0) : Number(r0); if (!(r > 0)) throw new Error("The circle needs some size.");
-    const scale = yield* E.num("Scale of the detail (as 2:1)", v.scale * 2); if (!(scale > 0)) throw new Error("The scale must be above zero."); const m = local(from, B, c), spec: Spec = { ...v.spec, breaks: undefined, circle: [m[0], m[1], r / v.k] }; delete spec.breaks; const got = yield* views(E, [spec]), k = factor(E, scale), at = yield* E.must("Detail goes here", { show: (q) => [{ t: "circle", c: q, r: (r / v.k) * k }] }), letter = freeLetter(E.doc);
-    place(E, got, 0, { spec, title: `Detail ${letter}`, kind: "detail", scale, parent: from.name, letter }, G.sub(at, G.mul(m, k))); E.print(`Detail ${letter} at ${sayScale(scale)}.`);
+    const scale = yield* E.num("Scale of the detail (as 2:1)", v.scale * 2); if (!(scale > 0)) throw new Error("The scale must be above zero."); const m = local(from, B, c), spec: Spec = { ...v.spec, breaks: undefined, circle: [m[0], m[1], r / v.k] }; delete spec.breaks; const got = yield* views(E, [spec]), k = factor(E, scale), at = yield* E.must("Detail goes here", { show: (q) => [{ t: "circle", c: q, r: (r / v.k) * k }] }), letter = freeLetter(E.doc), hold = heldAt(v, (p) => G.dist(p, m), r / v.k);
+    place(E, got, 0, { spec, ...(hold.length ? { hold: hold.map((q) => ({ ...q, v: [] })) } : {}), title: `Detail ${letter}`, kind: "detail", scale, parent: from.name, letter }, G.sub(at, G.mul(m, k))); E.print(`Detail ${letter} at ${sayScale(scale)}.`);
   },
   *VIEWBREAK(E) {
     const e = yield* pickView(E, "Shorten which view", (v) => v.kind !== "detail"), v = viewOf(E, e), B = E.doc.blocks, a = yield* E.point("Leave out from", { opts: v.spec.breaks ? ["Mend"] : [] }); if (a === "Mend") { const { breaks: _, ...spec } = v.spec; yield* again(E, [e.name], { [e.name]: spec }); return; } if (!Array.isArray(a)) return;
@@ -136,7 +139,8 @@ export const RELEASE: Record<string, (E: Engine) => Run> = {
     const marked = d.ents.flatMap((e) => (e.t === "sym" && e.kind === "datum" ? [e.text] : [])), used = new Set(d.ents.flatMap((e) => { if (e.t !== "sym" || e.kind !== "frame") return []; try { return readFrame(e.text).flatMap((r) => r.datums.flatMap((x) => x.of.split("-"))); } catch { return []; } }));
     for (const l of new Set(marked.filter((x, i) => marked.indexOf(x) !== i))) out.push(`Datum ${l} marks more than one feature.`); for (const l of new Set(marked)) if (!used.has(l)) out.push(`Datum ${l} is marked but no frame refers to it.`);
     const lost = dims.filter((e) => e.lost).length, bare = dims.filter((e) => !e.lost && !e.tol && !limitsOf(e, d)).length, typed = dims.filter((e) => e.text !== undefined && !e.text.includes("<>")).length, late = Object.values(d.blocks).filter((b) => b.view?.late);
-    if (lost) out.push(`${said(lost, "size")} lost the edge it was on when the model changed. Place it again.`); if (bare) out.push(`${said(bare, "size")} without a tolerance, and no general one to fall back on. DIMTOL gives one, GENTOL covers the rest.`); if (typed) out.push(`${said(typed, "size")} typed over by hand: it will not follow the part.`); if (late.length) out.push(`${said(late.length, "view")} out of date: ${late[0].view!.late}.`);
+    const off = d.ents.filter((e) => (e.t === "leader" || e.t === "sym") && e.pts[0] && !e.tie?.a && E.viewAt([e.pts[0]])).length, slack = dims.filter((e) => !e.lost && loose(e)).length; if (slack) out.push(`${said(slack, "size")} on a view not held by a corner, edge or hole, so nothing moves with the model.`); if (off) out.push(`${said(off, "note or mark", "notes or marks")} pointing into a view but touching no edge, so nothing moves with the model.`);
+    if (astray(d)) out.push(astray(d).trim()); if (lost) out.push(`${said(lost, "size")} lost the edge it was on when the model changed. Place it again.`); if (bare) out.push(`${said(bare, "size")} without a tolerance, and no general one to fall back on. DIMTOL gives one, GENTOL covers the rest.`); if (typed) out.push(`${said(typed, "size")} typed over by hand: it will not follow the part.`); if (late.length) out.push(`${said(late.length, "view")} out of date: ${late[0].view!.late}.`);
     out.forEach((t) => E.print(t)); E.print(out.length ? `${said(out.length, "thing")} to look at.` : "Nothing wrong found.");
   },
   *STACKUP(E) {
@@ -166,8 +170,8 @@ export const RELEASE: Record<string, (E: Engine) => Run> = {
   },
   *HOLETABLE(E) {
     const e = yield* pickView(E, "Holes of which view", (v) => v.kind !== "iso"), v = viewOf(E, e), B = E.doc.blocks; if (!v.holes.length) throw new Error("No round holes face that view. Pick the view that looks straight into them."); const z = yield* E.point("X and Y are measured from (Enter for the lower left corner)"), low: P = [v.box[0] / v.k, v.box[1] / v.k];
-    const pin = Array.isArray(z) ? pinAt(e, B, z) : pinAt(e, B, outward(e, B, low)), zero = Array.isArray(z) ? local(e, B, pin?.at ?? z) : low, rows = holeRows(v, zero, E.doc), at = yield* E.must("Table goes here", { show: (q) => [{ t: "table", at: q, rows }] }); E.doc = { ...E.doc, blocks: { ...E.doc.blocks, [e.name]: { ...E.doc.blocks[e.name], view: { ...v, tags: true } } } };
-    E.add({ t: "table", at, rows, title: "Holes", style: E.doc.dim, of: { k: "holes", view: e.id, zero, ...(pin ? { pin: pin.name } : {}) } }); E.print(`${said(v.holes.length, "hole")} listed.`);
+    const pin = Array.isArray(z) ? pinAt(e, B, z) : null, zero = Array.isArray(z) ? local(e, B, pin?.at ?? z) : low, rows = holeRows(v, zero, E.doc), at = yield* E.must("Table goes here", { show: (q) => [{ t: "table", at: q, rows }] }); E.doc = { ...E.doc, blocks: { ...E.doc.blocks, [e.name]: { ...E.doc.blocks[e.name], view: { ...v, tags: true } } } };
+    E.add({ t: "table", at, rows, title: "Holes", style: E.doc.dim, of: { k: "holes", view: e.id, zero, ...(pin ? { pin: pin.name } : Array.isArray(z) ? {} : { low: true }) } }); if (Array.isArray(z) && !pin) E.print("That point is not a corner of the model: the zero of the table stays there when the part changes."); E.print(`${said(v.holes.length, "hole")} listed.`);
   },
   *PARTSLIST(E) { const got = (yield { k: "wait", msg: "Weighing the parts", job: { do: "parts" } }) as Answer, rows = partRows(got.parts), at = yield* E.must("Table goes here", { show: (q) => [{ t: "table", at: q, rows }] }); E.doc = { ...E.doc, parts: got.parts }; E.add({ t: "table", at, rows, title: "Parts", style: E.doc.dim, of: { k: "parts" } }); E.print(`${said(got.parts.length, "kind")} of part.`); if (got.parts.some((p) => p.grams === null)) E.print("Parts without a material have no mass. Set one in the 3D design."); },
   *BALLOON(E) {

@@ -7,7 +7,7 @@ import { Engine } from "./commands.ts";
 import { readDxf, writeDxf, writePdf } from "./files.ts";
 import * as G from "./geom.ts";
 import { frame, size } from "./sheet.ts";
-import { local, outward, refresh, type View } from "./views.ts";
+import { holeKind, local, outward, refresh, type View } from "./views.ts";
 
 type Of<T extends G.Ent["t"]> = Extract<G.Ent, { t: T }>;
 const near = (a: number, b: number, d = 0.01) => assert.ok(Math.abs(a - b) < d, `${a} is not ${b}`);
@@ -35,6 +35,16 @@ test("sizes follow the model, and say so when their edge is gone", async () => {
   assert.equal(await refresh(e), null); now.which = "after"; const said = await refresh(e); assert.match(said!, /1 view drawn again.*1 size/);
   const [w2, gap2, dia2] = all(e, "dim"); near(G.measure(w2), 100); near(w2.tol!.low!, -0.035, 1e-9); assert.ok(gap2.lost && G.dimLabel(gap2).includes("lost")); near(G.measure(dia2), 8); near(dia2.a[0] - w2.a[0], 85); assert.match(run(e, "TOLCHECK"), /1 size lost/); e.undo(); near(G.measure(all(e, "dim")[0]), 80);
 });
+test("sizes and marks on edges follow, and what holds on to nothing says so", async () => {
+  const { e, now } = board("VIEWBASE T 0,0"), { at } = view(e, 1); run(e, `DLI ${at(-40, 10)} ${at(40, 0)} ${at(0, 45)}`); assert.ok(last(e, "dim").tie?.a?.[1].startsWith("e|")); run(e, `DATUM\nA\n${at(40, 0)} ${at(60, 0)}`); assert.match(run(e, `DLI ${at(-39, -24)} ${at(40, -25)} ${at(0, -45)}`), /cannot follow/); assert.match(run(e, "TOLCHECK"), /1 size on a view not held/);
+  now.which = "after"; assert.match((await refresh(e))!, /1 size or note lost/); const [a, b] = all(e, "dim"); near(G.measure(a), 100); near(last(e, "sym").pts[0][0], 50); assert.ok(b.lost && !a.lost);
+});
+test("a detail and a cut stay on the hole they were put on", async () => {
+  const { e, now } = board("DRAFTSTD ASME T\nVIEWBASE T 0,0"), { at } = view(e, 1); run(e, `VIEWDETAIL V1 ${at(25, 15)} 12 4 200,0`); run(e, `VIEWSECTION V1 F ${at(25, -30)} ${at(25, 30)} ${at(90, 0)}`); run(e, `VIEWSECTION V1 H ${at(-20, 0)} ${at(45, 0)} ${at(0, -150)}`);
+  now.which = "after"; assert.match((await refresh(e))!, /4 views drawn/); near(view(e, 2).v.spec.circle![0], 35); near(view(e, 2).v.spec.circle![1], 15); near(Math.abs(view(e, 3).v.spec.cut!.line[0][1]!), 35); near(view(e, 4).v.spec.cut!.line[0][0], -25); near(view(e, 4).v.path![0][0], -25);
+  // The cut still goes through the middle of the 8 mm hole: 50 wide and 10 deep, less the hole.
+  near(on(e, 3, "Hatch").reduce((s, h) => s + G.area(h), 0), 500 - 80, 0.5); const line = e.doc.blocks["*V1"].ents.filter((x) => x.layer === "Section" && x.t === "pline") as Of<"pline">[]; assert.ok(Math.max(...line.flatMap((l) => l.pts.map((p) => p[0]))) > 50);
+});
 test("a view says when it no longer shows the model", async () => {
   const { e } = board("VIEWBASE F 0,0"); e.model = () => { throw new Error("none"); }; assert.match((await refresh(e))!, /out of date/); assert.ok(view(e, 1).v.late && e.doc.blocks["*V1"].ents.some((x) => x.t === "text" && x.text.startsWith("OUT OF DATE")));
   e.model = fakeModel({ which: "before" }); await refresh(e); assert.ok(!view(e, 1).v.late && !e.doc.blocks["*V1"].ents.some((x) => x.t === "text"));
@@ -60,6 +70,7 @@ test("hole notes, hole tables, balloons and the parts list come from the model",
   run(e, `BALLOON ${at(-16, 18)} ${at(-50, 60)} ; `); run(e, "PARTSLIST 200,100"); const b = last(e, "sym"), l = last(e, "table"); assert.equal(b.text, "2"); assert.equal(b.of, "post"); assert.deepEqual(l.rows.map((r) => r.slice(0, 4)), [["Item", "Quantity", "Part", "Material"], ["1", "1", "base", "6061-T6 aluminium"], ["2", "2", "post", "1018 steel"], ["", "3", "All", ""]]);
   now.which = "after"; await refresh(e); assert.equal(all(e, "leader")[0].text, "⌀8 THRU"); assert.equal(all(e, "table")[0].rows.length, 3); assert.equal(all(e, "table")[0].rows[2][1], "85"); assert.notEqual(all(e, "table")[1].rows[1][4], l.rows[1][4]);
 });
+test("holes that differ by a hair in the mesh are the same hole", () => { const h = { at: [0, 0] as G.P, pin: null, part: 0, d: 4.5, depth: null, bore: [7.6, 4.4] as G.P, sink: null, far: false }; assert.equal(holeKind(h), holeKind({ ...h, d: 4.5000001, bore: [7.5999998, 4.4000001] })); assert.notEqual(holeKind(h), holeKind({ ...h, bore: [7.6, 5] })); });
 test("lines, parts and scale of a view can be changed", () => {
   const { e } = board("VIEWBASE F 0,0"); run(e, "VIEWEDIT V1 H N ;"); assert.equal(on(e, 1, "Hidden").length, 0); const h = view(e, 1).v.box[3]; run(e, "VIEWEDIT V1 OM\npost\nOM\npost 2\n;"); assert.ok(view(e, 1).v.box[3] < h - 10); run(e, "VIEWEDIT V1 S 2:1 ;"); near(view(e, 1).v.k, 2);
 });
