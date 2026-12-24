@@ -231,7 +231,14 @@ pub fn run(e: &Engine, at: &Point) -> Result<Report, String> {
         design = *at;
         notes.push("the ramjet was sized for the speed it was run at".into());
     }
-    let built = Built::new(e, &Flight::at(design.altitude_m, design.mach, 0.0)?)?;
+    let built =
+        Built::new(e, &Flight::at(design.altitude_m, design.mach, 0.0)?).map_err(|why| {
+            // What the reader could not see is often the reason.
+            match e.notes.join("; ") {
+                n if n.is_empty() => why,
+                n => format!("{why}. When it was measured: {n}"),
+            }
+        })?;
     let lit = at.throttle >= 1.0 && e.known("afterburner").is_some();
     let r = throttled(e, &built, &there, at.throttle, lit, &mut notes)?;
     let mut out = shown(e, &built, r, &there, notes);

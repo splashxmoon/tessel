@@ -616,6 +616,30 @@ mod reading {
     }
 
     #[test]
+    fn a_ducted_fan_is_read_and_run() {
+        // Blades set for air at 60 degrees, turning it to 48; vanes behind.
+        let m = build(&format!(
+            r#"
+part("fan", cylinder(16, 14) + ({rotor}.move(0, 0, 2).around(9) & cylinder(34.6, 14)));
+part("stator", cylinder(16, 14).move(0, 0, 18) + {vanes}.move(0, 0, 20).around(7) + tube(38, 35, 14).move(0, 0, 18));
+part("duct", tube(38, 35, 18));
+"#,
+            // The blades lead with their front edge, so lean against the turn.
+            rotor = blade(-62.0, -50.0, 9.0, 1.2, 14.0, 37.0),
+            vanes = blade(28.0, 0.0, 10.0, 1.0, 14.0, 36.0),
+        ));
+        let e = read(&parts(&m), [0.0, 0.0, 1.0], [0.0; 3]).unwrap();
+        assert_eq!(e.kind, Kind::ElectricFan);
+        let r = run(&e, &Point::default()).unwrap();
+        assert_eq!(r.rows.len(), 1);
+        assert!(r.fuel_kg_s.is_none() && r.electric_power_w.unwrap() > 0.0);
+        assert!(r.thrust_n > 1.0 && r.thrust_n < 60.0);
+        for k in ["fan_pressure_ratio", "mass_flow"] {
+            assert!(r.assumed.iter().any(|a| a.starts_with(k)), "{k}");
+        }
+    }
+
+    #[test]
     fn what_is_no_engine_is_refused_with_a_reason() {
         let up = [0.0, 0.0, 1.0];
         let no = |src: &str, axis: [f64; 3], centre: [f64; 3]| {
@@ -624,7 +648,7 @@ mod reading {
                 Err(why) => println!("{src}: {why}"),
                 Ok(e) => {
                     let why = run(&e, &Point::default()).expect_err(src);
-                    println!("{src}: read, but: {why} {:?}", e.notes);
+                    println!("{src}: read, but: {why}");
                 }
             }
         };
