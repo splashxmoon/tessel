@@ -435,6 +435,8 @@ impl App {
             }
             // Everything about a sketch, asked by the window it is drawn in.
             "sketch" => script::drawn::call(a),
+            // Views, corners and tables for the drawing window.
+            "drawing" => crate::drawing::call(&*self.model()?, a),
             "bake" => {
                 let src: String = arg(a, "script")?;
                 let p = Param {

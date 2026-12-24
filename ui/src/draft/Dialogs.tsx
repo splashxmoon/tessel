@@ -38,7 +38,7 @@ export function PrintDialog({ engine, print, setPrint, onArea, onPdf, say }: { e
 export function StyleDialog({ engine, open, onClose, say }: { engine: Engine; open: boolean; onClose: () => void; say: (t: string, bad?: boolean) => void }) {
   const [fresh, setFresh] = useState(false), d = engine.doc, s = engine.dimStyle, name = d.dim;
   const set = (k: keyof G.DimStyle, v: string) => { const x = styleValue(k, v); if (x === undefined) return say("That value does not fit.", true); engine.change(() => { engine.doc = { ...engine.doc, dims: { ...engine.doc.dims, [name]: { ...engine.dimStyle, [k]: x } } }; }); };
-  const used = name === "Standard" || d.ents.some((e) => (e.t === "dim" || e.t === "leader") && (e.style ?? "Standard") === name);
+  const used = name === "Standard" || d.ents.some((e) => (e.t === "dim" || e.t === "leader" || e.t === "sym" || e.t === "table") && (e.style ?? "Standard") === name);
   // A sample at a size that suits the text.
   const u = s.h * s.all || 1, shape = G.drawDim({ t: "dim", kind: "linear", a: [0, 0], b: [u * 16, 0], at: [0, u * 5] }, s), path = (l: G.P[]) => l.map((p, i) => `${i ? "L" : "M"}${p[0]} ${-p[1]}`).join("");
   return (
