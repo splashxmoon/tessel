@@ -1,4 +1,57 @@
 //! Fast and hot gas: a solver for compressible flow around or inside a mesh.
+//!
+//! Finite volumes on a nested Cartesian grid. The cells at a wall are cut by
+//! the mesh itself, so walls are as smooth as the mesh and no gas is lost
+//! through them. Second order with Venkatakrishnan's limiter, HLLC fluxes
+//! mixed with HLLE at shocks, and implicit steps solved by GMRES. Friction is
+//! laminar, or turbulent by Spalart and Allmaras with a law of the wall. The
+//! heat capacity of air grows with temperature.
+//!
+//! What `tests/gas.rs` measured, against exact answers unless named:
+//!
+//! | Case | Figure | Off by |
+//! |---|---|---|
+//! | Shock tube (Sod) | pressure, speed, densities | 0.01% |
+//! | | place of the shock | 0.8% |
+//! | | mass made or lost | 6e-14 |
+//! | Nozzle to Mach 2.2 | mass flow, thrust | 0.2% |
+//! | | exit Mach number | 0.02% |
+//! | Shock inside the nozzle | exit Mach number, total pressure | 0.01% |
+//! | | place of the shock | 0.5% |
+//! | Ramp of 15 degrees, Mach 2 | pressure; Mach number | 0.01%; 0.7% |
+//! | | angle of the shock | 0.8% |
+//! | Heated duct (Rayleigh) | exit Mach number, pressures | 0.01% |
+//! | Compressor and turbine disc | temperature; pressure ratio | 0.05%; 0.2% |
+//! | Propeller disc in the open | slipstream; power | 0.7%; 2.6% |
+//! | Cone of 15 degrees, Mach 2 | pressure; angle of the shock | -1.6%; +1.1% |
+//! | Sphere, 64 cells, Mach 2 and 3 | bow shock's distance (Billig's fit) | +6.9%, +3.8% |
+//! | | pressure where the air stops | -0.1%, -0.9% |
+//! | Laminar pipe | friction | -4.2% |
+//! | Turbulent pipe, Reynolds 280,000 | friction (Prandtl's law) | -4.8% |
+//! | Turbulent wall at Mach 2 | friction (Prandtl and Schlichting) | +8.2% |
+//! | Sphere's drag (Loth's fit), Mach 2 | drag | +7% |
+//! | the same, Mach 1.5, 1.2, 1 and 0.8 | drag | +14, +21, +34, -39% |
+//!
+//! How far to trust it: flows in ducts and nozzles without friction to
+//! 1%, wall friction to 10%, and pressures on bodies in supersonic air to a
+//! few percent. The only drag checked is a sphere's. Below 64 cells across a
+//! blunt body the pressure where the air stops was up to 4% low.
+//!
+//! What it cannot do:
+//! - Drag that comes from the wake. The place where air leaves a round back
+//!   is not found, and finer cells did not help (tried at Mach 1.2). Such
+//!   drag is withheld: where the suction behind makes up more than 30% of
+//!   it, or 10% below Mach 1.75.
+//! - Subsonic flow around blunt ends often does not come to rest. An open
+//!   engine shell with a disc and heat inside, at Mach 0.3, did not converge
+//!   in 1500 steps; every figure was withheld.
+//! - Nothing burns. Heat is put into a region and the gas stays air. From
+//!   2500 K air breaks up, which this does not know.
+//! - No flow that changes in time, but for the shock tube, and no blades: a
+//!   disc stands in for them.
+//!
+//! `Report::withheld` names every figure a run cannot stand behind or has no
+//! use for. Do not show those.
 use crate::cfd;
 use crate::mesh::{Mesh, V3, add, mul, norm};
 use rayon::prelude::*;
