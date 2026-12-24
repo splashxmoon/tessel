@@ -1,3 +1,4 @@
+import type { Spinner, Spun } from "./motion";
 import type { SimId, SimPoll, StressState } from "./sim";
 
 /** The Rust core. In the app it is a direct call; in the browser (development) a local server. */
@@ -115,6 +116,8 @@ export type FlowReport = {
   drag_n: number; lift_n: number; side_n: number; cd: number; cl: number; frontal_area_mm2: number;
   reynolds: number; reynolds_simulated: number; unsteadiness: number; settled: boolean;
   grid: Vec3; cell_mm: number; seconds: number; notes: string[];
+  /** What worked it out, and what each turning part did. */
+  device: "gpu" | "cpu"; spinners: Spun[];
 };
 export type PrinterStatus = {
   online: boolean; state: string; percent: number; minutes_left: number; layer: number; layers: number;
@@ -131,7 +134,7 @@ export type PrinterState = {
 export type SliceSummary = { layers: number; height: number; minutes: number; grams: number; metres: number; kinds: [number, number][] };
 export type Poll = {
   slice: { running: boolean; error: string | null; summary: SliceSummary | null };
-  flow: { running: boolean; progress: number; history: [number, number][]; field: number; report: FlowReport | null; error: string | null; direction: string };
+  flow: { running: boolean; progress: number; history: [number, number][]; field: number; report: FlowReport | null; error: string | null; direction: string; /** The parts that turned in the run, and "gpu" when it was a fast preview. */ spinners: Spinner[]; device: string };
   stress: StressState;
   sims: Record<SimId, SimPoll>;
   chat: {

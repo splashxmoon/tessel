@@ -32,7 +32,7 @@ import { carryCut } from "@/lib/history";
 import { usePlate } from "@/lib/plate";
 import { askOf, heldBack, isTest, missing, TESTS, type SimId, type TestId } from "@/lib/sim";
 import { stressStore } from "@/lib/stressview";
-import { Player, readTrack, type MotionReport, type MotionState } from "@/lib/motion";
+import { Player, readTrack, Turning, type Spinner as Turner, type MotionReport, type MotionState } from "@/lib/motion";
 import { useSim } from "@/lib/useSim";
 import { bin, bytes, call, DEFAULTS, inApp, keep, openUrl, recall, pickOpen, pickSave, reveal, tone, type Account, type Attached, type ChatItem, type Check, type ModelInfo, type Param, type Poll, type Prefs, type Skill, type Start } from "@/lib/api";
 import { Viewport, type Camera, type From, type Handle, type Mode, type Unit } from "@/lib/viewport";
@@ -414,16 +414,35 @@ export function App() {
   const remember = useCallback((p: string) => setRecent((o) => { const n = [p, ...o.filter((x) => x !== p)].slice(0, 8); keep("recent", n); return n; }), []);
 
   useEffect(() => { view.current?.setMode(mode); }, [mode]);
+  // Parts that turn in the wind: those chosen, as far as this model has them, seen turning in the view.
+  const [chosen, setChosen] = useState<Turner[]>([]), [fast, setFast] = useState(false), [gaps, setGaps] = useState(1);
+  const [where, setWhere] = useState<{ name: string; centre: Turner["axis"]; thin: Turner["axis"] }[]>([]);
+  const spinners = useMemo(() => chosen.filter((s) => where.some((p) => p.name === s.name)), [chosen, where]);
+  useEffect(() => {
+    if (mode !== "flow" || !model) return;
+    let off = false;
+    void call<{ parts: { name: string; lo: number[]; hi: number[]; centre: Turner["axis"] }[] }>("facts").then((f) => {
+      if (!off) setWhere(f.parts.map((p) => { const d = p.hi.map((v, k) => v - p.lo[k]), k = d.indexOf(Math.min(...d)); return { name: p.name, centre: p.centre.map((v) => +v.toFixed(3)) as Turner["axis"], thin: [0, 1, 2].map((i) => +(i === k)) as Turner["axis"] }; }));
+    }, () => {});
+    return () => { off = true; };
+  }, [mode, rev, model]);
+  const { direction, cells, ground } = prefs.flow;
+  // Said before the run, not found out by waiting.
+  useEffect(() => {
+    if (mode !== "flow" || !model) return;
+    let off = false;
+    const t = setTimeout(() => void call<number>("flow_ahead", { settings: live.current.prefs.flow }).then((n) => { if (!off) setGaps(n); }, () => { if (!off) setGaps(1); }), 300);
+    return () => { off = true; clearTimeout(t); };
+  }, [mode, rev, model, direction, cells, ground]);
   // The movement: its report and track once a run, and the clock the view plays them from.
   const ran = useSim("motion", poll?.sims.motion, async (report: MotionReport) => ({ report, track: readTrack(await bin("motion"), report.track) }));
   const moves = ran && poll?.sims.motion.fits ? ran : null, names = model?.parts.map((p) => p.name).join("\n");
   const player = useMemo(() => (moves && names !== undefined ? new Player(moves.track, names.split("\n")) : null), [moves, names]);
   const motion: MotionState | null = poll ? { ...poll.sims.motion, report: ran?.report ?? null, track: ran?.track ?? null } : null;
   useEffect(() => {
-    const on = mode === "motion" ? player : null;
-    view.current?.setMover(on);
-    return () => { on?.pause(); view.current?.setMover(null); };
-  }, [mode, player, rev]);
+    view.current?.setMover(mode === "motion" ? player : mode === "flow" && spinners.length && names !== undefined ? new Turning(spinners, names.split("\n")) : null);
+    return () => { player?.pause(); view.current?.setMover(null); };
+  }, [mode, player, spinners, names, rev]);
   const { picking } = useSyncExternalStore(stressStore.subscribe, stressStore.get);
   useEffect(() => { if (mode !== "stress") stressStore.pick(null); }, [mode]);
   useEffect(() => { view.current?.chooseFace(picking ? (s) => stressStore.take(s, view.current!.across) : null); }, [picking]);
@@ -634,7 +653,7 @@ export function App() {
     bed.began();
     await look();
   });
-  const flow = (over: Partial<Prefs["flow"]> = {}) => attempt(async () => { await call("flow", { settings: { ...prefs.flow, ...over } }); await look(); });
+  const flow = (over: Partial<Prefs["flow"]> = {}) => attempt(async () => { await call("flow", { settings: { ...prefs.flow, ...over }, spinners, device: fast ? "gpu" : "" }); await look(); });
   const strain = () => attempt(async () => { stressStore.pick(null); await call("stress", { settings: askOf(stressStore.get().setup), material: prefs.material }); await look(); });
   const sim = (kind: SimId, settings: object = {}) => attempt(async () => { await call("sim_run", { kind, settings, material: prefs.material }); await look(); });
   const halt = (kind: SimId) => void call("sim_stop", { kind });
@@ -817,6 +836,9 @@ export function App() {
     if (h.includes("flow")) setMode("flow");
     if (h.includes("stress")) setMode("stress");
     if (h.includes("motion")) setMode("motion");
+    // #flow&spin=propeller,6000 turns a part about its thin way.
+    const [, turns, rpm] = h.match(/spin=([^,&]+),(-?\d+)/) ?? [];
+    if (turns) setChosen([{ name: turns, axis: [0, 0, 1], centre_mm: [0, 0, 0], rpm: +rpm, inertia_kg_m2: null }]);
     if (h.includes("slice")) void slice();
     if (h.includes("run")) void (h.includes("stress") ? strain() : h.includes("motion") ? sim("motion") : flow());
   });
@@ -1036,7 +1058,7 @@ export function App() {
       {panels.showRight && mode === "flow" && (
         <FlowPanel head={<TestHead at="flow" onTest={setMode} />} runs={runs} onForget={() => setRuns([])} prefs={prefs} setPrefs={setPrefs} flow={poll?.flow ?? null} stale={flowRev >= 0 && flowRev !== rev} busy={locked || !model} flags={flags} plane={plane}
           setFlags={(f) => { setFlagsState(f); view.current?.setFlags(f); }} setPlane={(k) => { setPlaneState(k); view.current?.setPlane(k); }}
-          onRun={flow} onStop={() => void call("flow_stop")}
+          onRun={flow} onStop={() => void call("flow_stop")} parts={where} spinners={spinners} onSpin={setChosen} fast={fast} onFast={setFast} gaps={gaps}
           onImprove={() => {
             const f = prefs.flow;
             setDraft(`Lower the drag of this shape with ${f.fluid} going ${f.direction} at ${f.speed} m/s${f.ground ? " over moving ground" : ""}. It is ${poll?.flow.report?.cd.toFixed(2)} Cd now. Keep its size and purpose, and measure the result.`);
@@ -1049,7 +1071,7 @@ export function App() {
           onStress={(part, at) => { stressStore.set({ part, moment: +at.toFixed(3), holds: [], pushes: [], floor: false, wind: false }); setMode("stress"); }} />
       )}
       {panels.showRight && mode === "stress" && (
-        <StressPanel moving={moves && { end: moves.track.times.at(-1) ?? 0, parts: [...new Set(moves.report.parts.map((p) => p.name))] }} head={<TestHead at="stress" onTest={setMode} />} model={model} material={prefs.material} stress={poll?.stress ?? null} stale={!!poll?.stress.report && !poll.stress.fits} busy={locked || !model} windy={flowRev === rev && !!poll?.flow.report && !poll.flow.running}
+        <StressPanel moving={moves && { end: moves.track.times.at(-1) ?? 0, parts: [...new Set(moves.report.parts.map((p) => p.name))] }} head={<TestHead at="stress" onTest={setMode} />} model={model} material={prefs.material} stress={poll?.stress ?? null} stale={!!poll?.stress.report && !poll.stress.fits} busy={locked || !model} windy={flowRev === rev && !!poll?.flow.report && !poll.flow.spinners.length && !poll.flow.running}
           onRun={strain} onStop={() => void call("stress_stop")}
           onStrengthen={(why) => {
             const { setup } = stressStore.get(), a = poll?.stress.settings ?? askOf(setup), strong = (poll?.stress.report?.safety ?? 0) >= 3 && !poll?.stress.withheld.length;

@@ -267,7 +267,7 @@ fn boxes(t: &Trunk, w: &Want) -> Option<Vec<Cells>> {
     Some(out)
 }
 
-fn cost(chain: &[Cells]) -> (f64, f64) {
+pub(super) fn cost(chain: &[Cells]) -> (f64, f64) {
     let (mut cells, mut work) = (0.0, 0.0);
     for (i, b) in chain.iter().enumerate() {
         let n: f64 = (0..3).map(|k| (b[1][k] - b[0][k] + 4) as f64).product();

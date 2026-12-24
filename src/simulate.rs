@@ -2,16 +2,22 @@
 //! Each is a kind: what may be asked of it, which solver answers, how the
 //! answer is told in words, and what is kept for the 3D view and for other
 //! tests to build on. The sums themselves are in the solvers.
+use crate::cfd::{self, Spinner};
+use crate::engine::{self, Engine};
+use crate::mesh::Mesh;
 use crate::script::Model;
-use crate::{motion, stress, stressdata};
+use crate::{inspect, motion, stress, stressdata};
+use manifold_rust::manifold::Manifold;
+use manifold_rust::types::OpType;
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
+use std::collections::BTreeMap;
 use std::fmt::Write;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 
-pub const KINDS: [&str; 1] = ["motion"];
+pub const KINDS: [&str; 2] = ["motion", "engine"];
 
 type Progress<'a> = &'a (dyn Fn(f32) + Sync);
 /// A test ready to run: what was asked made sense for this model.
@@ -30,6 +36,8 @@ struct Done {
 #[derive(Clone)]
 enum Kept {
     Motion(Arc<(motion::Report, motion::Track)>),
+    /// The report says it all.
+    Nothing,
 }
 
 #[derive(Default)]
@@ -234,6 +242,7 @@ impl Lab {
                 let all = t.times.iter().chain(t.poses.iter().flatten().flatten());
                 all.for_each(|v| out.extend(v.to_le_bytes()));
             }
+            Kept::Nothing => return Err("There is nothing to draw of that test.".into()),
         }
         Ok(out)
     }
@@ -242,6 +251,7 @@ impl Lab {
     fn job(&self, kind: &str, m: &Arc<Model>, ask: &Value, _printing: &str) -> Result<Job, String> {
         match kind {
             "motion" => move_it(m, read(ask)?),
+            "engine" => fire(m, read(ask)?),
             _ => Err(format!("There is no test called \"{kind}\".")),
         }
     }
@@ -337,13 +347,136 @@ fn told(s: &mut String, withheld: &[String], notes: &[String]) {
 /// About three figures, whatever the size.
 fn few(v: f64) -> String {
     match v.abs() {
-        a if a == 0.0 => "0".into(),
+        0.0 => "0".into(),
         a if a < 0.001 => format!("{v:.1e}"),
         a if a < 1.0 => format!("{v:.4}"),
         a if a < 10.0 => format!("{v:.2}"),
         a if a < 100.0 => format!("{v:.1}"),
         _ => format!("{v:.0}"),
     }
+}
+
+// ---- Airflow ----
+
+/// What a wind tunnel run takes beside its settings.
+#[derive(Clone, Default, Deserialize)]
+#[serde(default)]
+pub struct Blow {
+    /// Parts of the model that turn, by name. The rest stands still.
+    pub spinners: Vec<Spinner>,
+    /// "gpu" for a fast preview without the model of the air next to the
+    /// surface; empty for whatever suits the run.
+    pub device: String,
+}
+
+const NOTHING_STILL: &str =
+    "every part turns, so nothing stands still whose drag or lift this could be";
+
+/// Run the wind tunnel on a model, with the parts that turn turning.
+pub fn blow(
+    m: &Model,
+    s: &cfd::Settings,
+    how: &Blow,
+    stop: &AtomicBool,
+    progress: &cfd::Progress,
+) -> Result<(cfd::Report, cfd::Field), String> {
+    let options = cfd::Options {
+        device: how.device.clone(),
+        ..Default::default()
+    };
+    if how.spinners.is_empty() {
+        return cfd::run_with(&m.mesh, s, &options, stop, progress);
+    }
+    let (still, turning) = apart(m, &how.spinners)?;
+    let (mut r, f) = cfd::run_moving(still.as_ref(), &turning, s, &options, stop, progress)?;
+    if still.is_none() {
+        r.withheld.retain(|w| w.contains(" of "));
+        for name in ["cd", "cl", "cs", "cm", "ld"] {
+            r.withheld.push(format!("{name}: {NOTHING_STILL}"));
+        }
+    }
+    // One reason quotes the very thrust it holds back.
+    for w in &mut r.withheld {
+        if let Some((head, _)) = w.split_once(" it may be ")
+            && w.contains(", which is much beside ")
+        {
+            *w = format!("{head} the cells rob it of too much of its lift; use more cells");
+        }
+    }
+    // The solver sums each turning part up in a note. A figure that is held
+    // back must not come out there.
+    let held = |name: &str| {
+        let tail = format!(" of {name}: ");
+        r.withheld.iter().any(|w| w.contains(&tail))
+    };
+    let hush: Vec<String> = (r.spinners.iter())
+        .filter(|p| held(&p.name))
+        .map(|p| format!("{}: ", p.name))
+        .collect();
+    r.notes
+        .retain(|n| !(n.contains(" Thrust ") && hush.iter().any(|h| n.starts_with(h))));
+    Ok((r, f))
+}
+
+/// What stands still, if anything does, and each part that turns.
+type Apart = (Option<Mesh>, Vec<(Mesh, Spinner)>);
+
+/// The parts that turn, each with its mesh, and all the others as one body.
+fn apart(m: &Model, spinners: &[Spinner]) -> Result<Apart, String> {
+    let mut turning = Vec::new();
+    let mut taken = Vec::new();
+    for s in spinners {
+        let mut of = (0..m.parts.len()).filter(|i| m.parts[*i].name == s.name);
+        let i = of.next().ok_or_else(|| {
+            let names: Vec<_> = m.parts.iter().map(|p| p.name.as_str()).collect();
+            format!(
+                "There is no part called \"{}\" to turn. The parts are: {}.",
+                s.name,
+                names.join(", ")
+            )
+        })?;
+        if of.next().is_some() || taken.contains(&i) {
+            return Err(format!(
+                "Several parts that turn are called \"{}\". Give each a name of its own.",
+                s.name
+            ));
+        }
+        taken.push(i);
+        turning.push((m.parts[i].mesh.clone(), s.clone()));
+    }
+    let rest: Vec<Manifold> = (0..m.parts.len())
+        .filter(|i| !taken.contains(i))
+        .map(|i| (*m.solids[i]).clone())
+        .collect();
+    let still =
+        (!rest.is_empty()).then(|| Mesh::from_solid(&Manifold::batch_boolean(&rest, OpType::Add)));
+    Ok((still, turning))
+}
+
+/// What the air did to each part that turned, for an agent.
+pub fn told_spun(r: &cfd::Report) -> String {
+    let mut s = String::new();
+    for p in &r.spinners {
+        let one =
+            |what: &str, told: String| match why(&r.withheld, &format!("{what} of {}", p.name)) {
+                Some(why) => format!("withheld ({why})"),
+                None => told,
+            };
+        let f = p.force_n.map(few);
+        let _ = write!(
+            s,
+            "\nTURNING {} at {:.0} rpm, tips at Mach {:.2}: thrust along its axis {}, torque of the air {}, shaft power {}, whole force on it along x, y, z {}.",
+            p.name,
+            p.rpm,
+            p.tip_mach,
+            one("thrust_n", format!("{} N", few(p.thrust_n))),
+            one("torque_nm", format!("{} N m", few(p.torque_nm))),
+            one("power_w", format!("{} W", few(p.power_w))),
+            // The thrust is part of it.
+            one("thrust_n", format!("({}, {}, {}) N", f[0], f[1], f[2])),
+        );
+    }
+    s
 }
 
 // ---- Motion ----
@@ -453,6 +586,182 @@ fn moved(r: &motion::Report, t: &motion::Track, setup: &motion::Setup) -> String
     s
 }
 
+// ---- Engine ----
+
+#[derive(Deserialize, Default)]
+#[serde(default, deny_unknown_fields)]
+struct EngineAsk {
+    /// The shaft, from the intake to the exhaust, and a point on it. Left
+    /// out, whichever way the parts read best, through their middle.
+    axis: Option<[f64; 3]>,
+    centre_mm: Option<[f64; 3]>,
+    /// Instead of what the parts look like.
+    kind: Option<engine::Kind>,
+    technology: Option<engine::Technology>,
+    /// What is known of the real engine, by the names of `engine::INPUTS`.
+    inputs: BTreeMap<String, f64>,
+    altitude_m: f64,
+    mach: f64,
+    throttle: Option<f64>,
+}
+
+/// What must be said beside every answer: how it did against real engines.
+pub const ENGINE_LIMITS: [&str; 3] = [
+    "Fuel burn came out 21% too low for the one small engine it was held against, an AMT Olympus HP. Expect a real one to burn more than this says.",
+    "Away from full throttle at the height and speed it is designed for, nothing here has ever been compared with a real engine. Read those as trends, not as figures.",
+    "This is an estimate on paper. No engine should be built, run or stood beside on the strength of it.",
+];
+
+fn fire(m: &Arc<Model>, ask: EngineAsk) -> Result<Job, String> {
+    let at = engine::Point {
+        altitude_m: ask.altitude_m,
+        mach: ask.mach,
+        throttle: ask.throttle.unwrap_or(1.0),
+    };
+    if !(0.0..=1.0).contains(&at.throttle) {
+        return Err("throttle goes from 0 to 1.".into());
+    }
+    let m = m.clone();
+    Ok(Box::new(move |stop, progress| {
+        let e = read_engine(&m, &ask)?;
+        progress(0.3);
+        let r = engine::run(&e, &at)?;
+        progress(0.5);
+        let points: Vec<engine::Point> = [0.2, 0.4, 0.6, 0.8, 1.0]
+            .map(|throttle| engine::Point { throttle, ..at })
+            .into();
+        let mut line = Vec::new();
+        for p in &points {
+            if stop.load(Ordering::Relaxed) {
+                return Err("Stopped.".into());
+            }
+            line.extend(engine::line(&e, std::slice::from_ref(p)));
+        }
+        let away = at != e.design;
+        Ok(Done {
+            said: fired(&e, &r, &at, away),
+            report: json!({"at": at, "report": r, "line": {"points": points, "reports": line},
+                "kind": e.kind, "technology": e.technology, "away": away, "limits": ENGINE_LIMITS,
+                "takes": engine::INPUTS.iter().map(|i| json!({"name": i.0, "unit": i.1, "lo": i.2, "hi": i.3, "what": i.4})).collect::<Vec<_>>()}),
+            kept: Kept::Nothing,
+        })
+    }))
+}
+
+/// The engine measured on the parts, with what is known put in.
+fn read_engine(m: &Model, ask: &EngineAsk) -> Result<Engine, String> {
+    let parts: Vec<(String, &Mesh)> = (m.parts.iter())
+        .map(|p| (p.name.clone(), &p.mesh))
+        .collect();
+    // Everything round a shaft balances on it.
+    let centre = ask.centre_mm.unwrap_or_else(|| inspect::facts(m).centre);
+    let mut e = match ask.axis {
+        Some(axis) => engine::read(&parts, axis, centre)?,
+        None => {
+            // Only cut across the shaft do blades show as rings of aerofoils.
+            let mut best: Result<Engine, String> = Err(String::new());
+            for axis in [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]] {
+                let e = engine::read(&parts, axis, centre);
+                let better = match (&best, &e) {
+                    (Err(b), Err(_)) => b.is_empty(),
+                    (Err(_), Ok(_)) => true,
+                    (Ok(b), Ok(e)) => e.rows.len() > b.rows.len(),
+                    _ => false,
+                };
+                if better {
+                    best = e;
+                }
+            }
+            best.map_err(|why| {
+                format!("No engine could be read off this model: {why}. Its parts are told apart by their names, such as impeller, compressor, combustor, turbine, stator, nozzle, fan, duct and casing.")
+            })?
+        }
+    };
+    if let Some(k) = ask.kind {
+        e.kind = k;
+    }
+    if let Some(t) = ask.technology {
+        e.technology = t;
+    }
+    for (name, v) in &ask.inputs {
+        e.set(name, *v, engine::From::Given);
+    }
+    e.check()?;
+    Ok(e)
+}
+
+fn fired(e: &Engine, r: &engine::Report, at: &engine::Point, away: bool) -> String {
+    let w = &r.withheld;
+    let one = |name: &str, v: Option<f64>, by: f64, unit: &str| {
+        v.map(|v| or_why(w, name, format!("{} {unit}", few(v * by))))
+            .unwrap_or("none".into())
+    };
+    let name = |v: Value| v.as_str().unwrap_or("").replace('_', " ");
+    let mut s = format!(
+        "Read as a {} of {} technology, at {:.0}% throttle, {:.0} m, Mach {:.2}.\nThrust {}, fuel {}, fuel for its thrust {}, electric power {}, shaft power {}, speed {}, air {} kg/s.\nThermal efficiency {}, room before the compressor stalls {}.",
+        name(json!(e.kind)),
+        name(json!(e.technology)),
+        100.0 * at.throttle,
+        at.altitude_m,
+        at.mach,
+        one("thrust_n", Some(r.thrust_n), 1.0, "N"),
+        one("fuel_kg_s", r.fuel_kg_s, 1000.0, "g/s"),
+        one("sfc_kg_n_h", r.sfc_kg_n_h, 1.0, "kg/N h"),
+        one("electric_power_w", r.electric_power_w, 1.0, "W"),
+        one("shaft_power_w", r.shaft_power_w, 1.0, "W"),
+        one("rpm", r.rpm, 1.0, "rpm"),
+        few(r.mass_flow_kg_s),
+        one("thermal_efficiency", Some(r.thermal_efficiency), 100.0, "%"),
+        one("surge_margin", r.surge_margin, 1.0, "%"),
+    );
+    for p in &r.stations {
+        let _ = write!(
+            s,
+            "\n  {} {}: {} kPa, {:.0} K, {} m/s",
+            p.id,
+            p.name,
+            or_why(w, "total_kpa", few(p.total_kpa)),
+            p.total_k,
+            few(p.speed_m_s)
+        );
+    }
+    for x in &r.warnings {
+        let _ = write!(s, "\nWARNING: {x}");
+    }
+    let from = |f: engine::From| {
+        let l: Vec<String> = (r.inputs.iter().filter(|i| i.from == f))
+            .map(|i| {
+                format!("{} {} {}", i.name, few(i.value), i.unit)
+                    .trim()
+                    .to_string()
+            })
+            .collect();
+        if l.is_empty() {
+            "none".into()
+        } else {
+            l.join(", ")
+        }
+    };
+    let _ = write!(
+        s,
+        "\nMeasured on the parts: {}.\nGiven: {}.\nASSUMED, as nobody said: {}.",
+        from(engine::From::Measured),
+        from(engine::From::Given),
+        from(engine::From::Assumed)
+    );
+    told(&mut s, w, &r.notes);
+    let _ = write!(
+        s,
+        "\nLIMITS, to be told with the figures: {}",
+        ENGINE_LIMITS[0]
+    );
+    if away {
+        let _ = write!(s, " {}", ENGINE_LIMITS[1]);
+    }
+    let _ = write!(s, " {}", ENGINE_LIMITS[2]);
+    s
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -521,6 +830,97 @@ mod tests {
         assert!(job(&ask).err().unwrap().contains("from 0 to 0.60"));
         ask = serde_json::from_value(json!({"material": "PLA", "moment": 0.1})).unwrap();
         assert!(job(&ask).err().unwrap().contains("one part"));
+    }
+
+    #[test]
+    fn a_ducted_fan_is_read_whichever_way_it_lies_and_says_its_limits() {
+        // It lies along y, and nobody says so.
+        let m = Arc::new(build_simple(
+            r#"part("fan", (propeller([[10, 20, 35], [15, 20, 35], [60, 20, 35]], 7, 15, 30, "4412") & cylinder(60, 60).move(0, 0, -30)).rotate(90, 0, 0).move(30, 0, 20));"#,
+        ).unwrap());
+        let lab = Lab::default();
+        let said = go(
+            &lab,
+            "engine",
+            &m,
+            json!({"inputs": {"rpm": 12000}, "throttle": 0.8}),
+        )
+        .unwrap();
+        assert!(said.contains("electric fan"), "{said}");
+        assert!(said.contains("Given: rpm 12000"), "{said}");
+        assert!(said.contains("21% too low") && said.contains("ever been compared"));
+        let r = lab.report("engine").unwrap();
+        assert_eq!(r["away"], true);
+        assert_eq!(r["limits"].as_array().unwrap().len(), 3);
+        assert_eq!(r["report"]["rows"].as_array().unwrap().len(), 1);
+        assert_eq!(r["line"]["reports"].as_array().unwrap().len(), 5);
+        let e = go(&lab, "engine", &m, json!({"inputs": {"rmp": 1}})).unwrap_err();
+        assert!(e.contains("rmp"), "{e}");
+        let bracket = Arc::new(build_simple(r#"part("bracket", box(10, 10, 10))"#).unwrap());
+        let e = go(&lab, "engine", &bracket, json!({})).unwrap_err();
+        assert!(e.contains("told apart by their names"), "{e}");
+    }
+
+    #[test]
+    fn a_fan_turns_beside_what_stands_still() {
+        let m = build_simple(
+            r#"part("fan", box(40, 6, 3) + cylinder(4, 5)); part("post", box(6, 6, 20).move(0, 0, -30))"#,
+        )
+        .unwrap();
+        let s = cfd::Settings {
+            direction: "+z".into(),
+            speed: 5.0,
+            cells: 16,
+            fluid: "air".into(),
+            ground: false,
+            passes: 0.2,
+        };
+        let fan = json!({"name": "fan", "axis": [0, 0, 1], "centre_mm": [0, 0, 0], "rpm": 6000});
+        let go = |m: &Model, names: Value| {
+            let how: Blow = serde_json::from_value(json!({"spinners": names})).unwrap();
+            blow(m, &s, &how, &AtomicBool::new(false), &|_, _, _| {})
+        };
+        let (r, _) = go(&m, json!([fan])).unwrap();
+        assert_eq!(r.spinners.len(), 1);
+        assert!(why(&r.withheld, "cl").is_none_or(|w| w != NOTHING_STILL));
+        // A fifth of a pass is not a whole run: its figures are held back,
+        // and not told by a note either.
+        assert!(why(&r.withheld, "torque_nm of fan").is_some());
+        assert!(
+            !r.notes.iter().any(|n| n.contains("Thrust ")),
+            "{:?}",
+            r.notes
+        );
+        assert!(!r.withheld.iter().any(|w| w.contains("beside")));
+        let said = told_spun(&r);
+        assert!(said.contains("torque of the air withheld"), "{said}");
+
+        let alone = build_simple(r#"part("fan", box(40, 6, 3))"#).unwrap();
+        let (r, _) = go(&alone, json!([fan])).unwrap();
+        assert_eq!(why(&r.withheld, "cd"), Some(NOTHING_STILL));
+        let e = go(
+            &m,
+            json!([{"name": "fun", "axis": [0, 0, 1], "centre_mm": [0, 0, 0], "rpm": 1}]),
+        );
+        assert!(e.err().unwrap().contains("fan, post"));
+    }
+
+    #[test]
+    fn a_narrow_gap_is_told_before_the_run() {
+        let s = cfd::Settings {
+            direction: "+x".into(),
+            speed: 30.0,
+            cells: 20,
+            fluid: "air".into(),
+            ground: true,
+            passes: 1.0,
+        };
+        let slow = |src: &str| cfd::gap_work(&build_simple(src).unwrap().mesh, &s).unwrap();
+        assert_eq!(slow("sphere(10).move(0, 0, 60)"), 1.0);
+        let slab = slow(
+            "box(40, 30, 6).move(0, 0, 2) + box(40, 2, 2).move(0, -14, 0) + box(40, 2, 2).move(0, 14, 0)",
+        );
+        assert!((1.5..=8.0).contains(&slab), "{slab}");
     }
 
     #[test]

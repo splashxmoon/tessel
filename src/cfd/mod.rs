@@ -1805,6 +1805,55 @@ pub fn suggested_cells(mesh: &Mesh, direction: &str) -> u32 {
     ((1.3 * ENOUGH * longest / thickness).round() as u32).clamp(32, 160)
 }
 
+/// How many times as long a run takes for the finer cells it lays in narrow
+/// passages: 1 without any, up to 8. For telling a person before they wait;
+/// it lays out the grids as the run does, but runs nothing.
+pub fn gap_work(mesh: &Mesh, s: &Settings) -> Result<f64, String> {
+    let fr = Frame::new(&s.direction).ok_or("unknown wind direction")?;
+    let ground = s.ground && fr.axis[0] != 2;
+    let Shape {
+        tris, lo, hi, size, ..
+    } = Shape::new(mesh, fr, s.cells)?;
+    let length = size[0].max((size[1] * size[2]).sqrt());
+    let mut h = size.iter().copied().fold(0.0, f64::max) / s.cells.clamp(8, 2000) as f64;
+    let mut datum = [0, 1, 2].map(|k| (lo[k] + hi[k]) / 2.0);
+    let road = if lo[2] > 0.0 { 0.0 } else { lo[2] };
+    if ground {
+        datum[2] = road;
+    }
+    let count = |b: &[[i64; 3]; 2]| (0..3).map(|k| (b[1][k] - b[0][k]) as f64).product::<f64>();
+    let all = |b: &Vec<[[i64; 3]; 2]>| b.iter().map(count).sum::<f64>();
+    let mut tight = 0;
+    let mut boxes = layout(lo, hi, length, h, datum, ground, &ROOM[TIGHT..]);
+    while all(&boxes) > MAX_CELLS as f64 {
+        if tight < TIGHT {
+            tight += 1;
+        } else {
+            h *= (all(&boxes) / MAX_CELLS as f64).cbrt().max(1.002);
+        }
+        boxes = layout(lo, hi, length, h, datum, ground, &ROOM[TIGHT - tight..]);
+    }
+    let (wants, _) = gaps::passages(&tris, lo, hi, h, ground.then_some(road));
+    // A grid of cells twice as large takes half as many steps.
+    let work: f64 = (boxes.iter().rev().enumerate())
+        .map(|(up, b)| count(b) / (1u64 << up) as f64)
+        .sum();
+    let around = gaps::Trunk {
+        h,
+        datum,
+        own: *boxes.last().ok_or("there is no grid")?,
+        ground,
+        work,
+        keep_off: Vec::new(),
+    };
+    let more: f64 = gaps::plan(&around, wants)
+        .0
+        .iter()
+        .map(|(_, b)| gaps::cost(b).1)
+        .sum();
+    Ok(1.0 + more / work)
+}
+
 /// Blow wind past a closed mesh and measure the force on it.
 ///
 /// `progress` is called from the calling thread with the finished fraction,

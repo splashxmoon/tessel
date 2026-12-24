@@ -13,6 +13,8 @@ import { heldBack } from "@/lib/sim";
 import { Section } from "./Section";
 import { Chart, Field, force, Notice, Running, said, weight, Withheld, type Line } from "./SimParts";
 import { Slider } from "./Slider";
+import { SpinResult, SpinSetup } from "./SpinParts";
+import type { Spinner } from "@/lib/motion";
 
 export type Flags = { streams: boolean; plane: boolean; pressure: boolean };
 /** `label` is the version of the model that was tested, `area` its front in mm². */
@@ -45,6 +47,14 @@ type Props = {
   /** `over` changes the settings for this run. */
   onRun: (over?: Partial<FlowSettings>) => void;
   onStop: () => void;
+  /** The parts that can turn, those that do, and the rough run on the graphics chip. */
+  parts: Parameters<typeof SpinSetup>[0]["parts"];
+  spinners: Spinner[];
+  onSpin: (s: Spinner[]) => void;
+  fast: boolean;
+  onFast: (on: boolean) => void;
+  /** How many times as long narrow gaps will make a run: 1 when there are none. */
+  gaps: number;
   onImprove: () => void;
   /** The switch between the tests, at the top of the panel. */
   head?: ReactNode;
@@ -52,6 +62,8 @@ type Props = {
 
 const WAYS = [["+x", "Left to right"], ["-x", "Right to left"], ["+y", "Front to back"], ["-y", "Back to front"], ["+z", "Upwards"], ["-z", "Downwards"]];
 const DETAIL: [string, string, string][] = [["20", "Quick", "A few seconds, for a first look."], ["32", "Normal", "Under a minute for most parts. Good for comparing shapes."], ["48", "Fine", "A minute or more, for the closest figures."]];
+/** Blades are thin: nothing coarser gives their thrust. */
+const BLADES: [string, string, string] = ["110", "Blades", "For propellers and fans, whose thin blades need it. Several minutes."];
 const AIR: [number, string][] = [[3, "a light breeze"], [8, "an easy bike ride"], [14, "a fast bike ride"], [23, "driving in town"], [37, "driving on a motorway"], [60, "a racing car"], [85, "a small plane"], [105, "a Formula 1 car flat out"], [180, "a racing drone or a fast propeller tip"], [260, "an airliner cruising"], [Infinity, "the speed of sound"]];
 /** The speed of sound in air at 15 °C, m/s. */
 const SOUND = 340.3;
@@ -353,7 +365,7 @@ function Compare({ runs }: { runs: Run[] }) {
   );
 }
 
-export function FlowPanel({ runs, onForget, prefs, setPrefs, flow: told, stale, busy, onRun, onStop, onImprove, head }: Props) {
+export function FlowPanel({ runs, onForget, prefs, setPrefs, flow: told, stale, busy, onRun, onStop, parts, spinners, onSpin, fast, onFast, gaps, onImprove, head }: Props) {
   const flow = told as (Poll["flow"] & More) | null;
   const s = prefs.flow, look = useSyncExternalStore(flowStore.subscribe, () => flowStore.get().look);
   const n = flow?.running ? null : flow?.numbers ?? null, sweeping = !!flow?.sweep?.running;
@@ -370,7 +382,9 @@ export function FlowPanel({ runs, onForget, prefs, setPrefs, flow: told, stale, 
   if (run && !began.current) began.current = Date.now();
   if (!run) began.current = 0;
   const k = flow?.progress ?? 0, held = flow?.report?.withheld, noCd = heldBack(held, "cd");
-  const way = WAYS.find(([v]) => v === s.direction)?.[1] ?? s.direction, detail = DETAIL.find(([v]) => v === String(s.cells));
+  // With every part turning there is no body left to have a drag.
+  const still = !flow?.spinners.length || !held?.some((w) => w.startsWith("cd: every part turns"));
+  const way = WAYS.find(([v]) => v === s.direction)?.[1] ?? s.direction, details = spinners.length || s.cells === 110 ? [...DETAIL, BLADES] : DETAIL, detail = details.find(([v]) => v === String(s.cells));
   const pace = (s.fluid === "water" ? WATER : AIR).find(([v]) => s.speed < v)![1];
   const rough = !!r && r.reynolds_simulated / r.reynolds < 0.98;
   return (
@@ -387,11 +401,14 @@ export function FlowPanel({ runs, onForget, prefs, setPrefs, flow: told, stale, 
             <p className="note small">{Math.round(s.speed * 3.6)} km/h, like {pace}{s.fluid === "air" && s.speed >= 34 && `. Mach ${(s.speed / SOUND).toFixed(2)}`}</p>
             {s.fluid === "air" && s.speed > 100 && <p className="note small">{s.speed / SOUND > 0.7 ? "Past Mach 0.7 shock waves form, which this tunnel does not model: the force numbers are held back." : "Above about Mach 0.3 air compresses: lift, pressure and pressure drag are corrected for it (Prandtl-Glauert)."}</p>}
           </div>
-          <Field label="Detail" hint={detail?.[2]}><SegmentedControl aria-label="Detail" size="sm" fullWidth value={String(s.cells)} onChange={(v) => set({ cells: +v })} options={DETAIL.map(([value, label]) => ({ value, label }))} /></Field>
+          <Field label="Detail" hint={detail?.[2]}><SegmentedControl aria-label="Detail" size="sm" fullWidth value={String(s.cells)} onChange={(v) => set({ cells: +v })} options={details.map(([value, label]) => ({ value, label }))} /></Field>
           <Switch size="sm" placement="end" label="Moving ground" description={up ? "Only when the air goes sideways" : "For things that drive: the floor moves with the air"} checked={s.ground && !up} disabled={up} onChange={(e) => set({ ground: e.target.checked })} />
           <Switch size="sm" placement="end" label="Run longer" description="Twice the time, for shapes whose drag keeps changing" checked={s.passes > 2} onChange={(e) => set({ passes: e.target.checked ? 4 : 2 })} />
+          <Switch size="sm" placement="end" label="Fast preview" description="Rougher, on the graphics chip: it leaves out the thin layer of slow air along the surface" checked={fast} onChange={(e) => onFast(e.target.checked)} />
+          {gaps > 1.5 && !spinners.length && <Notice level="warn">Air has to squeeze through narrow gaps in this model. They get finer cells, so the run takes about {Math.round(gaps)} times as long as usual. {s.cells > 20 ? "Quick detail shortens it." : ""}</Notice>}
         </Section>
 
+        <SpinSetup parts={parts} spinners={spinners} onChange={onSpin} />
         {run && (
           <Running title="Air is flowing" progress={k} since={began.current}>
             <Trace points={flow!.history} />
@@ -400,15 +417,17 @@ export function FlowPanel({ runs, onForget, prefs, setPrefs, flow: told, stale, 
         {r && (
           <Section id="flow-result" title="Result">
             {stale && <Notice level="warn">The model changed after this run. Run it again for current numbers.</Notice>}
-            <Result r={r} up={/z/.test(flow!.direction)} />
-            {!r.settled && s.passes <= 2 && <Notice level="warn" action={<button className="link" disabled={busy} onClick={() => { set({ passes: 4 }); onRun({ passes: 4 }); }}>Run longer</button>}>The drag was still changing at the end. Twice the time often settles it.</Notice>}
+            {flow!.device === "gpu" && <Notice level="warn">{r.device === "gpu" ? "This was a fast preview: the thin layer of slow air along the surface is left out, so read the figures as rough." : "The graphics chip could not take this run, so the processor did it. The notes under About this run say why."}</Notice>}
+            {still ? <Result r={r} up={/z/.test(flow!.direction)} /> : <p className="note">Every part turned, so there is no drag or lift of a still body to give.</p>}
+            {still && !r.settled && s.passes <= 2 && <Notice level="warn" action={<button className="link" disabled={busy} onClick={() => { set({ passes: 4 }); onRun({ passes: 4 }); }}>Run longer</button>}>The drag was still changing at the end. Twice the time often settles it.</Notice>}
             {rough && !noCd && <p className="note small">Best for comparing shapes. On its own, a slim shape shows more drag here than in real air.</p>}
-            <Button variant="secondary" icon={Icons.spark} onClick={onImprove} disabled={busy}>Ask the agent to lower it</Button>
+            {still && <Button variant="secondary" icon={Icons.spark} onClick={onImprove} disabled={busy}>Ask the agent to lower it</Button>}
           </Section>
         )}
+        {r && <SpinResult spun={r.spinners} withheld={held ?? []} />}
         {runs.length > 1 && !run && <Section id="runs" title="Compare runs" extra={<button className="link quiet" onClick={onForget}>Clear</button>}><Compare runs={runs} /></Section>}
         {!!flow?.field && <Section id="flow-show" title="In the view"><View look={look} /></Section>}
-        {r && n && <Section id="flow-history" title="Forces over time" closed><History flow={flow!} n={n} /></Section>}
+        {r && n && still && <Section id="flow-history" title="Forces over time" closed><History flow={flow!} n={n} /></Section>}
         {r && n && <Section id="flow-measure" title="Measure" closed><Measure rev={flow!.field} n={n} look={look} /></Section>}
         <Section id="flow-sweep" title="Sweep and polar" closed><Sweep s={s} sweep={flow?.sweep} busy={busy || run || sweeping} onStop={onStop} /></Section>
         {r && <Section id="flow-files" title="Export" closed><Files polar={!!flow?.sweep?.table?.rows.length} /></Section>}

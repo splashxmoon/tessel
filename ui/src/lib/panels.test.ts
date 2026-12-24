@@ -39,11 +39,11 @@ test("motion shows its joints, peaks and collisions, and holds back what it cann
 });
 
 test("each part that spins has its thrust, torque and power", async () => {
-  says(await draw("SpinParts", "SpinSetup", { ...off, parts: [{ name: "propeller", centre: [0, 0, 10] }], spinners: sample.spinners }), "propeller at 9,000 rpm");
-  says(await draw("SpinParts", "SpinResult", { spun: sample.spun, withheld: [] }), "9,000 rpm", "3.21 N", "0.0520 N m", "49.0 W", "Power it needs", "Mach 0.31");
+  says(await draw("SpinParts", "SpinSetup", { ...off, parts: [{ name: "propeller", centre: [0, 0, 10], thin: [0, 0, 1] }], spinners: sample.spinners }), "propeller at 9,000 rpm");
+  says(await draw("SpinParts", "SpinResult", { spun: sample.spun, withheld: [] }), "9,000 rpm", "3.21 N", "0.0520 N m", "49.0 W", "Power it needs", "Mach 0.31", "100 mN, 0 N, 3.21 N");
   says(await draw("SpinParts", "SpinResult", { spun: [{ ...sample.spun[0], power_w: -12 }], withheld: [] }), "Power from the air", "12.0 W");
-  const h = await draw("SpinParts", "SpinResult", { spun: sample.spun, withheld: ["thrust_n: shock waves form"] });
-  says(h, "Thrust withheld", "Shock waves form.");
+  const h = await draw("SpinParts", "SpinResult", { spun: sample.spun, withheld: ["thrust_n of propeller: shock waves form", "torque_nm of other: not this one"] });
+  says(h, "Thrust withheld", "Shock waves form.", "0.0520 N m");
   never(h, "3.21");
 });
 

@@ -76,6 +76,7 @@ struct Flow {
     error: Option<String>,
     /// What was asked of the tunnel, and the shape it was asked about.
     settings: Option<cfd::Settings>,
+    blow: simulate::Blow,
     mesh: Option<Arc<Mesh>>,
     /// A series of runs for a polar, which a single run leaves alone.
     sweep: flowdata::Sweeping,
@@ -535,7 +536,18 @@ impl App {
             }
             "slice" => self.start_slice(a),
             "slice_stop" => Ok(json!(lock(&self.slice_stop).store(true, Ordering::Relaxed))),
-            "flow" => self.start_flow(arg(a, "settings")?),
+            "flow" => {
+                let s: cfd::Settings = arg(a, "settings")?;
+                self.start_flow(
+                    s,
+                    serde_json::from_value(a.clone()).map_err(|e| e.to_string())?,
+                )
+            }
+            // How many times as long narrow gaps make a run, before it.
+            "flow_ahead" => Ok(json!(cfd::gap_work(
+                &self.model()?.mesh,
+                &arg(a, "settings")?
+            )?)),
             "flow_stop" => Ok(json!(lock(&self.flow_stop).store(true, Ordering::Relaxed))),
             "flow_sweep" => self.start_sweep(arg(a, "settings")?, arg(a, "sweep")?),
             // Probes, the wake, the surface and files: all read the last run.
@@ -890,8 +902,9 @@ impl App {
 
     fn run_flow(
         &self,
-        mesh: &Mesh,
+        m: &Model,
         s: &cfd::Settings,
+        blow: &simulate::Blow,
         stop: &Arc<AtomicBool>,
     ) -> Result<cfd::Report, String> {
         {
@@ -902,14 +915,15 @@ impl App {
                 field_rev: rev,
                 direction: s.direction.clone(),
                 settings: Some(s.clone()),
-                mesh: Some(Arc::new(mesh.clone())),
+                blow: blow.clone(),
+                mesh: Some(Arc::new(m.mesh.clone())),
                 sweep,
                 ..Default::default()
             };
         }
         let mine = || Arc::ptr_eq(stop, &lock(&self.flow_stop));
         let r = guard(|| {
-            cfd::run(mesh, s, stop, &|p, field, history| {
+            simulate::blow(m, s, blow, stop, &|p, field, history| {
                 if !mine() {
                     return;
                 }
@@ -943,13 +957,17 @@ impl App {
         }
     }
 
-    fn start_flow(self: &Arc<Self>, s: cfd::Settings) -> Result<Value, String> {
+    fn start_flow(
+        self: &Arc<Self>,
+        s: cfd::Settings,
+        blow: simulate::Blow,
+    ) -> Result<Value, String> {
         let m = self.model()?;
         let stop = renew(&self.flow_stop);
         lock(&self.flow).running = true;
         let app = self.clone();
         std::thread::spawn(move || {
-            let _ = app.run_flow(&m.mesh, &s, &stop);
+            let _ = app.run_flow(&m, &s, &blow, &stop);
         });
         Ok(Value::Null)
     }
@@ -963,6 +981,9 @@ impl App {
             );
         }
         let f = lock(&self.flow);
+        if !f.blow.spinners.is_empty() {
+            return Err("The last wind tunnel run had parts turning in it, and their pressures cannot be added here. Run it once with nothing turning.".into());
+        }
         let same = f.mesh.as_ref().is_some_and(|k| k.verts == m.mesh.verts);
         match (&f.field, &f.report, &f.settings) {
             (Some(field), Some(r), Some(s)) if same && !f.running => {
@@ -1374,7 +1395,7 @@ impl App {
                 (f.report.as_ref().zip(f.settings.as_ref())).map(|(r, s)| flowdata::numbers(r, s));
             json!({"running": f.running, "progress": f.progress, "history": f.history, "field": f.field_rev,
                    "report": f.report, "error": f.error, "direction": f.direction,
-                   "settings": f.settings, "numbers": numbers, "sweep": f.sweep})
+                   "settings": f.settings, "spinners": f.blow.spinners, "device": f.blow.device, "numbers": numbers, "sweep": f.sweep})
         };
         let stress = {
             let now = (
@@ -1711,7 +1732,7 @@ impl Workshop for Shop<'_> {
         let m = lock(&self.built)
             .clone()
             .map_or_else(|| self.app.model(), Ok)?;
-        let (s, sweep) = air_test(settings, &m.mesh)?;
+        let (s, blow, sweep) = air_test(settings, &m.mesh)?;
         self.share(&self.app.flow_stop);
         if let Some(sw) = sweep {
             return flowdata::sweep(&m.mesh, &s, &sw, self.cancel, &|p, table| {
@@ -1726,7 +1747,7 @@ impl Workshop for Shop<'_> {
             .map(|t| flowdata::describe_table(&t));
         }
         self.app
-            .run_flow(&m.mesh, &s, self.cancel)
+            .run_flow(&m, &s, &blow, self.cancel)
             .map(|r| told_flow(&r, &s))
     }
 
@@ -2033,13 +2054,13 @@ impl Workshop for Bench {
     fn flow(&self, settings: &str) -> Result<String, String> {
         let g = lock(&self.0);
         let m = g.as_ref().ok_or("Build a model first.")?;
-        let (ask, sweep) = air_test(settings, &m.mesh)?;
+        let (ask, blow, sweep) = air_test(settings, &m.mesh)?;
         let stop = AtomicBool::new(false);
         if let Some(sw) = sweep {
             return flowdata::sweep(&m.mesh, &ask, &sw, &stop, &|_, _| {})
                 .map(|t| flowdata::describe_table(&t));
         }
-        cfd::run(&m.mesh, &ask, &stop, &|_, _, _| {}).map(|(r, _)| told_flow(&r, &ask))
+        simulate::blow(m, &ask, &blow, &stop, &|_, _, _| {}).map(|(r, _)| told_flow(&r, &ask))
     }
     fn stress(&self, settings: &str) -> Result<String, String> {
         let g = lock(&self.0);
@@ -2080,17 +2101,18 @@ fn stress_ask(settings: &str) -> Result<stressdata::Ask, String> {
 
 /// What an agent is told about a run: the figures the window shows.
 fn told_flow(r: &cfd::Report, s: &cfd::Settings) -> String {
+    let spun = simulate::told_spun(r);
     // The second lot is worked out from the first, so it goes when any of it does.
     if ["cd", "cl", "cs", "cm", "ld"]
         .iter()
         .any(|f| held_back(r, f).is_some())
     {
         return format!(
-            "{}\nThe coefficients and forces worked out from the withheld figures are withheld too.",
+            "{}\nThe coefficients and forces worked out from the withheld figures are withheld too.{spun}",
             describe_flow(r)
         );
     }
-    format!("{}\n{}", describe_flow(r), flowdata::describe(r, s))
+    format!("{}\n{}{spun}", describe_flow(r), flowdata::describe(r, s))
 }
 
 /// An agent's wind-tunnel request, with as many cells as this shape needs,
@@ -2099,8 +2121,9 @@ fn told_flow(r: &cfd::Report, s: &cfd::Settings) -> String {
 fn air_test(
     settings: &str,
     mesh: &Mesh,
-) -> Result<(cfd::Settings, Option<flowdata::Sweep>), String> {
+) -> Result<(cfd::Settings, simulate::Blow, Option<flowdata::Sweep>), String> {
     #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
     struct Ask {
         direction: String,
         speed: f64,
@@ -2110,15 +2133,30 @@ fn air_test(
         ground: bool,
         #[serde(default)]
         sweep: Option<flowdata::Sweep>,
+        #[serde(default)]
+        spinners: Vec<cfd::Spinner>,
+        /// Cells along the longest side, instead of what suits the shape.
+        cells: Option<u32>,
+        #[serde(default)]
+        fast: bool,
     }
     let a: Ask =
         serde_json::from_str(settings).map_err(|e| format!("those settings are not right: {e}"))?;
     let sweep = a.sweep;
+    if sweep.is_some() && (a.fast || !a.spinners.is_empty()) {
+        return Err("A sweep runs with nothing turning and without fast. Ask for one run at a time instead.".into());
+    }
+    let blow = simulate::Blow {
+        spinners: a.spinners,
+        device: if a.fast { "gpu" } else { "" }.into(),
+    };
     let s = cfd::Settings {
         cells: if cfg!(test) {
             12
         } else {
-            cfd::suggested_cells(mesh, &a.direction)
+            a.cells
+                .unwrap_or_else(|| cfd::suggested_cells(mesh, &a.direction))
+                .clamp(8, 160)
         },
         direction: a.direction,
         speed: a.speed,
@@ -2130,7 +2168,7 @@ fn air_test(
         ground: a.ground,
         passes: 2.0,
     };
-    Ok((s, sweep))
+    Ok((s, blow, sweep))
 }
 
 #[cfg(test)]

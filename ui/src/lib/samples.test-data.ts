@@ -16,7 +16,7 @@ export const motion: MotionState = {
   },
 };
 export const spinners: Spinner[] = [{ name: "propeller", axis: [0, 0, 1], centre_mm: [0, 0, 10], rpm: -9000, inertia_kg_m2: null }];
-export const spun: Spun[] = [{ name: "propeller", rpm: -9000, thrust_n: 3.21, torque_nm: 0.052, power_w: 49, tip_mach: 0.31, history: [[0, 0, 0, -9000], [0.01, 3, 0.05, -9000], [0.02, 3.21, 0.052, -9000]] }];
+export const spun: Spun[] = [{ name: "propeller", rpm: -9000, thrust_n: 3.21, force_n: [0.1, 0, 3.21], torque_nm: 0.052, power_w: 49, tip_mach: 0.31, history: [[0, 0, 0, -9000], [0.01, 3, 0.05, -9000], [0.02, 3.21, 0.052, -9000]] }];
 
 export const report: EngineReport = {
   thrust_n: 78, fuel_kg_s: 0.0033, sfc_kg_n_h: 0.152, shaft_power_w: null, electric_power_w: null, rpm: 117000, thermal_efficiency: 0.09, propulsive_efficiency: 0,

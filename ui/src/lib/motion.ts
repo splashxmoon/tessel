@@ -97,7 +97,7 @@ export class Player implements Mover {
 
 /** A part that turns in the wind, as agreed with the wind tunnel. */
 export type Spinner = { name: string; axis: Vec3; centre_mm: Vec3; rpm: number; inertia_kg_m2: number | null };
-export type Spun = { name: string; rpm: number; thrust_n: number; torque_nm: number; power_w: number; tip_mach: number; history: [number, number, number, number][] };
+export type Spun = { name: string; rpm: number; thrust_n: number; /** The whole push of the air on it along the model's x, y and z. */ force_n: Vec3; torque_nm: number; power_w: number; tip_mach: number; history: [number, number, number, number][] };
 
 /** A pose that turns a part about an axis through a point. Right-handed, radians. */
 export function turned(axis: Vec3, centre: Vec3, angle: number): Pose {
