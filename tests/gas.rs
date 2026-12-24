@@ -136,14 +136,365 @@ fn nozzle(outlet: f64, cells: u32) -> Settings {
     }
 }
 
+/// Mass flow of the choked throat, 10 mm in radius.
+fn choked() -> f64 {
+    let throat = std::f64::consts::PI * 1e-4;
+    5e5 * throat / (500.0f64 * R).sqrt() * G.sqrt() * (1.2f64).powf(-3.0)
+}
+
+fn settled(r: &Report) {
+    assert!(r.converged && r.withheld.is_empty(), "{:?}", r.withheld);
+    assert!(r.mass_error.abs() < 1e-3, "mass {}", r.mass_error);
+}
+
 #[test]
 fn a_nozzle_chokes_and_goes_supersonic() {
     let (r, _) = go("nozzle", NOZZLE, &nozzle(2e4, 160));
-    let throat = std::f64::consts::PI * 1e-4;
-    let choked = 5e5 * throat / (500.0f64 * R).sqrt() * G.sqrt() * (1.2f64).powf(-3.0);
     let m = solve(1.0, 5.0, |m| 2.0 - area_ratio(m));
-    near("mass flow", r.mass_in_kg_s, choked, 0.02);
+    near("mass flow", r.mass_in_kg_s, choked(), 0.02);
     near("exit Mach", r.exit_mach, m, 0.02);
-    near("total pressure", r.total_pressure_out_pa, 5e5, 0.02);
-    assert!(r.converged && r.withheld.is_empty());
+    near("total pressure kept", r.total_pressure_out_pa, 5e5, 0.02);
+    // Gross thrust from the exact exit state.
+    let t = 500.0 / (1.0 + 0.2 * m * m);
+    let p = 5e5 * (t / 500.0f64).powf(3.5);
+    let area = 2.0 * std::f64::consts::PI * 1e-4;
+    let thrust = choked() * m * (G * R * t).sqrt() + (p - 101_325.0) * area;
+    near("thrust", r.thrust_n, thrust, 0.02);
+    settled(&r);
+}
+
+/// The back pressure that puts a shock where the area is 1.5 times the
+/// throat's, in the widening part.
+#[test]
+fn a_shock_stands_in_the_nozzle() {
+    let before = solve(1.0, 5.0, |m| 1.5 - area_ratio(m));
+    let loss = shock_loss(before);
+    // Behind the shock the throat that would choke the flow is larger.
+    let m = solve(0.01, 1.0, |m| area_ratio(m) - 2.0 * loss);
+    let back = 5e5 * loss * (1.0 + 0.2 * m * m).powf(-3.5);
+    let (r, _) = go("nozzle with shock", NOZZLE, &nozzle(back, 160));
+    near("mass flow", r.mass_in_kg_s, choked(), 0.02);
+    near("exit Mach", r.exit_mach, m, 0.03);
+    near(
+        "total pressure left",
+        r.total_pressure_out_pa / 5e5,
+        loss,
+        0.02,
+    );
+    // The shape reaches 1.5 throats halfway along the widening, x = 130.
+    let peak = r
+        .stations
+        .iter()
+        .max_by(|a, b| a.mach.total_cmp(&b.mach))
+        .unwrap();
+    let place = r
+        .stations
+        .iter()
+        .find(|s| s.at_mm > peak.at_mm && s.mach < 1.0)
+        .unwrap();
+    near("shock position", place.at_mm, 130.0, 0.03);
+    settled(&r);
+}
+
+/// Heat added to subsonic flow in a straight duct, by Rayleigh's relations.
+#[test]
+fn heat_speeds_up_flow_in_a_duct() {
+    let power = 40e3;
+    let s = Settings {
+        kind: "duct".into(),
+        cells: 80,
+        inlet: Inlet {
+            total_pressure_pa: 2e5,
+            total_temperature_k: 400.0,
+            ..Inlet::default()
+        },
+        outlet_pressure_pa: 1.7e5,
+        heat: vec![Heat {
+            zone: Zone {
+                centre_mm: [0.0, 0.0, 10.0],
+                axis: [1.0, 0.0, 0.0],
+                radius_mm: 30.0,
+                hub_mm: 0.0,
+                length_mm: 60.0,
+            },
+            power_w: power,
+        }],
+        ..textbook()
+    };
+    let (r, _) = go("rayleigh", "box(200, 20, 20)", &s);
+    let cp = 3.5 * R;
+    let m1 = r.stations[2].mach;
+    let t2 = 400.0 + power / (r.mass_in_kg_s * cp);
+    near("total temperature", r.total_temperature_out_k, t2, 0.005);
+    let k = |m: f64| 1.0 + G * m * m;
+    let heat = |m: f64| 2.4 * m * m * (2.0 + 0.4 * m * m) / (k(m) * k(m));
+    let m2 = solve(m1, 1.0, |m| t2 / 400.0 * heat(m1) - heat(m));
+    println!("  inlet Mach {m1:.3}");
+    near("exit Mach", r.exit_mach, m2, 0.01);
+    near(
+        "inlet pressure",
+        r.stations[2].pressure_pa,
+        1.7e5 * k(m2) / k(m1),
+        0.01,
+    );
+    let total = |m: f64| (1.0 + 0.2 * m * m).powf(3.5);
+    let ratio = k(m1) / k(m2) * total(m2) / total(m1);
+    near("total pressure", r.total_pressure_out_pa / 2e5, ratio, 0.01);
+    near("heat", r.heat_w, power, 1e-9);
+    settled(&r);
+}
+
+/// A compressor stage: the work asked for turns up as total temperature, and
+/// the pressure ratio and efficiency hold together.
+#[test]
+fn a_disc_does_its_work() {
+    let zone = Zone {
+        centre_mm: [0.0, 0.0, 10.0],
+        axis: [1.0, 0.0, 0.0],
+        radius_mm: 30.0,
+        hub_mm: 0.0,
+        length_mm: 20.0,
+    };
+    let mut s = Settings {
+        kind: "duct".into(),
+        cells: 80,
+        inlet: Inlet {
+            total_pressure_pa: 1e5,
+            total_temperature_k: 300.0,
+            ..Inlet::default()
+        },
+        outlet_pressure_pa: 1.4e5,
+        discs: vec![Disc {
+            zone,
+            pressure_ratio: Some(1.5),
+            efficiency: 0.9,
+            ..Disc::default()
+        }],
+        ..textbook()
+    };
+    let (r, _) = go("compressor", "box(200, 20, 20)", &s);
+    let t2 = 300.0 * 1.5f64.powf(1.0 / 3.5 / 0.9);
+    near("total temperature", r.total_temperature_out_k, t2, 0.005);
+    near(
+        "pressure ratio",
+        r.total_pressure_out_pa / r.total_pressure_in_pa,
+        1.5,
+        0.01,
+    );
+    let work = r.mass_in_kg_s * 3.5 * R * (r.total_temperature_out_k - 300.0);
+    near("power", r.disc_power_w, work, 0.005);
+    settled(&r);
+
+    // A turbine taking 40 kJ/kg at 85%.
+    s.inlet.total_pressure_pa = 2e5;
+    s.inlet.total_temperature_k = 900.0;
+    s.outlet_pressure_pa = 1.3e5;
+    s.discs[0].pressure_ratio = None;
+    s.discs[0].work_j_kg = Some(-40e3);
+    s.discs[0].efficiency = 0.85;
+    let (r, _) = go("turbine", "box(200, 20, 20)", &s);
+    let t2 = 900.0 - 40e3 / (3.5 * R);
+    near("total temperature", r.total_temperature_out_k, t2, 0.005);
+    let ratio = (t2 / 900.0).powf(3.5 / 0.85);
+    near("pressure ratio", r.total_pressure_out_pa / 2e5, ratio, 0.01);
+    settled(&r);
+}
+
+/// Real air heated hard: the temperature must follow the tables, not a
+/// constant heat capacity.
+#[test]
+fn hot_air_takes_more_heat() {
+    let s = Settings {
+        kind: "duct".into(),
+        cells: 80,
+        inlet: Inlet {
+            total_pressure_pa: 10e5,
+            total_temperature_k: 700.0,
+            mass_flow_kg_s: Some(0.3),
+            ..Inlet::default()
+        },
+        outlet_pressure_pa: 9e5,
+        heat: vec![Heat {
+            zone: Zone {
+                centre_mm: [0.0, 0.0, 10.0],
+                radius_mm: 30.0,
+                length_mm: 60.0,
+                ..Zone::default()
+            },
+            power_w: 285e3,
+        }],
+        ..Settings::default()
+    };
+    let (r, _) = go("burner", "box(200, 20, 20)", &s);
+    near("mass flow", r.mass_in_kg_s, 0.3, 1e-3);
+    // Enthalpy of air in the ideal-gas tables (Keenan and Kaye, as in
+    // Cengel, A-17): 713.27 kJ/kg at 700 K, 1635.97 at 1500, 1757.57 at 1600.
+    let h: f64 = 713.27 + 950.0;
+    let t = 1500.0 + 100.0 * (h - 1635.97) / (1757.57 - 1635.97);
+    near("temperature", r.total_temperature_out_k, t, 0.005);
+    settled(&r);
+}
+
+/// The value of the pressure over that ahead on a line across the field.
+fn sample(f: &Field, x: [f64; 3]) -> usize {
+    let g = &f.flow;
+    let i: [usize; 3] = std::array::from_fn(|k| {
+        (((x[k] - g.origin[k] as f64) / g.cell as f64)
+            .round()
+            .max(0.0) as usize)
+            .min(g.dims[k] - 1)
+    });
+    i[0] + g.dims[0] * (i[1] + g.dims[1] * i[2])
+}
+
+/// Mach 2 up a ramp of 15 degrees: shock at 45.34 degrees, pressure 2.195
+/// times that ahead and Mach 1.446 behind (NACA report 1135).
+#[test]
+fn an_oblique_shock_on_a_wedge() {
+    let s = Settings {
+        kind: "duct".into(),
+        cells: 110,
+        inlet: Inlet {
+            total_pressure_pa: 1e5 * 7.824,
+            total_temperature_k: 300.0 * 1.8,
+            mach: Some(2.0),
+            ..Inlet::default()
+        },
+        outlet_pressure_pa: 1e4,
+        ..textbook()
+    };
+    // Short enough for the shock to leave through the outlet: thrown back by
+    // the roof it would turn into a normal shock that walks up the duct.
+    let ramp = "polygon([[0, 0], [30, 0], [110, 21.4359], [110, 100], [0, 100]]).extrude(6)";
+    let (r, f) = go("wedge", ramp, &s);
+    for x in [60.0, 80.0, 100.0] {
+        let floor = (x - 30.0) * 15f64.to_radians().tan();
+        let on = sample(&f, [x, floor + 4.0, 3.0]);
+        near(
+            "pressure on the ramp",
+            f.pressure_pa[on] as f64 / 1e5,
+            2.1947,
+            0.01,
+        );
+        near("Mach on the ramp", f.mach[on] as f64, 1.4457, 0.01);
+    }
+    // Where the pressure is halfway up, at two places along the shock.
+    let shock = |x: f64| {
+        let p = |y: f64| f.pressure_pa[sample(&f, [x, y, 3.0])] as f64;
+        let mut y = 99.0;
+        while p(y) < 1.6e5 {
+            y -= 0.05;
+        }
+        y
+    };
+    let angle = ((shock(100.0) - shock(50.0)) / 50.0).atan().to_degrees();
+    near("shock angle", angle, 45.344, 0.02);
+    settled(&r);
+}
+
+/// Pressure coefficient on a cone and the angle of its shock, by integrating
+/// the equation of Taylor and Maccoll from the shock to the surface.
+fn cone(mach: f64, half_angle: f64) -> (f64, f64) {
+    let shoot = |b: f64| -> (f64, f64, f64) {
+        // Behind an oblique shock at angle b, speeds over the largest.
+        let mn = mach * b.sin();
+        let turn =
+            (2.0 / b.tan() * (mn * mn - 1.0) / (mach * mach * (G + (2.0 * b).cos()) + 2.0)).atan();
+        let m2 = ((1.0 + 0.2 * mn * mn) / (G * mn * mn - 0.2)).sqrt() / (b - turn).sin();
+        let v = (1.0 + 5.0 / (m2 * m2)).powf(-0.5);
+        let (mut r, mut t) = (v * (b - turn).cos(), -v * (b - turn).sin());
+        let mut a = b;
+        let d = -1e-5;
+        let slope = |a: f64, r: f64, t: f64| {
+            let k = 0.2 * (1.0 - r * r - t * t);
+            (t, (t * t * r - k * (2.0 * r + t / a.tan())) / (k - t * t))
+        };
+        while t < 0.0 && a > 0.01 {
+            let (r1, t1) = slope(a, r, t);
+            let (r2, t2) = slope(a + 0.5 * d, r + 0.5 * d * r1, t + 0.5 * d * t1);
+            r += d * r2;
+            t += d * t2;
+            a += d;
+        }
+        (a, r, mn)
+    };
+    let b = solve((1.0 / mach).asin() + 1e-4, 1.2, |b| half_angle - shoot(b).0);
+    let (_, v, mn) = shoot(b);
+    let m2 = 5.0 * v * v / (1.0 - v * v);
+    let total = shock_loss(mn);
+    let p = total * ((1.0 + 0.2 * mach * mach) / (1.0 + 0.2 * m2)).powf(3.5);
+    ((p - 1.0) / (0.7 * mach * mach), b)
+}
+
+fn supersonic(mach: f64, cells: u32) -> Settings {
+    Settings {
+        speed: mach * (G * R * 288.15).sqrt(),
+        cells,
+        ..textbook()
+    }
+}
+
+/// A cone of 15 degrees half angle at Mach 2, against Taylor and Maccoll.
+#[test]
+#[ignore = "about a minute"]
+fn a_supersonic_cone() {
+    let (cp, wave) = cone(2.0, 15f64.to_radians());
+    println!(
+        "Taylor and Maccoll: cp {cp:.4}, shock {:.2} degrees",
+        wave.to_degrees()
+    );
+    let (r, f) = go(
+        "cone",
+        "cone(26.795, 0, 100).rotate(0, -90, 0)",
+        &supersonic(2.0, 96),
+    );
+    // The point is at x = -100, the base at x = 0.
+    let mut sum = 0.0;
+    let mut n = 0.0;
+    for x in [-60.0, -50.0, -40.0, -30.0] {
+        for a in 0..8 {
+            let a = a as f64 * 0.785 + 0.2;
+            let d = (x + 100.0) * 15f64.to_radians().tan() + 1.5;
+            sum += f.flow.data[sample(&f, [x, d * a.cos(), d * a.sin()])][3] as f64;
+            n += 1.0;
+        }
+    }
+    near("pressure on the cone", sum / n, cp, 0.03);
+    // The strongest slope along a line outwards marks the shock.
+    let shock = |x: f64| {
+        let p = |y: f64| f.flow.data[sample(&f, [x, y, 0.3])][3] as f64;
+        (100..700)
+            .map(|i| i as f64 * 0.1)
+            .max_by(|a, b| (p(a - 1.5) - p(a + 1.5)).total_cmp(&(p(b - 1.5) - p(b + 1.5))))
+            .unwrap()
+    };
+    let angle = ((shock(-20.0) - shock(-60.0)) / 40.0).atan();
+    near("shock angle", angle, wave, 0.06);
+    settled(&r);
+}
+
+/// Distance of the bow shock from a sphere, against Billig's fit to
+/// measurements, 0.143 radii times exp(3.24 / M^2).
+#[test]
+#[ignore = "about a minute"]
+fn a_bow_shock_stands_off_a_sphere() {
+    for mach in [2.0, 3.0] {
+        let (r, f) = go("sphere", "sphere(10)", &supersonic(mach, 64));
+        let p = |x: f64| f.pressure_pa[sample(&f, [x, 0.0, 0.0])] as f64 / 101_325.0;
+        let behind = 1.0 + 7.0 / 6.0 * (mach * mach - 1.0);
+        let mut x = -30.0;
+        while p(x) < 0.5 * (1.0 + behind) {
+            x += 0.02;
+        }
+        near(
+            "stand-off over radius",
+            -(x + 10.0) / 10.0,
+            0.143 * (3.24 / (mach * mach)).exp(),
+            0.1,
+        );
+        // The pressure where the air stops (Rayleigh's Pitot formula).
+        let pitot = shock_loss(mach) * (1.0 + 0.2 * mach * mach).powf(3.5);
+        near("stagnation pressure", p(-10.3), pitot, 0.03);
+        println!("  drag {:.3}", r.cd);
+    }
 }

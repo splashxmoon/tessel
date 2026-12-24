@@ -241,6 +241,9 @@ pub struct Report {
     pub converged: bool,
     /// The same as `converged`, under the wind tunnel's name.
     pub settled: bool,
+    /// How far the drag, or the push of the stream leaving a duct, still
+    /// moved over the last 100 steps, over its mean.
+    pub unsteadiness: f64,
     /// By how many powers of ten the imbalance in the cells fell.
     pub residual_drop: f64,
     pub mass_in_kg_s: f64,
@@ -812,7 +815,8 @@ pub fn run(
     let q = 0.5 * far.rho * speed * speed;
     let ref_area = s.ref_area_mm2.map_or(area, |a| a * 1e-6);
     let mut history: Vec<[f32; 2]> = Vec::new();
-    let most = if s.steps > 0 { s.steps } else { 3000 };
+    let mut watched: Vec<[f32; 2]> = Vec::new();
+    let most = if s.steps > 0 { s.steps } else { 4000 };
     // Rounds of finding the flow and dividing cells where it changes most.
     let rounds = if duct { 0 } else { s.adapt.min(6) };
     let mut state = start;
@@ -825,7 +829,11 @@ pub fn run(
         let limit = if last { most } else { (most / 4).min(150) };
         let mut worst: f64 = 0.0;
         let mut cfl: f64 = if round == 0 { 1.0 } else { 5.0 };
-        let mut best = f64::MAX;
+        // The longest step allowed: shorter once the flow is seen to circle
+        // round its steady state without getting there.
+        let mut top = CFL;
+        let mut earlier = f64::MAX;
+        let mut at_freeze = 0.0;
         for step in 0..limit {
             if cancel.load(Ordering::Relaxed) {
                 return Err("Cancelled.".into());
@@ -838,12 +846,26 @@ pub fn run(
             if step > 5 {
                 worst = worst.max(still);
             }
-            best = best.min(still);
+            if step >= 300 && step % 50 == 0 {
+                if !solver.frozen && wander(&watched, 100) < 2e-3 {
+                    solver.frozen = true;
+                    at_freeze = still;
+                } else if solver.frozen && still > 2.0 * at_freeze {
+                    // Too early: the flow was still on the move.
+                    solver.frozen = false;
+                }
+            }
+            if step % 250 == 249 {
+                if still > 0.5 * earlier && report.residual_drop < 3.0 {
+                    top = (0.6 * top).max(1.5);
+                }
+                earlier = still;
+            }
             let busy = solver.held as f64 / g.len() as f64;
             cfl = if busy > 1e-3 {
                 (cfl * 0.8).max(1.0)
             } else {
-                (cfl * 1.08).min(CFL)
+                (cfl * 1.08).min(top)
             };
             taken += 1;
             let value = if duct {
@@ -858,11 +880,18 @@ pub fn run(
                     / (q * ref_area)
             };
             history.push([taken as f32, value as f32]);
+            // The stream leaving a duct settles last.
+            watched.push(if duct {
+                [taken as f32, solver.leaving(Kind::Outlet)[1 + axis] as f32]
+            } else {
+                [taken as f32, value as f32]
+            });
             report.residual_drop = (worst / still).log10();
             if std::env::var("GAS_TALK").is_ok() && step % 50 == 0 {
                 eprintln!(
-                    "round {round} step {step} cells {} cfl {cfl:.0} still {still:.3e} drop {:.2} value {value:.5} held {}",
+                    "round {round} step {step} cells {} cfl {cfl:.0} {} still {still:.3e} drop {:.2} value {value:.5} held {}",
                     g.len(),
+                    solver.frozen,
                     report.residual_drop,
                     solver.held
                 );
@@ -873,7 +902,7 @@ pub fn run(
                     .then(|| field(mesh, &room, &solver, axis, sign, &far, 100_000));
                 progress(share.min(0.99), f, &history);
             }
-            if last && step > 150 && report.residual_drop > 4.0 && wander(&history, 100) < 1e-3 {
+            if last && step > 150 && report.residual_drop > 3.0 && wander(&watched, 100) < 1e-3 {
                 break;
             }
         }
@@ -881,6 +910,7 @@ pub fn run(
             solver.refresh();
             report.steps = taken;
             report.history = std::mem::take(&mut history);
+            report.unsteadiness = wander(&watched, 100);
             finish(mesh, s, &room, &solver, axis, sign, &mut report);
             let f = field(mesh, &room, &solver, axis, sign, &far, 700_000);
             report.seconds = began.elapsed().as_secs_f64();
@@ -908,7 +938,7 @@ pub fn run(
 }
 
 /// The largest step in time, over what the fastest wave needs to cross a cell.
-const CFL: f64 = 30.0;
+const CFL: f64 = 20.0;
 
 /// How far the last `n` values lie apart, over their mean.
 fn wander(history: &[[f32; 2]], n: usize) -> f64 {
@@ -1236,7 +1266,7 @@ fn judge(s: &Settings, room: &Room, solver: &Solver, r: &mut Report) {
     let duct = s.kind == "duct";
     let g = solver.g;
     if s.tube.is_none() {
-        let calm = wander(&r.history, 100);
+        let calm = r.unsteadiness;
         r.converged = r.history.len() > 100
             && r.residual_drop > 2.0
             && calm < 0.01
@@ -1245,7 +1275,7 @@ fn judge(s: &Settings, room: &Room, solver: &Solver, r: &mut Report) {
         if !r.converged {
             let why = format!(
                 "the run has not converged: over its last 100 steps the {} still moved by {:.1}%, and the imbalance fell by {:.1} powers of ten",
-                if duct { "mass flow" } else { "drag" },
+                if duct { "stream leaving" } else { "drag" },
                 calm * 100.0,
                 r.residual_drop
             );

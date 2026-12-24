@@ -181,7 +181,9 @@ pub fn outlet(air: &Air, s: &State, out: [f64; 3], p: f64) -> State {
     // Let out no faster than sound: past that the opening is choked and its
     // pressure stays above the one outside.
     let choked = (c - un) * 2.0 / (air.gamma(s.t) + 1.0);
-    let more = ((s.p - p) / (s.rho * c)).min(choked);
+    // Only part of the way to `p` at once: a wave running out is then mostly
+    // let go instead of sent back, and the pressure inside still ends at `p`.
+    let more = (0.3 * (s.p - p) / (s.rho * c)).min(choked);
     let pb = (s.p - more * s.rho * c).max(0.05 * s.p);
     let rho = (s.rho + (pb - s.p) / (c * c)).max(0.05 * s.rho);
     State {

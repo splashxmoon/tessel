@@ -12,6 +12,8 @@ type P = [f64; 3];
 /// Cells handed to a thread at a time. The implicit sweeps depend on it, so
 /// it is fixed: a run gives the same answer on every computer.
 const BLOCK: usize = 2048;
+/// Sweeps over the cells per implicit step, forwards and backwards in turn.
+const SWEEPS: usize = 4;
 
 /// A cell's share in a marked region.
 pub struct Share {
@@ -78,8 +80,13 @@ pub struct Solver<'a> {
     step: Vec<Kept>,
     inverse: Vec<[f64; 6]>,
     pub skin: Option<Skin>,
+    /// The largest jump in pressure around each cell.
+    jump: Vec<f64>,
     /// Second order on.
     pub sharp: bool,
+    /// Holds the limiter and the shock sensor as they are. Both switch back
+    /// and forth in a shock that has found its place, and keep it from rest.
+    pub frozen: bool,
     /// Cells whose last step had to be cut short.
     pub held: usize,
 }
@@ -155,7 +162,9 @@ impl<'a> Solver<'a> {
             step: vec![[0.0; 5]; n],
             inverse,
             skin,
+            jump: vec![0.0; n],
             sharp: true,
+            frozen: false,
             held: 0,
         }
     }
@@ -180,7 +189,7 @@ impl<'a> Solver<'a> {
 
     fn slopes(&mut self) {
         let (g, now, inverse) = (self.g, &self.now, &self.inverse);
-        let air = &self.case.air;
+        let (air, frozen) = (&self.case.air, self.frozen);
         self.slope
             .par_iter_mut()
             .zip(&mut self.limit)
@@ -212,6 +221,9 @@ impl<'a> Solver<'a> {
                         m[4] * r[0] + m[5] * r[1] + m[2] * r[2],
                     ];
                 }
+                if frozen {
+                    return;
+                }
                 let sound = air.sound(now[i].t);
                 let small = [q[0], sound, sound, sound, q[4]].map(|v| 0.01 * v);
                 let mut l = [1.0f64; 5];
@@ -235,21 +247,23 @@ impl<'a> Solver<'a> {
         if self.sharp || self.skin.is_some() {
             self.slopes();
         }
-        let (g, me) = (self.g, &*self);
-        // How large the largest jump in pressure around each cell is.
-        let jump: Vec<f64> = (0..g.len())
-            .into_par_iter()
-            .with_min_len(512)
-            .map(|i| {
-                let p = me.now[i].p;
-                around(g, i)
-                    .map(|(j, _, _)| {
-                        let o = me.now[j].p;
-                        (o - p).abs() / o.min(p)
-                    })
-                    .fold(0.0, f64::max)
-            })
-            .collect();
+        let g = self.g;
+        if !self.frozen {
+            let now = &self.now;
+            self.jump
+                .par_iter_mut()
+                .enumerate()
+                .with_min_len(512)
+                .for_each(|(i, jump)| {
+                    let p = now[i].p;
+                    *jump = around(g, i)
+                        .map(|(j, _, _)| {
+                            let o = now[j].p;
+                            (o - p).abs() / o.min(p)
+                        })
+                        .fold(0.0, f64::max);
+                });
+        }
         let mut flux = std::mem::take(&mut self.flux);
         let mut wave = std::mem::take(&mut self.wave);
         let mut out = std::mem::take(&mut self.out);
@@ -262,7 +276,7 @@ impl<'a> Solver<'a> {
             .with_min_len(512)
             .for_each(|((flux, wave), f)| {
                 let (a, b, axis) = (f.a as usize, f.b as usize, f.axis as usize);
-                let shock = ((jump[a].max(jump[b]) - 0.25) * 2.0).clamp(0.0, 1.0);
+                let shock = ((me.jump[a].max(me.jump[b]) - 0.25) * 2.0).clamp(0.0, 1.0);
                 let (l, r) = (me.seen(a, f.centre), me.seen(b, f.centre));
                 *flux = hllc(air, &l, &r, axis, shock).map(|v| v * f.area);
                 let (sa, sb) = (&me.now[a], &me.now[b]);
@@ -313,7 +327,9 @@ impl<'a> Solver<'a> {
                     Kind::Outlet => through(air, &outlet(air, &s, unit, me.case.outlet_p), e.area),
                 };
                 let s = &me.now[i];
-                *wave = (dot(s.u, unit).abs() + air.sound(s.t)) * size
+                // Twice what a face would add: the ends and walls answer
+                // to the gas next to them, which the sweeps do not see.
+                *wave = 2.0 * (dot(s.u, unit).abs() + air.sound(s.t)) * size
                     + me.skin.as_ref().map_or(0.0, |k| k.stiff[n]);
             });
         let mut gain = std::mem::take(&mut self.gain);
@@ -454,7 +470,7 @@ impl<'a> Solver<'a> {
             .zip(&diagonal)
             .map(|(g, d)| g.map(|v| v * d))
             .collect();
-        for pass in 0..3 {
+        for pass in 0..SWEEPS {
             let old = step.clone();
             step.par_chunks_mut(BLOCK)
                 .enumerate()
