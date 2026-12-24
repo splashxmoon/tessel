@@ -14,6 +14,7 @@ pub mod flowdata;
 pub mod inspect;
 pub mod live;
 pub mod mesh;
+pub mod motion;
 pub mod print;
 pub mod raster;
 pub mod script;
