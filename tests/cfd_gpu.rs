@@ -252,8 +252,8 @@ fn the_cpu_takes_over() {
     assert!(bad.err().unwrap().contains("abacus"));
 }
 
-/// One case at the cells asked for, for the table in the last lines of the
-/// module's description:
+/// One case at the cells asked for, for the table in the description of
+/// `src/cfd/gpu.rs`:
 /// CASE=cube CELLS=120 BITS=32 cargo test --release --test cfd_gpu -- --ignored --nocapture finer
 #[test]
 #[ignore = "slow: one row of a table"]

@@ -16,6 +16,33 @@
 //!   drawn in between and a run can be stopped at once.
 //! - What this machine's chip cannot do, or a run that fails here, goes to
 //!   the CPU, and the notes say so.
+//! - Numbers are 32-bit. 16-bit ones run 1.6 to 1.8 times as fast, but the
+//!   error they bring grows with the grid: 0.14 % of a sphere's drag at a
+//!   Reynolds number of 100 with 24 cells across it, 0.7 % with 48.
+//!
+//! What finer grids do to the drag of known shapes, by cells across the body
+//! (`finer` in `tests/cfd_gpu.rs`, three passes, most not yet settled):
+//!
+//! | shape                 | drag at so many cells                          | known |
+//! |-----------------------|------------------------------------------------|-------|
+//! | plate across the flow | 30: 1.04, 60: 1.12, 100: 1.10                  | 1.17  |
+//! | cube                  | 40: 0.94, 110: 1.09                            | 1.05  |
+//! | sphere, Re 10 000     | 32: 0.450, 64: 0.442, 100: 0.443               | 0.41  |
+//! | Ahmed body, 25 deg    | 96: 0.440, 180: 0.379, 300: 0.370              | 0.285 |
+//! | Ahmed body, 35 deg    | 96: 0.443, 180: 0.375, 300: 0.369              | 0.26  |
+//! | spheroid              | 96: 0.110, 192: 0.131, 300: 0.158              | 0.1   |
+//! | NACA 0012, 4 deg      | 120: 0.031, 180: 0.029, 240: 0.030, 320: 0.026 | 0.020 |
+//! | NACA 2412, 8 deg      | 120: 0.073, 180: 0.054, 240: 0.060, 320: 0.062 | 0.047 |
+//!
+//! So cells alone help a blunt car at first and then stop helping, and they
+//! do not mend slender bodies: the spheroid moves away from what is known.
+//! The lift of the wings does not settle either: 0.33, 0.38, 0.44 and 0.43
+//! for the NACA 2412, where 0.37 is known. The layer at the wall, still too
+//! thin for these grids, is the likely reason.
+//!
+//! Shapes with sharp edges also have a ceiling: a cube runs with 200 cells
+//! across it, but with 220 the sudden start makes the flow unstable, on the
+//! CPU at the same moment as here. A sphere runs with 360, 129 million cells.
 
 mod memory;
 mod shader;
