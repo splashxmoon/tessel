@@ -6,7 +6,7 @@ import { fileURLToPath } from "node:url";
 import { createElement, type ComponentType } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { createServer } from "vite";
-import { inputs, lineOf, surgeWords } from "./engine.ts";
+import { lineOf, surgeWords } from "./engine.ts";
 import { Player } from "./motion.ts";
 import * as sample from "./samples.test-data.ts";
 
@@ -47,13 +47,17 @@ test("each part that spins has its thrust, torque and power", async () => {
 test("the engine shows its stations, warnings and where each input came from", async () => {
   const all = { ...off, engine: sample.engine, at: sample.engine.at };
   const h = await draw("EnginePanel", "EnginePanel", all);
-  says(h, "78.00 N", "3.30 g/s", "Pressure, kPa", "210", "Temperature, °C", "650", "After the compressor", "The turbine runs near its heat limit.", "Close to stalling", "Could not run at 30% throttle: the compressor stalls.", "2 measured, 1 given, 1 assumed.");
+  says(h, "78.00 N", "3.30 g/s", "Pressure, kPa", "210", "Temperature, °C", "650", "After the compressor", "The turbine runs near its heat limit.", "Close to stalling", "Could not run at 30% throttle: the compressor stalls.", "1 measured, 1 given, 1 assumed.", "1 of its 3 inputs is a usual value", "The compressor map is a generic one.", "6.00%", "about 120 m/s");
   never(h, "Shaft power", "NaN", "undefined");
   const held = { ...sample.engine, report: { ...sample.report, withheld: ["thrust_n: the nozzle is not closed", "total_k: no fuel is known", "surge_margin: no compressor map"] } };
   const w = await draw("EnginePanel", "EnginePanel", { ...all, engine: held });
   says(w, "Thrust withheld", "The nozzle is not closed.", "Temperature withheld", "Withheld: no compressor map");
   never(w, "78.00 N", "650", "Close to stalling", "6.00%");
-  assert.deepEqual(inputs(sample.engine.engine).map((v) => [v.name, v.from]), [["compressor, tip diameter", "measured"], ["wheel, blades", "measured"], ["turbine inlet", "given"], ["burner, efficiency", "assumed"]]);
+  // An electric fan burns nothing, may not know its speed, and has turbine-free rows.
+  const fan = { ...sample.engine, report: { ...sample.report, fuel_kg_s: null, sfc_kg_n_h: null, rpm: null, electric_power_w: 1500, surge_margin: null, rows: [{ ...sample.report.rows[0], diffusion: null }], withheld: ["rpm: the shaft speed is not known"] } };
+  const f = await draw("EnginePanel", "EnginePanel", { ...all, engine: fan });
+  says(f, "78.00 N", "1.50 kW", "Withheld: the shaft speed is not known");
+  never(f, "turns a minute", "NaN", "null", "Fuel for its thrust", "Burned each second");
   assert.deepEqual(lineOf(sample.engine.line, () => false).points, [[60, 31], [100, 78]]);
   assert.equal(surgeWords(-0.01).level, "bad");
 });

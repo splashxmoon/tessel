@@ -1,6 +1,6 @@
 /** Made-up results in the agreed shapes, for the tests alone. Nothing the app loads may import this. */
 import type { MotionState, Pose, Spinner, Spun } from "./motion";
-import type { EngineReport, EngineState, Value } from "./engine";
+import type { EngineReport, EngineState } from "./engine";
 
 const times = Array.from({ length: 121 }, (_, i) => i / 60), wave = (k: number, by = 1) => times.map((t) => Math.sin(t * Math.PI) * k * by);
 const pose = (a: number): Pose => [0, 0, 0, 0, 0, Math.sin(a / 2), Math.cos(a / 2)];
@@ -18,16 +18,15 @@ export const motion: MotionState = {
 export const spinners: Spinner[] = [{ name: "propeller", axis: [0, 0, 1], centre_mm: [0, 0, 10], rpm: -9000, inertia_kg_m2: null }];
 export const spun: Spun[] = [{ name: "propeller", rpm: -9000, thrust_n: 3.21, torque_nm: 0.052, power_w: 49, tip_mach: 0.31, history: [[0, 0, 0, -9000], [0.01, 3, 0.05, -9000], [0.02, 3.21, 0.052, -9000]] }];
 
-const v = (value: number, unit: string, from: Value["from"]): Value => ({ value, unit, from });
 export const report: EngineReport = {
-  thrust_n: 78, fuel_kg_s: 0.0033, sfc_kg_n_h: 0.152, shaft_power_w: null, rpm: 117000, thermal_efficiency: 0.09, propulsive_efficiency: 0,
-  stations: [["Intake", 100, 288, 120, 0.23], ["After the compressor", 210, 375, 90, 0.23], ["After burning", 195, 923, 60, 0.233], ["After the turbine", 130, 850, 180, 0.233], ["Nozzle", 128, 850, 340, 0.233]].map(([name, total_kpa, total_k, speed_m_s, kg_s]) => ({ name, total_kpa, total_k, speed_m_s, kg_s }) as EngineReport["stations"][number]),
-  rows: [{ name: "Compressor wheel", kind: "centrifugal", loading: 0.7, flow: 0.3, diffusion: 0.65, tip_mach: 1.12, efficiency: 0.74 }],
-  surge_margin: 0.06, warnings: ["The turbine runs near its heat limit."], assumed: ["Burner pressure loss of 6%, usual for this size."], notes: [], withheld: [],
+  thrust_n: 78, fuel_kg_s: 0.0033, sfc_kg_n_h: 0.152, shaft_power_w: null, electric_power_w: null, rpm: 117000, thermal_efficiency: 0.09, propulsive_efficiency: 0,
+  stations: [["Intake", 100, 288, 120, 0.23], ["After the compressor", 210, 375, 90, 0.23], ["After burning", 195, 923, 60, 0.233], ["After the turbine", 130, 850, 180, 0.233], ["Nozzle", 128, 850, 340, 0.233]].map(([name, total_kpa, total_k, speed_m_s, kg_s]) => ({ name, total_kpa, total_k, speed_m_s, kg_s, speed_from: "assumed" }) as EngineReport["stations"][number]),
+  rows: [{ name: "Compressor wheel", kind: "centrifugal", loading: 0.7, flow: 0.3, diffusion: 0.65, tip_mach: 1.12, efficiency: 0.74, warnings: [] }],
+  surge_margin: 6, warnings: ["The turbine runs near its heat limit."], notes: ["the compressor map is a generic one"],
+  inputs: [{ name: "impeller", what: "impeller diameter", value: 66, unit: "mm", from: "measured" }, { name: "turbine_inlet", what: "gas temperature into the turbine", value: 923, unit: "K", from: "given" }, { name: "burner_efficiency", what: "share of the fuel that burns", value: 0.95, unit: "", from: "assumed" }], withheld: [],
 };
 export const engine: EngineState = {
   running: false, error: null, at: { altitude_m: 0, mach: 0, throttle: 1 }, report,
-  engine: { compressor: { tip_diameter_mm: v(66, "mm", "measured"), stages: [{ name: "wheel", blades: v(12, "", "measured") }] }, turbine_inlet_k: v(923, "K", "given"), burner: { efficiency: v(0.95, "", "assumed") } },
   line: { points: [0.3, 0.6, 1].map((throttle) => ({ altitude_m: 0, mach: 0, throttle })), reports: [{ Err: "the compressor stalls." }, { Ok: { ...report, thrust_n: 31 } }, { Ok: report }] },
 };
 export const modes = { hz: [212, 640, 1310], notes: [], withheld: [], seconds: 4 };
