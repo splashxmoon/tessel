@@ -1,6 +1,6 @@
 /** Made-up results in the agreed shapes, for the tests alone. Nothing the app loads may import this. */
 import type { MotionState, Pose, Spinner, Spun } from "./motion";
-import type { EngineReport, EngineState } from "./engine";
+import type { EngineAnswer, EngineReport, EngineState } from "./engine";
 
 const times = Array.from({ length: 121 }, (_, i) => i / 60), wave = (k: number, by = 1) => times.map((t) => Math.sin(t * Math.PI) * k * by);
 const pose = (a: number): Pose => [0, 0, 0, 0, 0, Math.sin(a / 2), Math.cos(a / 2)];
@@ -25,8 +25,10 @@ export const report: EngineReport = {
   surge_margin: 6, warnings: ["The turbine runs near its heat limit."], notes: ["the compressor map is a generic one"],
   inputs: [{ name: "impeller", what: "impeller diameter", value: 66, unit: "mm", from: "measured" }, { name: "turbine_inlet", what: "gas temperature into the turbine", value: 923, unit: "K", from: "given" }, { name: "burner_efficiency", what: "share of the fuel that burns", value: 0.95, unit: "", from: "assumed" }], withheld: [],
 };
-export const engine: EngineState = {
-  running: false, error: null, at: { altitude_m: 0, mach: 0, throttle: 1 }, report,
+export const engine: Extract<EngineState, EngineAnswer> = {
+  running: false, error: null, kind: "turbojet", technology: "hobby", away: false,
+  limits: ["Fuel burn came out 21% too low for one engine.", "Away from its design point it was never compared.", "An estimate on paper."],
+  takes: [{ name: "burner_efficiency", unit: "", lo: 0.5, hi: 1, what: "share of the fuel that burns" }, { name: "bleed", unit: "", lo: 0, hi: 0.3, what: "" }], at: { altitude_m: 0, mach: 0, throttle: 1 }, report,
   line: { points: [0.3, 0.6, 1].map((throttle) => ({ altitude_m: 0, mach: 0, throttle })), reports: [{ Err: "the compressor stalls." }, { Ok: { ...report, thrust_n: 31 } }, { Ok: report }] },
 };
 export const modes = { hz: [212, 640, 1310], notes: [], withheld: [], seconds: 4 };

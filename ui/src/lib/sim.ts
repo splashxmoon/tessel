@@ -8,13 +8,14 @@ import { area, type Spot } from "./spots.ts";
 export const TESTS = [
   { id: "motion", label: "Motion", about: "How its parts move, and what each motor must give" },
   { id: "flow", label: "Airflow", about: "How hard air or water pushes on it" },
+  { id: "engine", label: "Engine", about: "What a jet engine or ducted fan gives, from the shape of its parts" },
   { id: "stress", label: "Stress", about: "Whether it holds, and how far it bends" },
 ] as const;
 export type TestId = (typeof TESTS)[number]["id"];
 export const isTest = (mode: string): mode is TestId => TESTS.some((t) => t.id === mode);
 
 /** The tests the core runs one way: started, stopped and told of alike. Not all have a place of their own above. */
-export type SimId = "motion";
+export type SimId = "motion" | "engine";
 /** How one stands. Its report is long, so it is fetched once for every `rev`. */
 export type SimPoll = { running: boolean; progress: number; error: string | null; rev: number; done: boolean; /** Whether the answer is about the model on show. */ fits: boolean; ask: unknown };
 

@@ -26,7 +26,7 @@ const DRAWINGS = [
 const EFFORTS = [["", "Model default", "What the model does by itself."], ["low", "Low", "Quick, for small changes."], ["medium", "Medium", "Everyday parts."], ["high", "High", "Parts that fit together."], ["xhigh", "Extra high", "Mechanisms and assemblies. Plans slowly; checks at High."], ["max", "Max", "Slowest, and uses the most. Checks at High."]];
 
 /** A picture for each thing the agent does. */
-const STEPS: Record<string, ReactNode> = { Build: Icons.cube, Draw: Icons.pen, Airflow: Icons.wind, Motion: Icons.turn, Stress: Icons.bed, Inspect: Icons.eye, Download: Icons.save, Files: Icons.save, "Search the web": Icons.search, "Read a page": Icons.globe, "Use a skill": Icons.book };
+const STEPS: Record<string, ReactNode> = { Build: Icons.cube, Draw: Icons.pen, Airflow: Icons.wind, Motion: Icons.turn, Engine: Icons.around, Stress: Icons.bed, Inspect: Icons.eye, Download: Icons.save, Files: Icons.save, "Search the web": Icons.search, "Read a page": Icons.globe, "Use a skill": Icons.book };
 
 /** Something worth asking for next: a few words, and the whole request. */
 export type Idea = { label: string; ask: string };

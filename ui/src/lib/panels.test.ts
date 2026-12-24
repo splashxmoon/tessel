@@ -48,10 +48,14 @@ test("each part that spins has its thrust, torque and power", async () => {
 });
 
 test("the engine shows its stations, warnings and where each input came from", async () => {
-  const all = { ...off, engine: sample.engine, at: sample.engine.at };
+  const all = { ...off, engine: sample.engine, at: sample.engine.at, setup: { axis: "", technology: "", inputs: { bleed: 0.02 } }, onSetup() {} };
   const h = await draw("EnginePanel", "EnginePanel", all);
   says(h, "78.00 N", "3.30 g/s", "Pressure, kPa", "210", "Temperature, °C", "650", "After the compressor", "The turbine runs near its heat limit.", "Close to stalling", "Could not run at 30% throttle: the compressor stalls.", "1 measured, 1 given, 1 assumed.", "1 of its 3 inputs is a usual value", "The compressor map is a generic one.", "6.00%", "about 120 m/s");
   never(h, "Shaft power", "NaN", "undefined");
+  // How it did against real engines is always there, and off its design point it warns.
+  says(h, "Fuel burn came out 21% too low", "never compared", "An estimate on paper.", "Bleed given: 0.02");
+  const warned = (s: string) => s.indexOf("Away from its design point") < s.indexOf("Pressure, kPa");
+  assert.ok(warned(await draw("EnginePanel", "EnginePanel", { ...all, engine: { ...sample.engine, away: true } })));
   const held = { ...sample.engine, report: { ...sample.report, withheld: ["thrust_n: the nozzle is not closed", "total_k: no fuel is known", "surge_margin: no compressor map"] } };
   const w = await draw("EnginePanel", "EnginePanel", { ...all, engine: held });
   says(w, "Thrust withheld", "The nozzle is not closed.", "Temperature withheld", "Withheld: no compressor map");

@@ -18,7 +18,7 @@ import { catches, type Spot } from "./spots";
 
 /** Draft is flat and draws itself; the 3D view waits behind it. */
 type Hit = { p: THREE.Vector3; /** The same place on the part as it was built, before it was moved for show. */ own?: THREE.Vector3; i: number; x: number; y: number; t: number; far: number; line?: THREE.LineSegments };
-export type Mode = "draft" | "design" | "print" | "flow" | "stress" | "motion";
+export type Mode = "draft" | "design" | "print" | "flow" | "stress" | "motion" | "engine";
 export type Look = "edges" | "plain" | "xray" | "wire";
 export type Axis = "x" | "y" | "z";
 /** The handles on a chosen part: move, turn or scale it. */
