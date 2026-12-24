@@ -12,13 +12,15 @@ export type Target =
   | { kind: "part"; stmt: Stmt; name: string; expr: string; color: string | null }
   | { kind: "final"; stmt: Stmt; expr: string }
   /** Made in a loop or a function: changed after the fact, with `redo(…)` at the end of the script. */
-  | { kind: "late"; stmt: Stmt | null; name: string; nth: number; expr: string; color: string | null };
+  | { kind: "late"; stmt: Stmt | null; name: string; nth: number; expr: string; color: string | null }
+  /** Still being made, in a model that is rolled back: the variable `name`, changed by a step of its own. */
+  | { kind: "var"; stmt: Stmt; name: string; expr: string };
 export type Found = { ok: true; target: Target } | { ok: false; why: string };
 
 const OPS = "+-*/%&|^<>=!?,";
 
 /** Skips a comment or a string at `i`; returns where it ends, or -1 when there is none. */
-function skip(s: string, i: number): number {
+export function skip(s: string, i: number): number {
   const c = s[i];
   if (c === "/" && s[i + 1] === "/") { const n = s.indexOf("\n", i); return n < 0 ? s.length : n; }
   if (c === "/" && s[i + 1] === "*") { const n = s.indexOf("*/", i + 2); return n < 0 ? s.length : n + 2; }
@@ -89,7 +91,7 @@ function args(s: string): string[] {
 }
 
 /** The matching closing bracket for the one at `open`. */
-function shut(s: string, open: number): number {
+export function shut(s: string, open: number): number {
   let depth = 0;
   for (let i = open; i < s.length; i++) {
     const e = skip(s, i);
@@ -128,10 +130,18 @@ function finalExpr(list: Stmt[]): Stmt | null {
   return last && !last.semi && !KEYWORDS.test(last.text) && !/^\/\//.test(last.text) ? last : null;
 }
 
+/** Ends the name of something unfinished in a rolled-back model; the core writes it. */
+export const UNDONE = "…";
 /** Finds where part number `i` of the built model is made. */
 export function locate(src: string, names: string[], i: number): Found {
   const list = statements(src), name = names[i];
   if (name === undefined) return { ok: false, why: "There is no such part." };
+  if (name.endsWith(UNDONE)) {
+    const v = name.slice(0, -1), last = list.at(-1), m = last?.semi ? last.text.match(new RegExp(`^(?:let\\s+)?${v}\\s*=(?!=)\\s*`)) : null;
+    if (names.filter((n) => n === name).length > 1) return { ok: false, why: `This is one of several in "${v}". Change the step that makes them, or roll forward first.` };
+    const end = src.length;
+    return { ok: true, target: m ? { kind: "var", stmt: last!, name: v, expr: last!.text.slice(m[0].length).replace(/\s*;$/, "") } : { kind: "var", stmt: { start: end, end, text: "", semi: true }, name: v, expr: v } };
+  }
   const calls = list.map((s) => ({ s, p: partCall(s) })).filter((x) => x.p && x.p.name === name);
   const same = names.map((n, j) => [n, j] as const).filter(([n]) => n === name).map(([, j]) => j);
   const k = same.indexOf(i);
@@ -256,6 +266,11 @@ const splice = (src: string, st: Stmt, text: string) => src.slice(0, st.start) +
 /** The target written back with a new expression, name or colour. */
 export function rewrite(src: string, t: Target, change: { expr?: string; name?: string; color?: string | null }): string {
   const expr = change.expr ?? t.expr;
+  if (t.kind === "var") {
+    // Its name and colour come with a later step.
+    if (change.expr === undefined) return src;
+    return t.stmt.text ? splice(src, t.stmt, `${t.stmt.text.slice(0, t.stmt.text.indexOf("=") + 1)} ${expr.trim()};`) : append(src, `${t.name} = ${expr.trim()};`);
+  }
   if (t.kind === "late") {
     const color = change.color !== undefined ? change.color : t.color;
     let out = src;
@@ -274,6 +289,7 @@ export function rewrite(src: string, t: Target, change: { expr?: string; name?: 
 /** Takes the statement out, with the line it stood on when nothing else is there. */
 export function remove(src: string, t: Target): string {
   if (t.kind === "late") return append(src, `drop_part(${quote(t.name)}, ${t.nth});`);
+  if (t.kind === "var") return src;
   let a = t.stmt.start, b = t.stmt.end;
   const lineStart = src.lastIndexOf("\n", a - 1) + 1, rest = src.indexOf("\n", b);
   const lineEnd = rest < 0 ? src.length : rest;
@@ -324,6 +340,7 @@ export function duplicate(src: string, names: string[], i: number, expr: (e: str
     const r = room(src, names);
     return insert(r.src, r.at, write(label, expr(t.expr), null));
   }
+  if (t.kind === "var") return append(src, write(label.replace(UNDONE, ""), expr(t.name), null));
   if (t.kind === "late") return append(src, write(label, expr(`made(${quote(t.name)}, ${t.nth})`), t.color));
   return insert(src, t.stmt.end, write(label, expr(t.expr), t.color));
 }
@@ -350,6 +367,7 @@ export function combine(src: string, names: string[], picks: number[], how: Comb
   const bad = found.find((f) => !f.ok);
   if (bad && !bad.ok) return { why: bad.why };
   const ts = found.map((f) => (f as { target: Target }).target);
+  if (ts.some((t) => t.kind === "var")) return { why: "Some of these are still being made. Roll forward to combine finished parts, or join them in the script." };
   if (ts.some((t) => t.kind === "late")) {
     // Some are only there once their loop has run, so this happens after it.
     const sign = { join: " + ", cut: " - ", overlap: " & " }[how];

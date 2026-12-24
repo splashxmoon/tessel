@@ -8,6 +8,7 @@ import type { Check, ModelInfo, Param, Poll } from "@/lib/api";
 import { length } from "@/lib/overlay";
 import type { Unit } from "@/lib/viewport";
 import { Editor } from "./Editor";
+import { History } from "./History";
 import { Icons } from "./icons";
 import { Making } from "./Making";
 import { Measured } from "./Measured";
@@ -16,11 +17,12 @@ import { Slider } from "./Slider";
 import type { Tools } from "./Tools";
 
 export type Tab = "sizes" | "script" | "versions" | "help";
-export type Version = { src: string; label: string; at: number; thumb?: string };
+export type Version = { src: string; label: string; at: number; thumb?: string; /** Where the model was rolled back to, if it was. */ cut?: number | null };
 type Props = {
   tab: Tab; setTab: (t: Tab) => void;
   model: ModelInfo | null; check: Check | null; material: string; density: number;
-  script: string; error: string | null; locked: boolean; language: string;
+  script: string; /** What is built, when the model is rolled back. */ shown: string; cut: number | null; onRoll: (cut: number | null) => void; onHistory: (src: string, label: string) => void; say: (t: string, bad?: boolean) => void;
+  error: string | null; locked: boolean; language: string;
   /** The sizes as they were when the model was opened. */
   base: Record<string, number>;
   /** The chosen parts; `add` keeps the others chosen. */
@@ -89,7 +91,8 @@ export function DesignPanel(p: Props) {
               {!p.sel.length && !locked && <p className="note small">Click a part here or in the view to move it. ⇧‑click to choose more than one, right‑click for the rest.</p>}
             </Section>
           )}
-          {model && !error && <Making t={p.tools} script={script} sel={p.sel} locked={locked} onScript={p.onRow} />}
+          <History script={script} cut={p.cut} error={error} locked={locked} part={p.sel.length === 1 ? model?.parts[p.sel[0]]?.name ?? null : null} onChange={p.onHistory} onRoll={p.onRoll} onShow={p.onRow} onFix={p.onFix} say={p.say} />
+          {model && !error && <Making t={p.tools} script={p.shown} sel={p.sel} locked={locked} onScript={p.onRow} />}
           {model && size && (
             <Section id="facts" title="Measures">
               <dl className="facts">

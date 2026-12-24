@@ -21,11 +21,12 @@ import { Edge, Palette, Shortcuts, type Action } from "@/components/Shell";
 import { ChosenBar, CommandLine, Ribbon, ToolBar, useTools, type Tools } from "@/components/Tools";
 import { TOOLS } from "@/lib/tools";
 import { LayerBar, LiveBar, LOOKS, ViewBar, type Eyes } from "@/components/ViewBar";
-import { pivot } from "@/lib/edits";
+import { pivot, UNDONE } from "@/lib/edits";
+import { carryCut } from "@/lib/history";
 import { usePlate } from "@/lib/plate";
 import { askOf, heldBack, isTest, missing, TESTS, type TestId } from "@/lib/sim";
 import { stressStore } from "@/lib/stressview";
-import { bin, call, DEFAULTS, inApp, keep, openUrl, recall, pickOpen, pickSave, reveal, tone, type Account, type Attached, type ChatItem, type Check, type ModelInfo, type Param, type Poll, type Prefs, type Skill, type Start } from "@/lib/api";
+import { bin, bytes, call, DEFAULTS, inApp, keep, openUrl, recall, pickOpen, pickSave, reveal, tone, type Account, type Attached, type ChatItem, type Check, type ModelInfo, type Param, type Poll, type Prefs, type Skill, type Start } from "@/lib/api";
 import { Viewport, type Camera, type From, type Handle, type Mode, type Unit } from "@/lib/viewport";
 import type { DropdownMenuItem } from "@/components/ui/dropdown-menu";
 import { blank, COMMANDS, Engine, type Doc } from "@/draft/commands.ts";
@@ -69,6 +70,8 @@ export function App() {
   const [down, setDown] = useState<string | null>(null);
   const [mode, setMode] = useState<Mode>("design");
   const [script, setScript] = useState("");
+  /** Where the model is rolled back to in the script, or null for all of it. The script itself is never touched by it. */
+  const [cut, setCut] = useState<number | null>(null);
   const [model, setModel] = useState<ModelInfo | null>(null);
   const [rev, setRev] = useState(0);
   const [error, setError] = useState<string | null>(null);
@@ -161,13 +164,15 @@ export function App() {
   const [tick, setTick] = useState(0);
   const building = useRef<{ busy: boolean; next: (() => void) | null }>({ busy: false, next: null });
   /** One build at a time; only the latest request waits its turn. */
-  const build = useCallback((src: string, opts: { set?: Record<string, number>; fit?: boolean; keep?: string; fresh?: boolean; back?: string } = {}) => {
+  const build = useCallback((src: string, opts: { set?: Record<string, number>; fit?: boolean; keep?: string; fresh?: boolean; back?: string; backCut?: number | null; /** Rolled back to here; left out, the whole script is built. */ cut?: number | null } = {}) => {
+    const upto = opts.cut ?? null;
+    setCut(upto);
     trying.current.id++;
     trying.current.next = null;
     const run = async () => {
       building.current.busy = true;
       try {
-        const r = await call<{ rev: number; model: ModelInfo }>("build", { script: src, set: opts.set ?? {} });
+        const r = await call<{ rev: number; model: ModelInfo }>("build", { script: src, set: opts.set ?? {}, ...(upto !== null && { upto: bytes(src.slice(0, upto)) }) });
         const data = await bin("mesh");
         view.current?.setModel(data, r.model.parts.map((p) => p.color), r.model.min, r.model.max, !!opts.fit);
         live.current.rev = r.rev;
@@ -190,7 +195,7 @@ export function App() {
         setLayers(0);
         view.current?.setPaths(null);
         if (opts.keep) {
-          const v: Version = { src, label: opts.keep, at: Date.now() };
+          const v: Version = { src, label: opts.keep, at: Date.now(), cut: upto };
           setPast((p) => {
             const now = p.list[p.at];
             if (now?.src === src) return p;
@@ -205,7 +210,7 @@ export function App() {
       } catch (e) {
         if (text(e) === "superseded") return;
         // A change made by hand that cannot be built is taken back.
-        if (opts.back !== undefined && live.current.script === src) { want.current = null; view.current?.endTrial(); setScript(opts.back); setTick((t) => t + 1); say(`That cannot be done here: ${text(e)}`, true); }
+        if (opts.back !== undefined && live.current.script === src) { want.current = null; view.current?.endTrial(); setScript(opts.back); setCut(opts.backCut ?? null); setTick((t) => t + 1); say(`That cannot be done here: ${text(e)}`, true); }
         else setError(text(e));
       } finally {
         building.current.busy = false;
@@ -217,14 +222,16 @@ export function App() {
     if (building.current.busy) building.current.next = run;
     else void run();
   }, [say]);
+  /** What the tools see: the script as far as it is built, and what comes after. */
+  const shown = cut === null ? script : script.slice(0, cut), rest = cut === null ? "" : script.slice(cut);
   /** What a tool in hand would make, on screen only. */
   const trying = useRef<{ id: number; busy: boolean; next: (() => void) | null }>({ id: 0, busy: false, next: null });
-  const trial = (src: string, done: (error: string | null) => void) => {
-    const id = ++trying.current.id;
+  const trial = (made: string, done: (error: string | null) => void) => {
+    const id = ++trying.current.id, src = made + rest;
     const run = async () => {
       trying.current.busy = true;
       try {
-        const m = await call<ModelInfo>("try", { script: src }), data = await bin("try");
+        const m = await call<ModelInfo>("try", { script: src, ...(rest && { upto: bytes(made) }) }), data = await bin("try");
         if (id === trying.current.id) { view.current?.setModel(data, m.parts.map((p) => p.color), m.min, m.max, false, true); done(null); }
       } catch (e) {
         if (id === trying.current.id && text(e) !== "superseded") { view.current?.endTrial(); done(text(e)); }
@@ -254,7 +261,7 @@ export function App() {
     if (baked === null) return say(`"${p.name}" is worked out in the script, so change it there.`, true);
     setScript(baked);
     const n = (v: number) => +v.toFixed(3);
-    build(baked, { keep: `${cap(p.name)} ${n(p.value)} → ${n(value)}` });
+    build(baked, { cut: carryCut(script, baked, cut), keep: `${cap(p.name)} ${n(p.value)} → ${n(value)}` });
   };
   const reset = async () => {
     let src = script;
@@ -263,18 +270,25 @@ export function App() {
     build(src, { keep: "Sizes reset" });
   };
   /** A control's change: into the script, built, and kept as a version. */
-  const change = (src: string, label: string, pick?: string[]) => {
+  const change = (src: string, label: string, pick?: string[], at = carryCut(script, src, cut)) => {
     if (src === script) return;
     want.current = pick ?? null;
     setScript(src);
-    build(src, { keep: label, back: error ? undefined : script });
+    build(src, { keep: label, back: error ? undefined : script, backCut: cut, cut: at });
   };
+  /** The same from a tool, which sees the script as far as it is built. */
+  const shape = (src: string, label: string, pick?: string[]) => {
+    if (src === shown) return cut === null ? undefined : say("That has to wait: it is still being made here. Roll forward first.", true);
+    change(src + rest, label, pick, cut === null ? null : src.length);
+  };
+  /** Builds the model up to a step, or all of it. The script stays as it is. */
+  const roll = (to: number | null) => { if (to !== cut || error) { setSelState([]); build(script, { cut: to }); } };
   const goTo = (at: number) => {
     const v = past.list[at];
     if (!v || at === past.at) return;
     setPast({ ...past, at });
     setScript(v.src);
-    build(v.src);
+    build(v.src, { cut: v.cut });
   };
   const travel = (d: number) => goTo(past.at + d);
 
@@ -515,6 +529,8 @@ export function App() {
     if (!to) return;
     await call("save", { path: to, kind, script, ...(mode === "print" && { plan: bed.plan, machine: prefs.machine }) });
     if (kind === "script") { setPath(to); setSaved(script); remember(to); }
+    // The script is always saved whole; everything else holds what is on show.
+    if (cut !== null && kind !== "script" && kind !== "png") return say(`Saved ${to.split("/").pop()}, without the steps that are rolled back. Roll forward to save the whole model.`, true, to);
     say(`Saved ${to.split("/").pop()}`, false, to);
   });
   const openScript = (src: string, name: string, at: string | null) => { load(src, `Opened ${name}`); setPath(at); setSaved(at ? src : null); if (mode === "draft") setMode("design"); };
@@ -593,9 +609,9 @@ export function App() {
   // ---- Changing parts by hand ----
 
   const edited = useRef(false);
-  const parts = useParts({ script, model, sel, hidden, locked, view: view.current, unit, say, setSel, setHidden: (l) => setHidden(l), setHandle, start: (id) => live.current.tools?.start(id),
-    change: (src, label, pick) => { edited.current = true; change(src, label, pick); } });
-  const tools = useTools({ script, model, rev, sel, hidden, locked, on: mode === "design", view: view.current, unit, snap, handle, change, trial, restore, setSel, say, act: (id) => acts[id]?.() });
+  const parts = useParts({ script: shown, model, sel, hidden, locked, view: view.current, unit, say, setSel, setHidden: (l) => setHidden(l), setHandle, start: (id) => live.current.tools?.start(id),
+    change: (src, label, pick) => { edited.current = true; shape(src, label, pick); } });
+  const tools = useTools({ script: shown, rest, model, rev, sel, hidden, locked, on: mode === "design", view: view.current, unit, snap, handle, change: shape, trial, restore, setSel, say, act: (id) => acts[id]?.() });
   live.current.tools = tools;
   const setSnap = (on: boolean) => setSnapState(on);
   // The handles stand on the chosen parts; a part turns and scales about where it was last moved to.
@@ -852,8 +868,8 @@ export function App() {
             say("Added front, top and right views. Edges behind the part show too.");
           })} />
       )}
-      {mode === "design" && sketchOn && model && <Sketching session={sketchOn.session} setSession={(session) => setSketchOn({ session })} script={script} names={model.parts.map((p) => p.name)} reach={Math.hypot(...[0, 1, 2].map((k) => Math.max(Math.abs(model.min[k]), Math.abs(model.max[k])) * 2))}
-        face={tools.spots.findLast((s) => s.kind === "face" && s.flat) ?? null} locked={locked} dark={dark} inset={space} say={say} onDraw={(n) => sketched(-1 - n)} onClose={() => setSketchOn(null)} onChange={(src, label, pick) => { setSketchOn(null); tools.setAim("part"); change(src, label, pick); }} />}
+      {mode === "design" && sketchOn && model && <Sketching session={sketchOn.session} setSession={(session) => setSketchOn({ session })} script={shown} names={model.parts.map((p) => p.name)} reach={Math.hypot(...[0, 1, 2].map((k) => Math.max(Math.abs(model.min[k]), Math.abs(model.max[k])) * 2))}
+        face={tools.spots.findLast((s) => s.kind === "face" && s.flat) ?? null} locked={locked} dark={dark} inset={space} say={say} onDraw={(n) => sketched(-1 - n)} onClose={() => setSketchOn(null)} onChange={(src, label, pick) => { setSketchOn(null); tools.setAim("part"); shape(src, label, pick); }} />}
       <div className="drag" data-tauri-drag-region />
       <nav className="top" data-tauri-drag-region="deep">
         <div className="top-start">
@@ -905,12 +921,12 @@ export function App() {
       {panels.showRight && <Edge side="right" width={right} min={wide ? 340 : 298} max={Math.min(760, vw - space.left - 460)} usual={wide ? PANELS.wide : PANELS.right} onWidth={(w, done) => { setSizing(!done); setPanels(wide ? { wide: w } : { right: w }, done); }} />}
 
       {panels.showRight && mode === "design" && (model || error) && (
-        <DesignPanel tab={tab} setTab={setTab} model={model} check={check} material={prefs.material} density={boot?.materials.find((m) => m.name === prefs.material)?.density ?? 1.24} script={script} error={error} locked={locked} language={boot?.language ?? ""} base={base}
+        <DesignPanel tab={tab} setTab={setTab} model={model} check={check} material={prefs.material} density={boot?.materials.find((m) => m.name === prefs.material)?.density ?? 1.24} script={script} shown={shown} cut={cut} onRoll={roll} onHistory={change} say={say} error={error} locked={locked} language={boot?.language ?? ""} base={base}
           sel={sel} hidden={hidden} onPick={(i, add) => setSelState((l) => (!(add || tools.tool?.need === "parts") ? (l.length === 1 && l[0] === i ? [] : [i]) : l.includes(i) ? l.filter((j) => j !== i) : [...l, i]))} onHidden={setHidden} onHover={(i) => view.current?.light(i)}
           partMenu={(list) => parts.menu(list)} onRename={(i) => parts.setAsk({ kind: "rename", list: [i] })} adds={parts.adds()} onRowMenu={(i, x, y) => live.current.menu(i, x, y)} unit={unit}
           versions={past.list} at={past.at} onVersion={goTo} live={locked ? poll?.chat.live ?? null : null} work={work} agent={live.current.name} tools={tools} row={row} onRow={(n) => { setRow(n); setTab("script"); }}
           onReset={() => void attempt(reset)} onFix={fix} onCopy={copy} onScript={edit} onCommit={commit}
-          onLive={(p, v) => { cancelAnimationFrame(drag.current); drag.current = requestAnimationFrame(() => build(script, { set: { [p.name]: v } })); }} />
+          onLive={(p, v) => { cancelAnimationFrame(drag.current); drag.current = requestAnimationFrame(() => build(script, { set: { [p.name]: v }, cut })); }} />
       )}
       {panels.showRight && mode === "print" && boot && (
         <PrintPanel bed={bed} prefs={prefs} setPrefs={setPrefs} machines={boot.machines} materials={boot.materials} poll={poll} printer={poll?.printer ?? boot.printer}
@@ -937,6 +953,7 @@ export function App() {
 
       {mode === "design" && <Ribbon t={tools} locked={locked || !model} />}
       <div className="tools" data-flat={flat || undefined}>
+        {cut !== null && !locked && <div className="float rolled" role="status"><i>{Icons.undo}</i><p><b>Rolled back.</b> {(model?.extra.rolled ?? "").replace(/^Rolled back: t/, "T").replace(/ out of this model$/, " out")}{mode === "design" ? "" : ", here too"}.</p><Button size="sm" variant="secondary" onClick={() => roll(null)}>Roll forward</Button></div>}
         {locked && poll && <LiveBar poll={poll} name={live.current.name} items={poll.chat.work?.id === poll.chat.id ? items : []} onStop={stop} />}
         {mode === "print" && layers > 0 && !locked && <LayerBar pieces={bed.solid} setPieces={bed.setSolid} layers={layers} layer={layer} height={poll?.slice.summary?.height ?? prefs.slice.layer} each={each[layer - 1]} setLayer={(n) => { setLayerState(n); view.current?.setLayer(n); }} />}
         {mode === "design" && !locked && model && (tools.tool ? <ToolBar key={tools.tool.id} t={tools} unit={unit} /> : (tools.chosen || tools.spots.length > 0) && <ChosenBar t={tools} unit={unit} handle={handle} setHandle={setHandle} drag={grab} onAsk={write} />)}

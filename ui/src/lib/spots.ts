@@ -1,14 +1,17 @@
 /** Faces and edges a person can point at, and what can be said about them. */
 export type V3 = [number, number, number];
 export type Spot = {
-  key: string; kind: "face" | "edge"; part: number;
-  /** A point on it, and the way it looks (a face) or runs (an edge). */
+  /** A plane or an axis of the script counts as a flat face or an edge of no part (-1). */
+  key: string; kind: "face" | "edge" | "corner"; part: number;
+  /** A point on it, and the way it looks (a face) or runs (an edge); up for a corner. */
   p: V3; n: V3;
   /** Triangle corners of a face, or the two ends of each piece of an edge. */
   pts: Float32Array;
   flat: boolean;
 };
 export type Circle = { mid: V3; r: number; axis: V3; whole: boolean };
+
+export { facts } from "./measure.ts";
 
 const sub = (a: V3, b: V3): V3 => [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
 const cross = (a: V3, b: V3): V3 => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
@@ -64,25 +67,6 @@ export function catches(edges: Float32Array, chains: Uint32Array): { p: V3; kind
       put(a, "corner"); put(b, "corner");
       if (!c) put([(a[0] + b[0]) / 2, (a[1] + b[1]) / 2, (a[2] + b[2]) / 2], "middle");
     }
-  }
-  return out;
-}
-
-/** What to say about the chosen faces and edges. */
-export function facts(l: Spot[]): { label: string; value: number; unit: "mm" | "mm²" | "°" }[] {
-  const out: { label: string; value: number; unit: "mm" | "mm²" | "°" }[] = [];
-  if (l.length === 1) {
-    const s = l[0];
-    if (s.kind === "face") return [{ label: "Area", value: area(s.pts), unit: "mm²" }];
-    const c = circle(s.pts);
-    return [{ label: "Length", value: run(s.pts), unit: "mm" }, ...(c ? [{ label: "Diameter", value: c.r * 2, unit: "mm" as const }] : [])];
-  }
-  if (l.every((s) => s.kind === "edge")) out.push({ label: "Length", value: l.reduce((n, s) => n + run(s.pts), 0), unit: "mm" });
-  else if (l.every((s) => s.kind === "face")) out.push({ label: "Area", value: l.reduce((n, s) => n + area(s.pts), 0), unit: "mm²" });
-  if (l.length === 2 && l.every((s) => s.kind === "face" && s.flat)) {
-    const [a, b] = l, c = Math.max(-1, Math.min(1, dot(a.n, b.n)));
-    if (Math.abs(c) > 0.9999) out.push({ label: "Apart", value: Math.abs(dot(sub(b.p, a.p), a.n)), unit: "mm" });
-    else out.push({ label: "Angle", value: 180 - (Math.acos(c) * 180) / Math.PI, unit: "°" });
   }
   return out;
 }

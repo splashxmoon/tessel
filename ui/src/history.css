@@ -1,0 +1,38 @@
+/* The steps that made the model, the roll-back bar, assemblies and configurations. */
+.history > li { position: relative; }
+.step-row { flex: 1 1 100%; min-width: 0; display: flex; align-items: center; border-radius: var(--r-2); }
+.history > li:not(.roll-bar):hover > .step-row { background: var(--hover); }
+.history > li[data-open] { background: var(--soft); }
+.history > li[data-open] .arg { background: var(--aui-surface); }
+.step-grip { position: absolute; left: -9px; top: 7px; width: 14px; height: 18px; display: grid; place-items: center; color: var(--aui-muted); opacity: 0; cursor: grab; touch-action: none; }
+.step-grip svg { width: 14px; height: 14px; }
+.history > li:hover .step-grip, .history > li[data-drag] .step-grip { opacity: 1; }
+.history > li[data-off] .making-row > :is(span, i) { opacity: 0.55; text-decoration: line-through; }
+.history > li[data-later] { opacity: 0.45; }
+.history > li[data-drag] { opacity: 0.6; }
+.history > li[data-drop]::before { content: ""; position: absolute; left: 4px; right: 4px; height: 2px; border-radius: 1px; background: var(--accent); z-index: 1; }
+.history > li[data-drop="before"]::before { top: -1px; }
+.history > li[data-drop="after"]::before { bottom: -1px; }
+.history > li[data-bad] { background: var(--bad-soft); }
+.history > li[data-bad] .making-row > i { color: var(--bad); }
+.history .making-row small { flex: 0 1 auto; max-width: 55%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.step-bad { flex-basis: 100%; padding: 0 var(--s-4) var(--s-4) 30px; display: grid; gap: var(--s-3); }
+.step-bad p { color: var(--bad); font-size: var(--t-2); line-height: 1.45; user-select: text; overflow-wrap: anywhere; }
+.step-bad > span { display: flex; flex-wrap: wrap; gap: var(--s-2); }
+.step-name { flex: 1; min-width: 0; height: var(--tool); margin: 1px 4px 1px 26px; border: 0; outline: none; border-radius: var(--tool-r); padding: 0 8px; background: var(--aui-surface); box-shadow: inset 0 0 0 1.5px var(--aui-focus); user-select: text; }
+.step-fields { flex-basis: 100%; min-width: 0; padding-bottom: var(--s-2); }
+.history .step-fields > .link { margin: 0 0 6px 30px; }
+.history .step-fields h4 { margin: 0; display: flex; align-items: center; justify-content: space-between; min-height: 24px; padding: 0 6px 0 30px; font-size: var(--t-2); font-weight: 550; color: var(--aui-muted); }
+.step-fields [data-off] h4 { text-decoration: line-through; }
+.step-fields [data-off] h4 button { text-decoration: none; }
+.roll-bar { height: 9px; }
+.roll-bar button { width: 100%; height: 9px; border: 0; background: none; padding: 0 6px; cursor: ns-resize; touch-action: none; display: grid; align-items: center; border-radius: var(--r-1); }
+.roll-bar i { height: 2px; border-radius: 1px; background: var(--aui-border-strong); transition: background var(--fast); }
+.roll-bar button:hover i { height: 3px; }
+.roll-bar[data-on] i { height: 3px; background: var(--accent); }
+.note[data-bad] { color: var(--bad); }
+
+.rolled { display: flex; align-items: center; gap: var(--s-4); padding: var(--s-2) var(--s-2) var(--s-2) var(--s-5); font-size: var(--t-2); }
+.rolled i { display: grid; color: var(--accent); }
+.rolled i svg { width: 16px; height: 16px; }
+.rolled b { font-weight: 600; }

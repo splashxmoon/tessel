@@ -50,8 +50,22 @@ async function shell<T>(name: string, args: Record<string, unknown>): Promise<T>
   }
 }
 
+/** A place in a script as the core counts it. */
+export const bytes = (s: string) => new TextEncoder().encode(s).length;
 export type Vec3 = [number, number, number];
 export type Param = { name: string; value: number; min: number; max: number; whole: boolean };
+/** What the mates leave a part free to do, and where they took it from: turned by `lin`, then moved by `at`. */
+export type Free = { part: string; still: boolean; left: number; ways: string[]; lin: [Vec3, Vec3, Vec3]; at: Vec3 };
+export type Reference = { name: string; plane: boolean; p: Vec3; n: Vec3 };
+export type Extra = {
+  refs: Reference[]; table: { active: string; sets: string[] } | null;
+  /** Numbers the script works out at its top level, by variable. */
+  worked: [string, number][]; free: Free[];
+  /** Why this is not the whole model, when it was rolled back. */
+  rolled: string | null;
+};
+/** How two parts sit: how far apart at the closest, or what they share. */
+export type Pair = { a: number; b: number; gap: number; clash_mm3: number };
 export type ModelInfo = {
   parts: { name: string; color: Vec3; triangles: number; /** Seen, not printed. */ aid?: boolean }[];
   params: Param[];
@@ -59,6 +73,9 @@ export type ModelInfo = {
   min: Vec3;
   max: Vec3;
   volume: number;
+  extra: Extra;
+  /** How far each part goes when the view is pulled all the way apart. */
+  explode: Vec3[];
 };
 /** What the core measures on the finished model. */
 export type Round = { hole: boolean; diameter: number; from: Vec3; to: Vec3 };

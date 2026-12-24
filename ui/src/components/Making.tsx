@@ -9,7 +9,7 @@ import { Section } from "./Section";
 import type { Tools } from "./Tools";
 
 /** One value as it stands in the script: a number, or the sum it is worked out with. */
-function ArgField({ label, arg, disabled, onSet, onSlider }: { label: string; arg: P.Arg; disabled: boolean; onSet: (text: string) => void; onSlider: (() => void) | null }) {
+export function ArgField({ label, arg, disabled, onSet, onSlider }: { label: string; arg: P.Arg; disabled: boolean; onSet: (text: string) => void; onSlider: (() => void) | null }) {
   const [text, setText] = useState(arg.text), number = /^-?\d+(\.\d+)?$/.test(arg.text);
   useEffect(() => setText(arg.text), [arg.text]);
   // Points picked in the view are not for typing.

@@ -5,7 +5,7 @@ import { IconButton } from "@/components/ui/icon-button";
 import { SegmentedControl } from "@/components/ui/segmented-control";
 import { Select } from "@/components/ui/select";
 import { Tooltip } from "@/components/ui/tooltip";
-import { bin, call, type ModelInfo } from "@/lib/api";
+import { bin, bytes, call, type ModelInfo } from "@/lib/api";
 import { length } from "@/lib/overlay";
 import * as P from "@/lib/pieces";
 import { facts, type Spot, type V3 } from "@/lib/spots";
@@ -17,7 +17,8 @@ import { RibbonBar } from "./RibbonBar";
 import { fromUnit, toUnit } from "./Parts";
 
 type Host = {
-  script: string; model: ModelInfo | null; rev: number; sel: number[]; hidden: number[]; locked: boolean; on: boolean; view: Viewport | null; unit: Unit; snap: boolean; handle: Handle;
+  /** The script as far as it is built, and what comes after it in a rolled-back model. */
+  script: string; rest: string; model: ModelInfo | null; rev: number; sel: number[]; hidden: number[]; locked: boolean; on: boolean; view: Viewport | null; unit: Unit; snap: boolean; handle: Handle;
   change: (src: string, label: string, pick?: string[]) => void;
   /** Shows what a script would make without keeping it; tells whether it could. */
   trial: (src: string, done: (error: string | null) => void) => void;
@@ -27,7 +28,7 @@ type Host = {
   /** Commands that belong to the window: views, files, undo. */
   act: (id: string) => void;
 };
-const AIMS: [Exclude<Aim, "place">, string, string, string][] = [["part", "Parts", "pointer", "Whole parts"], ["piece", "Pieces", "pieces", "The pieces a part is made of, cuts too"], ["face", "Faces", "face", "One face"], ["edge", "Edges", "edge", "One edge and all it runs on into"]];
+const AIMS: [Exclude<Aim, "place">, string, string, string][] = [["part", "Parts", "pointer", "Whole parts"], ["piece", "Pieces", "pieces", "The pieces a part is made of, cuts too"], ["face", "Faces", "face", "One face"], ["edge", "Edges", "edge", "One edge and all it runs on into"], ["corner", "Corners", "corner", "One corner, to measure from or build on"]];
 
 /** The Design tab's tools, and what is chosen for them. */
 export function useTools(h: Host) {
@@ -67,7 +68,7 @@ export function useTools(h: Host) {
     const src = h.script, all = P.marks(src);
     void (async () => {
       try {
-        const list = await call<P.Placed[]>("pieces", { script: P.marked(src, all) }), data = await bin("pieces");
+        const list = await call<P.Placed[]>("pieces", { script: P.marked(src, all) + h.rest, ...(h.rest && { upto: bytes(P.marked(src, all)) }) }), data = await bin("pieces");
         if (!on) return;
         asked.current = src;
         h.view?.setPieces(data, list.map((p) => p.part));
@@ -247,7 +248,7 @@ export function Ribbon({ t, locked }: { t: Tools; locked: boolean }) {
   const groups: T.Group[] = ["Create", "Shape", "Combine", "Arrange"];
   return (
     <RibbonBar label="Tools" counts={[AIMS.length, ...groups.map((g) => T.TOOLS.filter((x) => x.group === g).length + (g === "Create" ? 1 : 0))]}>
-      <div role="group" aria-label="Choose"><div>{AIMS.map(([a, name, icon, about]) => <Tooltip key={a} content={`Choose ${name.toLowerCase()}: ${about.toLowerCase()}`} shortcut={{ part: undefined, piece: "C", face: undefined, edge: "E" }[a]}><IconButton icon={Icons[icon as "cube"]} label={`Choose ${name.toLowerCase()}`} size="sm" pressed={!t.tool && t.aim === a} disabled={locked} onClick={() => { if (t.tool) t.close(); t.setAim(a); }} /></Tooltip>)}</div><span>Choose</span></div>
+      <div role="group" aria-label="Choose"><div>{AIMS.map(([a, name, icon, about]) => <Tooltip key={a} content={`Choose ${name.toLowerCase()}: ${about.toLowerCase()}`} shortcut={{ part: undefined, piece: "C", face: "A", edge: "E", corner: "K" }[a]}><IconButton icon={Icons[icon as "cube"]} label={`Choose ${name.toLowerCase()}`} size="sm" pressed={!t.tool && t.aim === a} disabled={locked} onClick={() => { if (t.tool) t.close(); t.setAim(a); }} /></Tooltip>)}</div><span>Choose</span></div>
       {groups.map((g) => (
         <div key={g} role="group" aria-label={g}><div>{g === "Create" && <Tooltip content="Sketch: draw on a plane or a flat face" shortcut="SK"><IconButton icon={Icons.pen} label="Sketch" size="sm" disabled={locked} onClick={() => t.start("SKETCH")} /></Tooltip>}{T.TOOLS.filter((x) => x.group === g).map((x) => (
           <Tooltip key={x.id} content={`${x.label}: ${x.about.charAt(0).toLowerCase()}${x.about.slice(1)}`} shortcut={x.short[0] ?? x.id}><IconButton icon={Icons[x.icon as "cube"]} label={x.label} size="sm" pressed={t.tool?.id === x.id} disabled={locked} onClick={() => (t.tool?.id === x.id ? t.close() : t.start(x.id))} /></Tooltip>
