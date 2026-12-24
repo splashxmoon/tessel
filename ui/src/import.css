@@ -1,0 +1,18 @@
+/* Opening a STEP, STL or 3MF file. */
+.cad { display: flex; flex-direction: column; gap: var(--s-6); }
+.cad-say { overflow-wrap: anywhere; }
+.cad-wait { display: flex; flex-direction: column; gap: var(--s-5); padding: var(--s-4) 0; color: var(--aui-muted); }
+.cad-torn { display: flex; gap: var(--s-5); padding: var(--s-5); border-radius: var(--r-2); background: var(--warn-soft); }
+.cad-torn > i { flex: none; color: var(--warn); }
+.cad-torn > div { min-width: 0; overflow-wrap: anywhere; }
+.cad-torn strong { font-weight: 600; }
+.cad-torn p { margin: var(--s-2) 0 var(--s-4); }
+.cad-torn b { font-weight: 600; }
+.cad-parts { max-height: 260px; overflow: auto; border-radius: var(--r-2); background: var(--soft); padding: var(--s-3) var(--s-5); }
+.cad-parts li { display: flex; align-items: center; gap: var(--s-4); min-height: 32px; }
+.cad-parts li > i { flex: none; width: 10px; height: 10px; border-radius: 50%; background: rgb(122 162 214); box-shadow: inset 0 0 0 1px rgb(0 0 0 / 0.15); }
+.cad-parts li > span { flex: 1; min-width: 0; display: flex; gap: var(--s-4); align-items: baseline; }
+.cad-parts b { font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cad-parts small { font-size: var(--t-2); color: var(--aui-muted); white-space: nowrap; font-variant-numeric: tabular-nums; }
+.cad-parts span small { overflow: hidden; text-overflow: ellipsis; }
+.cad-notes { display: flex; flex-direction: column; gap: var(--s-3); color: var(--aui-muted); font-size: var(--t-2); overflow-wrap: anywhere; }

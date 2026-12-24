@@ -14,6 +14,7 @@ import { attach, attachPicture, MOST } from "@/lib/attach";
 import { cap, DesignPanel, type Tab, type Version } from "@/components/DesignPanel";
 import { FlowPanel, type Flags, type Run } from "@/components/FlowPanel";
 import { Icons } from "@/components/icons";
+import { Import, type Job } from "@/components/Import";
 import { MenuAt, PartBar, PartDialogs, useParts } from "@/components/Parts";
 import { TestHead } from "@/components/Simulate";
 import { StressPanel } from "@/components/StressPanel";
@@ -28,6 +29,7 @@ import * as C from "@/lib/configs";
 import { insert } from "@/lib/insert";
 import { heard, load as loadKeys } from "@/lib/keys";
 import { carryCut } from "@/lib/history";
+import { curves, isCad } from "@/lib/cad";
 import { usePlate } from "@/lib/plate";
 import { askOf, heldBack, isTest, missing, TESTS, type TestId } from "@/lib/sim";
 import { stressStore } from "@/lib/stressview";
@@ -52,7 +54,7 @@ body
 `;
 const PANELS = { left: 346, right: 326, wide: 460, showLeft: true, showRight: true };
 const EYES: Eyes = { look: "edges", flat: false, sizes: false, measure: false, cut: 1, axis: "y", cutting: false, by: null, paint: "none" };
-const plain = (p: string | null) => p?.split("/").pop()?.replace(/\.(rhai|dxf)$/, "");
+const plain = (p: string | null) => p?.split("/").pop()?.replace(/\.(rhai|dxf|step|stp|stl|3mf)$/i, "");
 const text = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
 /** What the drawing looks like, for an agent to see. */
@@ -115,6 +117,8 @@ export function App() {
   /** How far the parts are pulled apart, for looking. */
   const [apart, setApart] = useState(0);
   const [table, setTable] = useState(false);
+  /** The STEP, STL or 3MF file being opened. */
+  const [cad, setCad] = useState<Job | null>(null);
   const [naming, setNaming] = useState<{ cam: Camera; name: string; at: number | null } | null>(null);
   /** The colours on the model: from and to, and the thinnest wall found. */
   const [range, setRange] = useState<Record<string, [number, number]>>({ thickness: [0, 4], draft: [1, 0], curve: [0, 1] }), [thin, setThin] = useState<{ rev: number; all: Float32Array[]; least: number } | null>(null);
@@ -572,7 +576,7 @@ export function App() {
     if (kind === "script") { setPath(to); setSaved(script); remember(to); }
     // The script is always saved whole; everything else holds what is on show.
     if (cut !== null && kind !== "script" && kind !== "png") return say(`Saved ${to.split("/").pop()}, without the steps that are rolled back. Roll forward to save the whole model.`, true, to);
-    say(`Saved ${to.split("/").pop()}`, false, to);
+    say(`Saved ${to.split("/").pop()}${kind === "step" ? `. ${curves(model).full}` : ""}`, false, to);
   });
   const openScript = (src: string, name: string, at: string | null) => { load(src, `Opened ${name}`); setPath(at); setSaved(at ? src : null); if (mode === "draft") setMode("design"); };
   const openDxf = (src: string, at: string | null) => {
@@ -584,12 +588,14 @@ export function App() {
     if (skipped.length) say(`Opened. Left out what Tessel cannot draw: ${skipped.join(", ")}.`, true);
   };
   const openAt = (p: string) => attempt(async () => {
+    if (isCad(p)) return setCad({ path: p });
     try {
       const src = await call<string>("open", { path: p });
       if (/\.dxf$/i.test(p)) openDxf(src, p); else openScript(src, plain(p)!, p);
       remember(p);
     } catch (e) { setRecent((o) => { const n = o.filter((x) => x !== p); keep("recent", n); return n; }); throw e; }
   });
+  const openCad = () => attempt(async () => { const p = await pickOpen("cad"); if (p) await openAt(p); });
   const open = () => attempt(async () => { const p = await pickOpen(); if (p) await openAt(p); });
   const saveDrawing = (as = false) => attempt(async () => {
     const to = plan && !as ? plan : await pickSave(`${plan?.split("/").pop()?.replace(/\.\w+$/, "") ?? "drawing"}.dxf`);
@@ -603,14 +609,18 @@ export function App() {
   const newDrawing = () => { engine.load(blank()); setPlan(null); engine.shell.zoom?.("extents"); say("New drawing. Undo brings the last one back."); };
   /** Another model's parts, brought into this one and set down beside it. */
   const insertAt = (p: string) => attempt(async () => {
-    if (!/\.rhai$/i.test(p)) throw new Error("Only Tessel models (.rhai) can be inserted.");
-    const other = await call<string>("open", { path: p }), m = await call<ModelInfo>("try", { script: other }).catch((e) => { throw new Error(`That model does not build, so it was not inserted: ${text(e)}`); });
-    const to = beside(model?.min ?? null, model?.max ?? null, m.max[1] - m.min[1]), move = [to[0] - (m.min[0] + m.max[0]) / 2, to[1] - (m.min[1] + m.max[1]) / 2, -m.min[2]].map((v) => Math.round(v)) as [number, number, number];
-    const r = insert(shown, model?.parts.map((x) => x.name) ?? [], other, plain(p) ?? "part", move);
-    if ("why" in r) throw new Error(r.why);
-    shape(r.src, `Inserted ${plain(p)}`, r.parts);
-    if (r.left.length) say(`Inserted ${plain(p)}, without ${r.left.join(" and ")}.`);
+    if (isCad(p)) return setCad({ path: p, into: true });
+    if (!/\.rhai$/i.test(p)) throw new Error("Only Tessel models (.rhai) and STEP, STL or 3MF files can be inserted.");
+    await insertScript(await call<string>("open", { path: p }), plain(p) ?? "part");
   });
+  const insertScript = async (other: string, name: string) => {
+    const m = await call<ModelInfo>("try", { script: other }).catch((e) => { throw new Error(`That model does not build, so it was not inserted: ${text(e)}`); });
+    const to = beside(model?.min ?? null, model?.max ?? null, m.max[1] - m.min[1]), move = [to[0] - (m.min[0] + m.max[0]) / 2, to[1] - (m.min[1] + m.max[1]) / 2, -m.min[2]].map((v) => Math.round(v)) as [number, number, number];
+    const r = insert(shown, model?.parts.map((x) => x.name) ?? [], other, name, move);
+    if ("why" in r) throw new Error(r.why);
+    shape(r.src, `Inserted ${name}`, r.parts);
+    if (r.left.length) say(`Inserted ${name}, without ${r.left.join(" and ")}.`);
+  };
   const insertModel = () => (locked ? say("The agent is working on the model. Insert when it is done, or stop it first.", true) : void attempt(async () => { const p = await pickOpen(); if (p) await insertAt(p); }));
   const newPart = () => { setPath(null); setSaved(null); load(NEW, "New part"); setMode("design"); };
   const example = (x: { name: string; script: string }) => { setPath(null); setSaved(null); load(x.script, x.name); };
@@ -779,8 +789,9 @@ export function App() {
       if (!f) return;
       e.preventDefault();
       setDropping(false);
-      if (l.length > 1 || !/\.(rhai|dxf)$/i.test(f.name) || (e.target as HTMLElement).closest?.(".chat")) return addFiles(l);
+      if (l.length > 1 || !(/\.(rhai|dxf)$/i.test(f.name) || isCad(f.name)) || (e.target as HTMLElement).closest?.(".chat")) return addFiles(l);
       if (locked) return say("The agent is working. Open the file when it is done.", true);
+      if (isCad(f.name)) return setCad({ file: f });
       void attempt(async () => { const t = await f.text(); if (/\.dxf$/i.test(f.name)) openDxf(t, null); else openScript(t, plain(f.name)!, null); });
     };
     addEventListener("dragover", over); addEventListener("dragleave", leave); addEventListener("drop", drop);
@@ -908,6 +919,7 @@ export function App() {
     { group: "File", label: "New part", icon: Icons.cube, off: locked, run: newPart },
     { group: "File", label: "New drawing", icon: Icons.pen, off: locked, run: () => { setMode("draft"); newDrawing(); } },
     { group: "File", label: "Open a model", icon: Icons.open, off: locked, run: () => void open() },
+    { group: "File", label: "Open STEP, STL or 3MF", icon: Icons.open, words: "import cad solidworks fusion mesh file stp", off: locked, run: () => { setMode("design"); void openCad(); } },
     { group: "File", label: "Open a DXF drawing", icon: Icons.open, off: locked, run: () => void openDrawing() },
     { group: "File", label: "Save the model", icon: Icons.save, run: () => void save("script") },
     { group: "File", label: "Export STEP", icon: Icons.save, off: !model, run: () => void save("step") },
@@ -967,10 +979,11 @@ export function App() {
             { label: "Open", icon: Icons.open, shortcut: "⌘O", disabled: locked, onSelect: open },
             ...(recent.length ? [{ label: "Open recent", disabled: locked, submenu: recent.map((p) => ({ label: plain(p)!, onSelect: () => void openAt(p) })) }] : []),
             { label: "Examples", icon: Icons.layers, submenu: examples, disabled: locked },
+            { label: "Open STEP, STL or 3MF", icon: Icons.open, description: "Parts made in other CAD programs", disabled: locked, onSelect: openCad },
             { label: "Insert a model", icon: Icons.insert, description: "Its parts beside the ones here", disabled: locked || !model, onSelect: insertModel },
             { label: "Save", icon: Icons.save, shortcut: "⌘S", divider: true, onSelect: () => save("script") },
             { label: "Save as", shortcut: "⇧⌘S", onSelect: () => save("script", true) },
-            { label: "Export STEP", description: "For SolidWorks, Fusion, Inventor, Onshape and FreeCAD, with every part named", divider: true, disabled: !model, onSelect: () => save("step") },
+            { label: "Export STEP", description: `For other CAD programs: ${curves(model).short}`, divider: true, disabled: !model, onSelect: () => save("step") },
             { label: "Export 3MF", description: "For slicers, keeps parts and colours", disabled: !model, onSelect: () => save("3mf") },
             { label: "Export STL", disabled: !model, onSelect: () => save("stl") },
             { label: "Export picture", disabled: !model, onSelect: () => save("png") },
@@ -1055,10 +1068,11 @@ export function App() {
         </div>
       )}
 
-      {dropping && <div className="dropping"><p>Drop to give it to the agent<small>A .rhai model or .dxf drawing opens, unless you drop it on the chat</small></p></div>}
+      {dropping && <div className="dropping"><p>Drop to give it to the agent<small>A model, a drawing (.dxf) or a STEP, STL or 3MF file opens, unless you drop it on the chat</small></p></div>}
       <Palette open={asking} onClose={() => setAsking(false)} actions={actions} />
       <MenuAt at={menu} items={menu?.items ?? []} label={menu?.label ?? ""} onClose={() => setMenu(null)} />
       <PartDialogs parts={parts} />
+      <Import job={cad} model={!!model?.parts.length && !error} onClose={() => setCad(null)} onAdd={insertScript} onNew={(src, name, at) => { openScript(src, name, null); if (at) remember(at); }} />
       <Configs open={table} onClose={() => setTable(false)} model={model} script={script} onChange={change} say={say} />
       <Dialog open={!!naming} onOpenChange={(o) => !o && setNaming(null)} title={naming?.at === null ? "Save this view" : "Rename the view"} size="sm" footer={<><Button variant="secondary" onClick={() => setNaming(null)}>Cancel</Button><Button disabled={!naming?.name.trim()} onClick={nameView}>Save</Button></>}>
         <form className="form" onSubmit={(e) => { e.preventDefault(); nameView(); }}><TextField label="Name" autoFocus value={naming?.name ?? ""} onFocus={(e) => e.target.select()} onChange={(e) => setNaming((o) => o && { ...o, name: e.target.value })} hint={naming?.at === null ? `It goes under Views. ⌥${Math.min(9, cams.length + 1)} goes back to it` : undefined} /></form>
