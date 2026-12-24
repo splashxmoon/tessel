@@ -2,8 +2,8 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::time::Instant;
 use tessel::cfd::{
-    Field, Options, Report, Settings, Spinner, grid_study, run, run_moving, run_with, streamlines,
-    suggested_cells,
+    Field, Options, Report, Settings, Spinner, Spun, grid_study, run, run_moving, run_with,
+    streamlines, suggested_cells,
 };
 use tessel::mesh::Mesh;
 use tessel::script::build_simple;
@@ -1176,7 +1176,40 @@ fn the_propeller_is_closed_and_the_polynomials_are_the_published_ones() {
     assert!((efficiency - 0.578).abs() < 1e-3);
 }
 
-fn b4_70_run(j: f64, cells: u32, passes: f64) -> (Report, Field) {
+/// What the averaged flow carries through a plane across z at `z`, in excess
+/// of the wind: along -z in newtons, pressure included, and the angular
+/// momentum about the z axis in newton metres.
+fn carried(f: &Field, z: f64, reach: f64, speed: f64, density: f64) -> (f64, f64) {
+    let [nx, ny, _] = f.dims;
+    let k = ((z - f.origin[2] as f64) / f.cell as f64).round() as usize;
+    let area = (f.cell as f64 * 1e-3).powi(2);
+    let (mut push, mut turn) = (0.0, 0.0);
+    for j in 0..ny {
+        for i in 0..nx {
+            let x = (f.origin[0] + f.cell * i as f32) as f64 * 1e-3;
+            let y = (f.origin[1] + f.cell * j as f32) as f64 * 1e-3;
+            if x * x + y * y > (reach * 1e-3).powi(2) {
+                continue;
+            }
+            let v = f.data[(k * ny + j) * nx + i].map(|v| v as f64);
+            let through = -v[2];
+            push += (through * (through - 1.0) + 0.5 * v[3]) * area;
+            turn += through * (x * v[1] - y * v[0]) * area;
+        }
+    }
+    let q = density * speed * speed;
+    (push * q, turn * q)
+}
+
+/// What the cells themselves gave, before friction was replaced: the flow
+/// knows nothing of the replacement.
+fn as_the_cells_gave_it(p: &Spun) -> (f64, f64) {
+    let late = &p.history[p.history.len() / 2..];
+    let mean = |k: usize| late.iter().map(|h| h[k] as f64).sum::<f64>() / late.len() as f64;
+    (mean(1), mean(2))
+}
+
+fn b4_70_run(j: f64, cells: u32, passes: f64) {
     let diameter = 0.24;
     // Turning at Reynolds number 2e6 on the blade at three quarters out.
     let turns = 45.0;
@@ -1201,7 +1234,30 @@ fn b4_70_run(j: f64, cells: u32, passes: f64) -> (Report, Field) {
         100.0 * (kt / rt - 1.0),
         100.0 * (kq / rq - 1.0)
     );
-    (r, f)
+    let (thrust, torque) = as_the_cells_gave_it(p);
+    for behind in [0.3, 0.5] {
+        let (push, turn) = carried(
+            &f,
+            -behind * 1e3 * diameter,
+            0.75e3 * diameter,
+            s.speed,
+            998.2,
+        );
+        println!(
+            "    wake {behind} diameters behind: axial momentum and pressure {:.2} of the thrust, angular momentum {:.2} of the torque",
+            push / thrust,
+            turn / -torque
+        );
+        // What the shaft puts in is what the wake carries off.
+        assert!((push / thrust - 1.0).abs() < 0.2, "{push} of {thrust}");
+        assert!((turn / -torque - 1.0).abs() < 0.2, "{turn} of {torque}");
+    }
+    assert!(p.thrust_n * s.speed < p.power_w, "more out than in");
+    // The thrust falls short, by less the more cells a blade is thick:
+    // 39%, 25% and 17% at 64, 96 and 144 cells.
+    let short = 1.0 - kt / rt;
+    assert!(short > -0.05 && short < 30.0 / cells as f64, "{short}");
+    assert!((kq / rq - 1.0).abs() < 0.1, "{kq} against {rq}");
 }
 
 #[test]
@@ -1263,13 +1319,12 @@ fn validate_diffuser_near_the_road() {
 #[test]
 #[ignore = "slow"]
 fn validate_spinning_sphere() {
-    // Loth and Dorgan 2009 (Environmental Fluid Mechanics 9, 187), a fit to
-    // the published lift of spinning spheres from creeping flow to Reynolds
-    // number 2000: with spin W = omega D / U, the lift coefficient is
-    // W (1 - (0.675 + 0.15 (1 + tanh(0.28 (W - 2)))) tanh(0.18 sqrt(Re))).
+    // Direct simulations at Reynolds number 100, two that agree: Giacobello,
+    // Ooi and Balachandar, J. Fluid Mech. 621, 2009, and Gai and Wachs,
+    // J. Fluid Mech. 1013, A30, 2025, read off figure 3 of the latter.
     let (d, re) = (0.01, 100.0f64);
     let speed = re * 1.516e-5 / d;
-    for spin_ratio in [0.5, 1.0] {
+    for (spin_ratio, drag, lift) in [(0.5, 1.22, 0.50), (1.0, 1.38, 0.72)] {
         let w: f64 = 2.0 * spin_ratio;
         let mut part = spin("ball", w * speed / d * 60.0 / std::f64::consts::TAU);
         part.name = format!("ball at {spin_ratio}");
@@ -1280,14 +1335,12 @@ fn validate_spinning_sphere() {
         );
         let q = 0.5 * 1.204 * speed * speed * std::f64::consts::PI * d * d / 4.0;
         let p = &r.spinners[0];
-        let fit = w
-            * (1.0
-                - (0.675 + 0.15 * (1.0 + (0.28 * (w - 2.0)).tanh())) * (0.18 * re.sqrt()).tanh());
         let (cd, cl) = (p.force_n[0] / q, -p.force_n[1] / q);
         println!(
-            "| Sphere, Re 100, surface at {spin_ratio} of the wind | cd {cd:.3} | cl {cl:.3} ({fit:.3}) |"
+            "| Sphere, Re 100, surface at {spin_ratio} of the wind | cd {cd:.3} ({drag}) | cl {cl:.3} ({lift}) |"
         );
-        assert!((cl / fit - 1.0).abs() < 0.2, "{cl} against {fit}");
+        assert!((cl / lift - 1.0).abs() < 0.1, "{cl} against {lift}");
+        assert!((cd / drag - 1.0).abs() < 0.1, "{cd} against {drag}");
         assert!(p.force_n[2].abs() < 0.02 * q && p.thrust_n.abs() < 0.02 * q);
     }
 }
@@ -1378,8 +1431,8 @@ fn a_stator_behind_a_fan_feels_its_swirl() {
 
 #[test]
 fn the_wind_turns_a_free_rotor() {
-    // Let go in the wind, the fan is a windmill: air coming down -z on
-    // blades that would push +z turns it left-handed.
+    // Let go in the wind, the fan is a windmill. The blade at +x has its +y
+    // edge raised, so air coming down slides it towards +y: right-handed.
     let mut part = spin("mill", 0.0);
     let inertia = 2e-7;
     part.inertia_kg_m2 = Some(inertia);
@@ -1393,13 +1446,14 @@ fn the_wind_turns_a_free_rotor() {
     // Its speed follows from the torque on it and nothing else.
     let mut speed = p.history[0][3] as f64;
     for w in p.history.windows(2) {
-        let torque = 0.5 * (w[0][2] + w[1][2]) as f64;
-        speed += torque / inertia * (w[1][0] - w[0][0]) as f64 * 60.0 / std::f64::consts::TAU;
+        // Speeds are those at the end of each sample, torques its average.
+        speed +=
+            w[1][2] as f64 / inertia * (w[1][0] - w[0][0]) as f64 * 60.0 / std::f64::consts::TAU;
     }
     let last = p.history.last().unwrap()[3] as f64;
-    assert!((speed / last - 1.0).abs() < 0.03, "{speed} against {last}");
+    assert!((speed / last - 1.0).abs() < 0.01, "{speed} against {last}");
     assert!(p.power_w < 0.0, "the air drives it");
-    assert!(last < 0.0, "{last}");
+    assert!(last > 0.0 && p.thrust_n < 0.0, "{last}");
 }
 
 #[test]

@@ -25,6 +25,14 @@
 //!   500,000 on the distance run. The flow itself is not changed by this,
 //!   and lift and side force stay as the cells gave them. `Options` can
 //!   switch it off or on.
+//! - Thin passages (`gaps.rs`). Air has to get through under a car's floor,
+//!   and a gap of three cells does not let it. Passages less than 8 cells
+//!   wide get patches of cells half, a quarter or an eighth the size, up to 4
+//!   million cells and three times the work of the rest. The body runs through
+//!   the edges of a patch.
+//! - Turning parts (`spin.rs`, `run_moving`): fans, propellers, turbines,
+//!   wheels, at a given speed or turned by the air. The part's true surface
+//!   moves through the grid. Small ones get a patch of finer cells.
 //! - The wind starts three percent askew and is straightened by the tunnel
 //!   within a few body lengths, so that wakes which shed eddies start to.
 //!
@@ -71,7 +79,8 @@
 //!   shear layers rolling up at the scale of the cells, so `Report::strouhal`
 //!   is to be trusted at low Reynolds numbers only.
 //! - A gap to the floor of fewer than four cells chokes, and the body is
-//!   lifted by it. The report says so and withholds the lift.
+//!   lifted by it. Where the budget for finer cells does not reach, the
+//!   report says so and withholds the lift.
 //! - Fast air: the run is of air that cannot be squeezed. From Mach 0.3 to
 //!   0.7 pressures are scaled by Prandtl and Glauert's rule; above 0.7 the
 //!   coefficients are withheld, because shock waves are not modelled.
@@ -2146,7 +2155,7 @@ fn tunnel(
             ground: lv.ground,
             slippery: lv.slippery,
         };
-        let mut rotor = spin::Rotor::new(
+        homes[home].push(spin::Rotor::new(
             i,
             p,
             &place,
@@ -2154,11 +2163,7 @@ fn tunnel(
             p.spinner
                 .inertia_kg_m2
                 .map(|v| v / (density * (units.cell * lv.ratio).powi(5))),
-        );
-        let quick = p.tip_speed(s.speed) / (p.radius * 1e-3).max(1e-12);
-        let friction = friction_on(&rotor, p, quick.copysign(p.omega), lv.h);
-        rotor.slide_by(&friction, p);
-        homes[home].push(rotor);
+        ));
     }
     let swings: Vec<Option<spin::Swing>> = homes
         .into_iter()

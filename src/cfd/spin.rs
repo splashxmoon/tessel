@@ -96,9 +96,6 @@ pub(super) const TIP_SPEED: f64 = 0.1;
 /// Tip speed over wind speed assumed for a part the air turns, for want of
 /// knowing it beforehand.
 const FREE_RATIO: f64 = 5.0;
-/// How much of its own speed the air beside a thin blade keeps. At 1 the
-/// blades run away.
-const SLIDE: f32 = 0.0;
 /// How far from the surface a cell still has to do with it, in cells.
 const NEAR: f32 = 1.8;
 /// The furthest the table knows, in cells.
@@ -126,6 +123,8 @@ pub(super) struct Part {
     along: [f64; 2],
     /// Twice the volume over the surface: how thick a blade is.
     pub thickness: f64,
+    /// It is made of thin blades, not a lump like a ball or a wheel.
+    blades: bool,
 }
 
 fn dot64(a: [f64; 3], b: [f64; 3]) -> f64 {
@@ -192,7 +191,9 @@ impl Part {
         } else {
             1.0
         };
+        let thickness = 2.0 * mesh.volume().abs() / area.max(1e-30);
         Ok(Part {
+            blades: thickness < 0.2 * radius,
             spinner: spinner.clone(),
             tris,
             axis,
@@ -205,7 +206,7 @@ impl Part {
             }),
             radius,
             along,
-            thickness: 2.0 * mesh.volume().abs() / area.max(1e-30),
+            thickness,
         })
     }
 
@@ -253,9 +254,6 @@ pub(super) struct Rotor {
     /// through the surface, which is pressure.
     pub taken: [f64; 12],
     last_torque: f64,
-    /// How freely air slides along it: 1 on thin blades whose boundary layer
-    /// is much thinner than a cell, 0 where the cells can carry the layer.
-    slip: f32,
 }
 
 impl Rotor {
@@ -348,15 +346,6 @@ impl Rotor {
             origin: [0, 1, 2].map(|k| ((first[k] - p.centre[k]) / h) as f32),
             taken: [0.0; 12],
             last_torque: 0.0,
-            slip: 0.0,
-        }
-    }
-
-    /// Let air slide along the part if it is made of thin blades. A ball or
-    /// a wheel keeps its grip: where the flow lets go of it depends on that.
-    pub fn slide_by(&mut self, f: &Friction, p: &Part) {
-        if p.thickness < 0.15 * p.radius {
-            self.slip = f.share as f32 * SLIDE;
         }
     }
 
@@ -741,7 +730,6 @@ impl Swing {
                 if !(0.0..NEAR).contains(&here[0]) {
                     continue;
                 }
-                let first = slab.links.len();
                 let out = poses[who[cell] as usize].world([here[1], here[2], here[3]]);
                 let (x, y) = (i % nx, i / nx);
                 while row < y {
@@ -852,47 +840,6 @@ impl Swing {
                         taken[9 + a] += twist[a];
                     }
                 }
-                let k = who[cell] as usize;
-                let slip = rotors[k].slip;
-                if slip == 0.0 || slab.links.len() == first {
-                    continue;
-                }
-                // The real boundary layer is far thinner than a cell. Holding
-                // the air in the first cell to the surface would make one as
-                // thick as the cells, which robs a blade of its lift; so it
-                // slides along at its own speed, and friction is worked out
-                // apart (see `friction`).
-                let at_cell = [x as f32, y as f32, z as f32];
-                let wall = poses[k].speed(at_cell);
-                let air: [f32; 3] = std::array::from_fn(|a| f[at + (VEL + a) * plane] - wall[a]);
-                let through = dot(air, out);
-                let slide: [f32; 3] = std::array::from_fn(|a| slip * (air[a] - through * out[a]));
-                // What this adds to the links must not add mass.
-                let (mut sum, mut all) = (0.0, 0.0);
-                for l in &slab.links[first..] {
-                    let w = W[l.dir as usize];
-                    sum += w * dot(C[l.dir as usize].map(|v| v as f32), slide);
-                    all += w;
-                }
-                let mean = sum / all;
-                let mut less = [0.0f64; 3];
-                for l in &mut slab.links[first..] {
-                    let c = C[l.dir as usize].map(|v| v as f32);
-                    let more = 6.0 * W[l.dir as usize] * (dot(c, slide) - mean);
-                    l.value += more;
-                    for a in 0..3 {
-                        less[a] += (wall[a] - c[a]) as f64 * more as f64;
-                    }
-                }
-                let arm: [f64; 3] = std::array::from_fn(|a| {
-                    (at_cell[a] - here[0] * out[a]) as f64 - rotors[k].centre[a]
-                });
-                let turn = cross64(arm, less);
-                let taken = &mut slab.taken[k];
-                for a in 0..3 {
-                    taken[a] += less[a];
-                    taken[3 + a] += turn[a];
-                }
             }
             while row < ny {
                 row += 1;
@@ -947,7 +894,8 @@ pub(super) struct Sample {
     pub force_n: [f64; 3],
     /// The parts of these that are pressure.
     pub pressed: [f64; 2],
-    /// Radians per second, right-handed about the axis in model axes.
+    /// Radians per second at the end of the sample, right-handed about the
+    /// axis in model axes.
     pub omega: f64,
 }
 
@@ -1152,9 +1100,14 @@ pub(super) fn report(
             samples.last().map_or(0.0, |s| s.at) / turn
         ));
     }
-    if cells_thick < THIN {
+    let short = (50.0 / cells_thick).min(100.0);
+    if p.blades && cells_thick < THIN {
         hold(format!(
-            "its blades are about {cells_thick:.1} cells thick, and need {THIN:.1}; use more cells"
+            "its blades are about {cells_thick:.1} cells thick, which gives some {short:.0}% too little thrust; use more cells"
+        ));
+    } else if p.blades && short > 5.0 {
+        notes.push(format!(
+            "The blades of {name} are about {cells_thick:.1} cells thick. On the propeller this was checked with, that many gave {short:.0}% too little thrust, and the shortfall halves with twice the cells."
         ));
     }
     let halves = used.split_at(used.len() / 2);
@@ -1203,5 +1156,6 @@ pub(super) fn report(
 }
 
 /// Cells a blade needs across its thickness, on average, for its figures to
-/// be stood behind.
-const THIN: f64 = 1.0;
+/// be stood behind. A propeller with 1.3, 2 and 3 of them had 39%, 25% and
+/// 17% too little thrust.
+const THIN: f64 = 2.0;
