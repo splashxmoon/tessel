@@ -88,8 +88,8 @@ Don't use Tessel as the only check on anything that could hurt someone.
 You need a recent stable [Rust](https://rustup.rs) and [Node.js](https://nodejs.org), and on a Mac the Xcode command line tools.
 
 ```sh
-git clone https://github.com/splashxmoon/tessell.git
-cd tessell
+git clone https://github.com/splashxmoon/tessel.git
+cd tessel
 (cd ui && npm ci && npm run build)
 cargo run --release -p tessel-app
 ```
@@ -151,6 +151,6 @@ Each `param` becomes a slider. The whole language is in [`src/language.md`](src/
 
 ## Licence
 
-Tessel is meant to be open source, and its licence is being chosen now. Until a `LICENSE` file is here, you are welcome to read the code and build it for yourself, but please ask before you reuse or share it.
+Tessel is under the [MIT licence](LICENSE): use it, change it and share it, as long as you keep the copyright notice.
 
 Some parts have their own licences: OpenCASCADE and cadrum ([`licenses/`](licenses)), the interface components ([`ui/src/components/ui/LICENSE`](ui/src/components/ui/LICENSE)) and the font ([`assets/font/OFL.txt`](assets/font/OFL.txt)).
