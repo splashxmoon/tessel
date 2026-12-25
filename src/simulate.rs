@@ -86,7 +86,7 @@ pub fn why<'a>(withheld: &'a [String], name: &str) -> Option<&'a str> {
 }
 
 /// Whether two models would give a test the same answer.
-fn same(a: &Model, b: &Model) -> bool {
+pub(crate) fn same(a: &Model, b: &Model) -> bool {
     a.parts.len() == b.parts.len()
         && (a.parts.iter().zip(&b.parts)).all(|(p, q)| {
             p.name == q.name && p.material == q.material && p.mesh.verts == q.mesh.verts
@@ -106,10 +106,20 @@ impl Lab {
         self.at(kind).map(|r| &r.stop)
     }
 
+    /// How far a kind's run is.
+    pub fn progress(&self, kind: &str) -> f32 {
+        self.at(kind).map_or(0.0, |r| lock(&r.state).progress)
+    }
+
     pub fn stop_all(&self) {
         for r in &self.0 {
             lock(&r.stop).store(true, Ordering::Relaxed);
         }
+    }
+
+    /// Whether any test is at work.
+    pub fn busy(&self) -> bool {
+        self.0.iter().any(|r| lock(&r.state).running)
     }
 
     /// Take a job on: it counts as running from now, so that the window never
@@ -489,6 +499,22 @@ fn read<T: DeserializeOwned>(ask: &Value) -> Result<T, String> {
     serde_json::from_value(ask.clone()).map_err(|e| format!("those settings are not right: {e}"))
 }
 
+/// Whether a test could read these settings, for whoever keeps them for later.
+pub(crate) fn proper(kind: &str, ask: &Value) -> Result<(), String> {
+    match kind {
+        "motion" => {
+            let seconds = read::<MotionAsk>(ask)?.seconds;
+            if seconds.is_some_and(|s| s.is_nan() || s <= 0.0) {
+                return Err("seconds must be above nought".into());
+            }
+            Ok(())
+        }
+        "heat" => read::<HeatAsk>(ask).map(|_| ()),
+        "stress" | "shake" | "buckle" => read::<stressdata::Ask>(ask).map(|_| ()),
+        _ => Err(format!("There is no test called \"{kind}\".")),
+    }
+}
+
 /// The number, or that it is withheld and why.
 fn or_why(withheld: &[String], name: &str, told: String) -> String {
     match why(withheld, name) {
@@ -508,7 +534,7 @@ fn told(s: &mut String, withheld: &[String], notes: &[String]) {
 }
 
 /// About three figures, whatever the size.
-fn few(v: f64) -> String {
+pub(crate) fn few(v: f64) -> String {
     match v.abs() {
         0.0 => "0".into(),
         a if a < 0.001 => format!("{v:.1e}"),

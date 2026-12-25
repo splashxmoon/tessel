@@ -6,10 +6,12 @@ import { area, type Spot } from "./spots.ts";
 
 /** The tests on show. A panel joins this list when its solver is in the core. */
 export const TESTS = [
+  { id: "goals", label: "Goals", about: "What the design must do, and whether it does" },
   { id: "motion", label: "Motion", about: "How its parts move, and what each motor must give" },
   { id: "flow", label: "Airflow", about: "How hard air or water pushes on it" },
   { id: "engine", label: "Engine", about: "What a jet engine or ducted fan gives, from the shape of its parts" },
   { id: "stress", label: "Stress", about: "Whether it holds, gets hot, rings or folds" },
+  { id: "explore", label: "Explore", about: "Try many versions, and keep the best that meet your goals" },
 ] as const;
 export type TestId = (typeof TESTS)[number]["id"];
 export const isTest = (mode: string): mode is TestId => TESTS.some((t) => t.id === mode);

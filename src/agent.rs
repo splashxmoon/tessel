@@ -3,6 +3,7 @@
 //! API key to store. An agent can only answer with text: Tessel builds the
 //! model, checks it, and shows the agent the result, until it is right.
 use crate::attach::{self, Attachment};
+use crate::goals::{self, Goal, Standing, Verdict};
 use crate::script::LANGUAGE;
 use crate::skills::Skill;
 use crate::web;
@@ -157,6 +158,14 @@ pub trait Workshop: Sync {
     /// Any other test on the last built model, by its kind, as asked in JSON.
     fn simulate(&self, _kind: &str, _ask: &str) -> Result<String, String> {
         Err("That test cannot be run here.".into())
+    }
+    /// Check the goals of the last model that built and tell how all stand.
+    fn goals(&self, _ask: &str) -> Result<String, String> {
+        Err("There are no goals here.".into())
+    }
+    /// The goals of the last model that built, and how they stand as it is.
+    fn standing(&self) -> (Vec<Goal>, Vec<Verdict>) {
+        Default::default()
     }
     /// Run commands in the drawing window; also saves a picture of it.
     fn draw(&self, _commands: &str, _picture: &Path) -> Result<String, String> {
@@ -808,6 +817,18 @@ struct Test {
 
 const TESTS: &[Test] = &[
     Test {
+        kind: "goals",
+        step: "Goals",
+        line: "Checking every goal",
+        status: "Checking the goals",
+        says: "Goals",
+        run: |shop, ask| shop.goals(ask),
+        how: r#"Check the goals of the last model that built, which are the goal(...) lines in its script (see GOALS in the language): one sentence, then a ```goals block with {} for all of them, or {"only": [2, 3]} for some by their number. Every test they need is run once, from seconds to some minutes. You get PASS, FAIL or UNKNOWN for each, with the figure and how close it is to the limit. Sizes and weights are told after every build without asking."#,
+        trust: "- Goals are how the person and you agree on what done means. Before you model, turn every limit in the request that Tessel can check into a goal() line: a load to hold, a bend, a weight, a size to fit in, a temperature, a ringing speed, no collisions. Use the request's own numbers, never easier ones, and give the title in the person's words. 50 kg is 490 N. When a limit has no number, such as \"stiff\", choose one and say so. For a load without a safety factor use safety >= 2, or 3 for a print. Leave out goals nobody asked for or needs.
+- Goals that were in the script when you started belong to the person. Keep every one as it is while you change the shape: change the design to meet the goal, never the goal to fit the design. If one cannot be met or must change, say which and why in your finish; Tessel tells the person as well. When a part changes size, move the holds and loads of its goals with it, best by writing them with the same variables.
+- Run ```goals after the last change and before you finish. UNKNOWN, STALE and NOT CHECKED are not passes: change what the reason names and check again, or say plainly that nobody knows. PASS, BUT TOO CLOSE TO BE SURE means the margin is smaller than the test can tell: give it more room, or say so.",
+    },
+    Test {
         kind: "motion",
         step: "Motion",
         line: "Moving the parts",
@@ -933,7 +954,7 @@ Before the first script, think it through as an engineer would:
 - How is it made: machined (milled or turned), sheet metal, moulded, cast, cut from plate, or printed? Take it from the request. When it is not said, a part for a machine or a product made in numbers is machined or moulded, a one-off or a prototype is printed. Say which, and design for it from the start.
 - Which faces locate it against its neighbours? Those are its datums: dimension from them.
 - The axes: say which way is front, up and along.
-- List what was asked as separate, checkable lines: each size, count, position, clearance, which way it faces. Sizes the person gives are finished sizes; never change them. Fill in what was left open with a sound choice and say so.
+- List what was asked as separate, checkable lines: each size, count, position, clearance, which way it faces. Those that Tessel can test go into the script as goal() lines first. Sizes the person gives are finished sizes; never change them. Fill in what was left open with a sound choice and say so.
 In the plan before the script, give the key decisions in two to four plain sentences. For a small change, one is enough.
 
 After every build:
@@ -989,7 +1010,7 @@ THE MODELLING LANGUAGE
     )
 }
 
-const REVIEWER: &str = "You review a colleague's CAD model before it is made. You get the request, the script, a printability check, MEASURED facts and a picture (three-quarter, front, right and top views). Take the request apart into separate requirements: each size, count, position, fit, direction, purpose. Hold each against a measured number or, failing that, the picture. Then ask: do the parts go together and come apart, do holes and screws line up and reach, will it hold, can it be made by its process (printed, machined, bent, moulded) with the fits it needs, does it keep working across its sliders? The list of holes covers plain round ones; one that is missing there may still exist.
+const REVIEWER: &str = "You review a colleague's CAD model before it is made. You get the request, the script, a printability check, MEASURED facts and a picture (three-quarter, front, right and top views). Take the request apart into separate requirements: each size, count, position, fit, direction, purpose. A limit on load, bend, weight, size, heat, ringing or collisions should stand in the script as a goal() line, no easier than the request. Hold each against a measured number or, failing that, the picture. Then ask: do the parts go together and come apart, do holes and screws line up and reach, will it hold, can it be made by its process (printed, machined, bent, moulded) with the fits it needs, does it keep working across its sliders? The list of holes covers plain round ones; one that is missing there may still exist.
 
 If a doubt can be settled by looking inside, answer once with only a ```look block, such as {\"views\": [{\"cut\": {\"axis\": \"y\", \"at\": 0}}], \"measure\": [{\"through\": [0, 0, 5], \"along\": [1, 0, 0]}, {\"between\": [\"lid\", \"base\"]}]}; you get the pictures and numbers back.
 
@@ -1214,6 +1235,10 @@ fn work(
     let mut reviews = 0;
     let step = Cell::new(0);
     let mut gets = 0;
+    // The goals that stood before belong to the person.
+    let before = std::cell::OnceCell::new();
+    let before = || before.get_or_init(|| goals::of(job.script)).as_deref();
+    let (mut built, mut reminded) = (false, false);
     for turn in 0..MAX_TURNS {
         let base = if turn == 0 {
             "Planning it".to_string()
@@ -1369,7 +1394,15 @@ fn work(
             ));
             let file = dir.join(format!("view-{turn}.png"));
             match shop.build(&script, &file) {
-                Ok(report) => {
+                Ok(mut report) => {
+                    built = true;
+                    let changed = differ(before(), &shop.standing().0);
+                    if !changed.is_empty() {
+                        report.push_str(&format!(
+                            "\nGOALS THE PERSON HAD WERE CHANGED. Put them back, or say in your finish what changed and why:\n{}",
+                            changed.join("\n")
+                        ));
+                    }
                     let first = report.lines().next().unwrap_or("Built").to_string();
                     tell(Event::StepDone(step, true, first, report.clone()));
                     tell(Event::Script(script.clone()));
@@ -1474,6 +1507,18 @@ fn work(
             }
             continue;
         }
+        // Finished, but nobody has looked whether it does what it must.
+        let (mine, stand) = if built {
+            shop.standing()
+        } else {
+            Default::default()
+        };
+        let open = |v: &Verdict| matches!(v.state, Standing::Unchecked | Standing::Stale);
+        if !reminded && turn + 3 < MAX_TURNS && stand.iter().any(open) {
+            reminded = true;
+            talk.push_str("\nTESSEL\nNot finished yet: some goals have not been checked on this model. Check them with a ```goals block holding {}, then finish.\n");
+            continue;
+        }
         // Finished. A second agent checks new models, at most twice.
         if let (true, Some((script, report, file)), true) = (job.review, &good, reviews < 2) {
             reviews += 1;
@@ -1529,9 +1574,21 @@ fn work(
                 "Approved. It matches the request and should print.".into(),
             ));
         }
-        return Ok(reply.trim().to_string());
+        let mut said = reply.trim().to_string();
+        if built && let Some(more) = goals::closing(&differ(before(), &mine), &stand) {
+            said.push_str(&format!("\n\n{more}"));
+        }
+        return Ok(said);
     }
     Err("The agent used all its turns without finishing. The last model that built is in the editor; ask it to carry on.".into())
+}
+
+/// How the goals that stood before were changed.
+fn differ(before: Option<&[Goal]>, now: &[Goal]) -> Vec<String> {
+    before.map_or_else(
+        || vec!["The script from before does not build by itself, so Tessel cannot tell whether its goals were kept.".into()],
+        |b| goals::changed(b, now),
+    )
 }
 
 #[cfg(test)]
@@ -1745,8 +1802,12 @@ mod tests {
             let mut example = serde_json::Deserializer::from_str(&t.how[from..]).into_iter();
             let ask: serde_json::Value = example.next().unwrap().unwrap();
             assert!(
-                ["flow", "stress"].contains(&t.kind) || crate::simulate::KINDS.contains(&t.kind)
+                ["flow", "stress", "goals"].contains(&t.kind)
+                    || crate::simulate::KINDS.contains(&t.kind)
             );
+            if t.kind == "goals" {
+                assert_eq!(ask, json!({}));
+            }
             if t.kind == "stress" {
                 serde_json::from_value::<crate::stressdata::Ask>(ask).unwrap();
             }

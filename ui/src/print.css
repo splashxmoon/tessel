@@ -95,3 +95,19 @@
 .layer-bar[data-pieces] { width: auto; padding-right: var(--s-3, 6px); }
 :is(.pieces, .turns, .count, .notes, .layer-show, .my-printer) :is(button, input):focus-visible, .print .show:focus-visible { outline: 2px solid var(--aui-focus); outline-offset: -1px; }
 @media (prefers-reduced-motion: reduce) { .notes > .link i { transition: none; } }
+
+/* Can a shop make it? */
+.make-ways { display: flex; flex-direction: column; gap: var(--s-1, 2px); margin: 0 -6px; }
+.make-ways button { width: 100%; border: 0; background: none; padding: 6px; border-radius: var(--r-2, 10px); text-align: left; display: flex; flex-direction: column; gap: 2px; }
+.make-ways button:hover { background: var(--hover, color-mix(in srgb, var(--aui-ink) 5%, transparent)); }
+.make-ways [aria-pressed="true"] { background: var(--soft); }
+.make-ways button:focus-visible { outline: 2px solid var(--aui-focus); outline-offset: -1px; }
+.make-ways span { display: flex; align-items: center; gap: var(--s-3, 6px); }
+.make-ways b { font-weight: 550; }
+.make-ways .ui-bdg { margin-left: auto; }
+.make-ways small { font-size: var(--t-2, 12px); color: var(--aui-muted); }
+.make .issues .make-level { color: var(--aui-ink); font-variant-numeric: tabular-nums; }
+.make .issues .make-fix { margin-top: var(--s-2, 4px); }
+.make .issues .show { margin-left: 0; }
+.make-facts dt { flex: none; }
+.make-unknown { display: flex; flex-direction: column; gap: var(--s-3, 6px); color: var(--aui-muted); line-height: 1.5; }

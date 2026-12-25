@@ -19,9 +19,12 @@ import { MenuAt, PartBar, PartDialogs, useParts } from "@/components/Parts";
 import { TestHead } from "@/components/Simulate";
 import { AirChoice, FastPanel } from "@/components/FastPanel";
 import { EnginePanel } from "@/components/EnginePanel";
+import { GoalsPanel } from "@/components/GoalsPanel";
 import { MotionPanel } from "@/components/MotionPanel";
 import { StressPanel } from "@/components/StressPanel";
+import { ExplorePanel } from "@/components/ExplorePanel";
 import { PrintPanel } from "@/components/PrintPanel";
+import { MakeHead, MakePanel } from "@/components/MakePanel";
 import { Edge, Palette, Shortcuts, type Action } from "@/components/Shell";
 import { ChosenBar, CommandLine, Ribbon, ToolBar, useTools, type Tools } from "@/components/Tools";
 import { TOOLS } from "@/lib/tools";
@@ -35,6 +38,7 @@ import { carryCut } from "@/lib/history";
 import { curves, isCad } from "@/lib/cad";
 import { usePlate } from "@/lib/plate";
 import type { Folded, HeatReport, Shaken } from "@/components/StressMore";
+import type { Goal } from "@/lib/goals";
 import { askOf, atWork, heatAsk, heldBack, isTest, missing, shakeAsk, SIMS, TESTS, type SimId, type TestId } from "@/lib/sim";
 import { stressStore } from "@/lib/stressview";
 import { Player, readTrack, Turning, type Spinner as Turner, type MotionReport, type MotionState } from "@/lib/motion";
@@ -152,6 +156,8 @@ export function App() {
   const [flowRev, setFlowRev] = useState(-1);
   /** The test last looked at. */
   const [test, setTest] = useState<TestId>("flow");
+  /** The Print tab shows how a shop would make it, on the model as designed. */
+  const [making, setMaking] = useState(false);
   useEffect(() => { if (isTest(mode)) setTest(mode); }, [mode]);
   const [dark, setDark] = useState(document.documentElement.classList.contains("dark"));
   const [path, setPath] = useState<string | null>(null);
@@ -178,7 +184,7 @@ export function App() {
     return () => clearTimeout(t);
   }, [toast]);
 
-  const bed = usePlate({ rev, on: mode === "print", prefs, machine: boot?.machines.find((m) => m.name === prefs.machine), view, say });
+  const bed = usePlate({ rev, on: mode === "print" && !making, prefs, machine: boot?.machines.find((m) => m.name === prefs.machine), view, say });
   const [each, setEach] = useState<[number, number][]>([]);
   live.current.newBed = bed.reset;
   // Slicing something that has since been moved shows the wrong thing.
@@ -423,7 +429,7 @@ export function App() {
   const setHidden = (l: number[]) => { setHiddenState(l); view.current?.setHidden(l); };
   const remember = useCallback((p: string) => setRecent((o) => { const n = [p, ...o.filter((x) => x !== p)].slice(0, 8); keep("recent", n); return n; }), []);
 
-  useEffect(() => { view.current?.setMode(mode); }, [mode]);
+  useEffect(() => { view.current?.setMode(mode === "print" && making ? "design" : mode); }, [mode, making]);
   // Parts that turn in the wind: those chosen, as far as this model has them, seen turning in the view.
   const [chosen, setChosen] = useState<Turner[]>([]), [fast, setFast] = useState(false), [gaps, setGaps] = useState(1);
   const [where, setWhere] = useState<{ name: string; centre: Turner["axis"]; thin: Turner["axis"] }[]>([]);
@@ -458,6 +464,15 @@ export function App() {
   const burnt = useSim("engine", poll?.sims.engine, (r: EngineAnswer) => r);
   const jet: EngineState | null = poll ? { ...(burnt ?? { report: null }), running: poll.sims.engine.running, error: poll.sims.engine.error } : null;
   const fire = () => sim("engine", engineAsk(engineAt, engineSetup));
+  // What the design must do. The core measures the cheap ones at every new model; the others wait to be checked.
+  const [goals, setGoals] = useState<Goal[] | null>(null), judged = poll?.goals.rev ?? 0;
+  useEffect(() => {
+    if (!rev) return;
+    let off = false;
+    void call<Goal[]>("goals", { material: prefs.material }).then((l) => { if (!off) setGoals(l); }, () => {});
+    return () => { off = true; };
+  }, [rev, judged, prefs.material]);
+  const judge = () => attempt(async () => { await call("goals_run", { material: prefs.material }); await look(); });
   // Fast air shares the Airflow tab, and its view: one flow at a time is drawn there.
   const [swift, setSwift] = useState(false), [rush, setRush] = useState(FAST);
   const rushed = useSim("gas", poll?.sims.gas, (r: FastAnswer) => r), rushing = !!rushed && !!poll?.sims.gas.fits;
@@ -571,7 +586,7 @@ export function App() {
       if (c.running) {
         // Go where the work is when it moves, and otherwise leave the person be.
         const busy = atWork(p.sims);
-        const phase = p.flow.running ? "flow" : p.stress.running ? "stress" : busy ? SIMS[busy].tab : c.kind === "rhai" ? "design" : c.kind === "draft" ? "draft" : "";
+        const phase = p.goals.running ? "goals" : p.flow.running ? "flow" : p.stress.running ? "stress" : busy ? SIMS[busy].tab : c.kind === "rhai" ? "design" : c.kind === "draft" ? "draft" : "";
         const at = `${phase}${busy ?? ""}`;
         if (phase && at !== l.phase) { l.phase = at; setMode(phase as Mode); if (phase === "flow") airOn(busy === "gas" && !p.flow.running); if (phase === "stress") stressStore.test(busy && busy !== "motion" && busy !== "engine" && busy !== "gas" ? busy : "load"); }
         if (c.live) setWork(c.live);
@@ -648,7 +663,7 @@ export function App() {
   }, [load, build, say, engine]);
   /** Another chat is on show: fetch it now, not at the next look. */
   const turned = useCallback(async () => { while (live.current.polling) await new Promise((r) => setTimeout(r, 20)); await look(); }, [look]);
-  const active = !!(poll?.chat.running || poll?.flow.running || poll?.stress.running || Object.values(poll?.sims ?? {}).some((s) => s.running) || poll?.slice.running || poll?.printer.busy);
+  const active = !!(poll?.chat.running || poll?.flow.running || poll?.stress.running || Object.values(poll?.sims ?? {}).some((s) => s.running) || poll?.slice.running || poll?.printer.busy || poll?.explore.running);
   useEffect(() => { void look(); }, [look]);
   useEffect(() => {
     const t = setInterval(look, poll?.chat.kind ? 110 : active ? 220 : 1500);
@@ -871,6 +886,8 @@ export function App() {
     { label: "Use less plastic", ask: "Use less plastic without making it weaker where it matters" },
   ] : mode === "stress" ? [
     { label: "Check that it holds", ask: "Check that this holds its load. Say what you held, what you pushed with, and the safety factor" },
+  ] : mode === "goals" ? [
+    { label: "Check the goals", ask: "Check all goals of this design. Change the design until each is met, and leave the goals as they are" },
   ] : mode === "engine" ? [
     { label: "More thrust", ask: "Estimate what this engine gives, say what limits its thrust, and improve it. Tell me which inputs are assumed" },
   ] : mode === "motion" ? [
@@ -910,6 +927,7 @@ export function App() {
     if (h.includes("dark")) setTheme("dark");
     if (h.includes("draft")) setMode("draft");
     if (h.includes("print")) setMode("print");
+    if (h.includes("make")) { setMode("print"); setMaking(true); }
     if (h.includes("flow")) setMode("flow");
     if (h.includes("fast")) { setMode("flow"); airOn(true); }
     if (h.includes("stress")) setMode("stress");
@@ -918,11 +936,12 @@ export function App() {
     if (watts) stressStore.warm({ watts });
     if (h.includes("motion")) setMode("motion");
     if (h.includes("engine")) setMode("engine");
+    if (h.includes("explore")) setMode("explore");
     // #flow&spin=propeller,6000 turns a part about its thin way.
     const [, turns, rpm] = h.match(/spin=([^,&]+),(-?\d+)/) ?? [];
     if (turns) setChosen([{ name: turns, axis: [0, 0, 1], centre_mm: [0, 0, 0], rpm: +rpm, inertia_kg_m2: null }]);
     if (h.includes("slice")) void slice();
-    if (h.includes("run")) void (h.includes("fast") ? sim("gas", fastAsk(h.includes("past") ? { ...FAST, way: "past" } : FAST)) : h.includes("stress=") ? more(stressStore.get().test as "heat") : h.includes("stress") ? strain() : h.includes("motion") ? sim("motion") : h.includes("engine") ? fire() : flow());
+    if (h.includes("run")) void (h.includes("fast") ? sim("gas", fastAsk(h.includes("past") ? { ...FAST, way: "past" } : FAST)) : h.includes("stress=") ? more(stressStore.get().test as "heat") : h.includes("stress") ? strain() : h.includes("motion") ? sim("motion") : h.includes("engine") ? fire() : h.includes("goals") ? judge() : flow());
   });
 
   const focus = () => { const both = panels.showLeft || panels.showRight; setPanels({ showLeft: !both, showRight: !both }); };
@@ -999,6 +1018,7 @@ export function App() {
     { group: "Do", label: "Run the wind tunnel", icon: Icons.wind, words: "airflow cfd drag", off: !model || locked, run: () => { setMode("flow"); void flow(); } },
     { group: "Do", label: "Run the movement", icon: Icons.play, words: "motion simulate joints hinge motor kinematics torque collision", off: !model || locked || model.joints === null, run: () => { setMode("motion"); void sim("motion"); } },
     { group: "Do", label: "Run fast air or a duct", icon: Icons.wind, words: "supersonic mach nozzle shock compressible gas", off: !model || locked, run: () => { setMode("flow"); airOn(true); setPanels({ showRight: true }); } },
+    { group: "Do", label: "Check all goals", icon: Icons.check, words: "requirements limits pass fail must spec", off: !model || locked || !goals?.length, run: () => { setMode("goals"); setPanels({ showRight: true }); void judge(); } },
     { group: "Do", label: "Run the engine", icon: Icons.around, words: "jet turbine thrust fuel ducted fan turbojet", off: !model || locked, run: () => { setMode("engine"); void fire(); } },
     ...([["heat", "Work out the heat", Icons.sun, "warm hot temperature cooling thermal"], ["shake", "Find how it shakes", Icons.pulse, "vibration frequency resonance modes ring"], ["buckle", "Check if it folds", Icons.fold, "buckling column thin"]] as const).map(([k, label, icon, words]) => ({ group: "Do", label, icon, words, off: !model || locked, run: () => { setMode("stress"); stressStore.test(k); setPanels({ showRight: true }); } })),
     { group: "Do", label: "Check the stress", icon: Icons.bed, words: "strength fea load safety bend", off: !model || locked, run: () => { setMode("stress"); stressStore.test("load"); setPanels({ showRight: true }); if (!missing(stressStore.get().setup)) void strain(); } },
@@ -1026,7 +1046,8 @@ export function App() {
     { group: "View", label: unit === "mm" ? "Show sizes in inches" : "Show sizes in millimetres", icon: Icons.sizes, words: "units imperial metric", run: () => setUnitState(unit === "mm" ? "in" : "mm") },
     { group: "Go to", label: "Draft", icon: Icons.pen, keys: "⌘1", words: "drawing 2d", run: () => setMode("draft") },
     { group: "Go to", label: "Design", icon: Icons.cube, keys: "⌘2", words: "model 3d", run: () => setMode("design") },
-    { group: "Go to", label: "Print", icon: Icons.layers, keys: "⌘3", words: "bambu slicer", run: () => setMode("print") },
+    { group: "Go to", label: "Print", icon: Icons.layers, keys: "⌘3", words: "bambu slicer", run: () => { setMode("print"); setMaking(false); } },
+    { group: "Go to", label: "Can a shop make it?", icon: Icons.test, words: "machine mill lathe turn sheet metal bend cnc laser plate manufacture", off: !model, run: () => { setMode("print"); setMaking(true); setPanels({ showRight: true }); } },
     ...TESTS.map((t) => ({ group: "Go to", label: t.label, about: "Simulate", icon: t.id === "flow" ? Icons.wind : t.id === "motion" ? Icons.turn : t.id === "engine" ? Icons.around : Icons.bed, keys: t.id === test ? "⌘4" : undefined, words: `simulate ${t.about} cfd fea strength`, run: () => setMode(t.id) })),
     ...([["script", "Script"], ["versions", "Versions"], ["help", "Help with the script language"]] as const).map(([t, label]) => ({ group: "Go to", label, icon: Icons.file, run: () => { setMode("design"); setTab(t); setPanels({ showRight: true }); } })),
     ...(model?.params ?? []).map((p) => ({ group: "Sizes", label: cap(p.name), about: String(+p.value.toFixed(3)), icon: Icons.sizes, words: "size parameter", off: locked, run: () => { setMode("design"); setTab("sizes"); setPanels({ showRight: true }); keep("section:sizes", true); setTimeout(() => document.getElementById(`size-${p.name}`)?.focus(), 80); } })),
@@ -1137,8 +1158,9 @@ export function App() {
           onReset={() => void attempt(reset)} onFix={fix} onCopy={copy} onScript={edit} onCommit={commit}
           onLive={(p, v) => { cancelAnimationFrame(drag.current); drag.current = requestAnimationFrame(() => build(script, { set: { [p.name]: v }, cut })); }} />
       )}
-      {panels.showRight && mode === "print" && boot && (
-        <PrintPanel bed={bed} prefs={prefs} setPrefs={setPrefs} machines={boot.machines} materials={boot.materials} poll={poll} printer={poll?.printer ?? boot.printer}
+      {panels.showRight && mode === "print" && making && <MakePanel head={<MakeHead making onMaking={setMaking} />} rev={rev} view={view.current} locked={locked} say={say} onAsk={(t) => { setDraft(t); write(); }} />}
+      {panels.showRight && mode === "print" && !making && boot && (
+        <PrintPanel head={<MakeHead making={false} onMaking={setMaking} />} bed={bed} prefs={prefs} setPrefs={setPrefs} machines={boot.machines} materials={boot.materials} poll={poll} printer={poll?.printer ?? boot.printer}
           slicer={boot.slicer} layers={layers} locked={locked} light={(l) => view.current?.plate.light(l)} onSlice={slice} onStop={() => void call("slice_stop")} onExport={save} say={say}
           onAsk={(t) => { setDraft(t); write(); }} onOpenInSlicer={() => attempt(() => call("handoff", bed.ask))} />
       )}
@@ -1161,6 +1183,9 @@ export function App() {
           onAsk={() => setDraft("Add the joints and motors that make this move as it should, then run the movement and check that nothing collides.")}
           onStress={(part, at) => { stressStore.set({ part, moment: +at.toFixed(3), holds: [], pushes: [], floor: false, wind: false, heat: false }); stressStore.test("load"); setMode("stress"); }} />
       )}
+      {panels.showRight && mode === "goals" && (
+        <GoalsPanel head={<TestHead at="goals" onTest={setMode} />} goals={goals} check={poll?.goals ?? null} busy={locked || !model} onRun={() => void judge()} onStop={() => void call("goals_stop")} onAsk={(t) => { setDraft(t); write(); }} />
+      )}
       {panels.showRight && mode === "engine" && (
         <EnginePanel head={<TestHead at="engine" onTest={setMode} />} engine={jet} at={engineAt} setup={engineSetup} stale={!!burnt && !poll?.sims.engine.fits} busy={locked || !model}
           onAt={setEngineAt} onSetup={setEngineSetup} onRun={() => void fire()} onStop={() => halt("engine")} />
@@ -1174,11 +1199,16 @@ export function App() {
           }} />
       )}
 
+      {panels.showRight && mode === "explore" && (
+        <ExplorePanel head={<TestHead at="explore" onTest={setMode} />} script={script} model={model} poll={poll?.explore ?? null} material={prefs.material} busy={locked || !model || cut !== null} look={look}
+          onStress={() => { stressStore.test("load"); setMode("stress"); }} onShow={(src, done) => (src === null ? restore() : trial(src, done))} onTake={change} />
+      )}
+
       {mode === "design" && <Ribbon t={tools} locked={locked || !model} />}
       <div className="tools" data-flat={flat || undefined}>
         {cut !== null && !locked && <div className="float rolled" role="status"><i>{Icons.undo}</i><p><b>Rolled back.</b> {model?.extra.rolled ? `${model.extra.rolled.replace(/^Rolled back: t/, "T").replace(/ out of this model$/, " out")}${mode === "design" ? "" : ", here too"}.` : "The steps below the bar are left out."}</p><Button size="sm" variant="secondary" onClick={() => roll(null)}>Roll forward</Button></div>}
         {locked && poll && <LiveBar poll={poll} name={live.current.name} items={poll.chat.work?.id === poll.chat.id ? items : []} onStop={stop} />}
-        {mode === "print" && layers > 0 && !locked && <LayerBar pieces={bed.solid} setPieces={bed.setSolid} layers={layers} layer={layer} height={poll?.slice.summary?.height ?? prefs.slice.layer} each={each[layer - 1]} setLayer={(n) => { setLayerState(n); view.current?.setLayer(n); }} />}
+        {mode === "print" && !making && layers > 0 && !locked && <LayerBar pieces={bed.solid} setPieces={bed.setSolid} layers={layers} layer={layer} height={poll?.slice.summary?.height ?? prefs.slice.layer} each={each[layer - 1]} setLayer={(n) => { setLayerState(n); view.current?.setLayer(n); }} />}
         {mode === "design" && !locked && model && (tools.tool ? <ToolBar key={tools.tool.id} t={tools} unit={unit} /> : (tools.chosen || tools.spots.length > 0) && <ChosenBar t={tools} unit={unit} handle={handle} setHandle={setHandle} drag={grab} onAsk={write} view={view.current} onCut={cutAt} />)}
         {mode === "design" && sel.length > 0 && !tools.owns && !locked && model && <PartBar parts={parts} sel={sel} handle={handle} setHandle={setHandle} snap={snap} setSnap={setSnap} unit={unit} drag={grab} view={view.current} locked={locked} color={sel.length === 1 ? model.parts[sel[0]]?.color ?? null : null} />}
         {!flat && <ViewBar eyes={eyes} set={setEyes} onView={(v) => view.current?.view(v, false, v === "iso" && mode === "design" && sel.length === 1 ? sel[0] : -1)} views={viewItems()} adds={null} refs={model?.extra.refs ?? []} across={view.current?.across ?? 100} unit={unit} design={mode === "design"} frame={mode === "design" ? (bar) => <CommandLine t={tools} locked={locked || !model}>{bar}</CommandLine> : undefined} />}

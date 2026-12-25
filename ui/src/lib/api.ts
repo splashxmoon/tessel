@@ -1,4 +1,6 @@
+import type { GoalsPoll } from "./goals";
 import type { Spinner, Spun } from "./motion";
+import type { ExplorePoll } from "./explore";
 import type { SimId, SimPoll, StressState } from "./sim";
 
 /** The Rust core. In the app it is a direct call; in the browser (development) a local server. */
@@ -137,15 +139,17 @@ export type Poll = {
   flow: { running: boolean; progress: number; history: [number, number][]; field: number; report: FlowReport | null; error: string | null; direction: string; /** The parts that turned in the run, and "gpu" when it was a fast preview. */ spinners: Spinner[]; device: string };
   stress: StressState;
   sims: Record<SimId, SimPoll>;
+  goals: GoalsPoll;
   chat: {
     /** The chat on show, the one the agent works in, and one with an answer not seen yet. */
     id: string; title: string; work: { id: string; title: string } | null; news: { id: string; title: string } | null;
     running: boolean; status: string; clock?: string; from: number; items: ChatItem[]; rev: number; script: string | null; draw: { id: number; script: string } | null;
     /** The answer being written, the kind of block it is in, and a drawing's commands so far. */
-    typing: string; kind: "" | "rhai" | "draft" | "flow" | "stress" | SimId; sketching: string;
+    typing: string; kind: "" | "rhai" | "draft" | "flow" | "stress" | "goals" | SimId; sketching: string;
     /** The model being written: its text, the step on show, and the number of the picture of it. */
     live: { script: string; line: string; row: number; rev: number } | null };
   printer: PrinterState;
+  explore: ExplorePoll;
 };
 export type Start = {
   version: string; script: string | null; drawing: unknown; prefs: Prefs | null; examples: { name: string; script: string }[];

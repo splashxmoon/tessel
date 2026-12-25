@@ -5,12 +5,15 @@ use crate::arrange::{self, Body, Lay, Plan, Plate};
 use crate::attach::{self, Attachment};
 use crate::chats::Chats;
 use crate::files;
+use crate::goals;
 use crate::live::Live;
 use crate::mesh::Mesh;
 use crate::print::{self, Check, MACHINES, MATERIALS, machine, material};
 use crate::script::{self, Model, Param};
 use crate::skills;
-use crate::{bambu, cfd, export, flowdata, inspect, raster, simulate, slicer, stress, stressdata};
+use crate::{
+    bambu, cfd, explore, export, flowdata, inspect, raster, simulate, slicer, stress, stressdata,
+};
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
@@ -160,11 +163,15 @@ pub struct App {
     stress_stop: Mutex<Arc<AtomicBool>>,
     /// Every other test.
     lab: simulate::Lab,
+    /// What the design must do, and how it does.
+    goals: goals::Checks,
     chat: Mutex<Chat>,
     chat_stop: Mutex<Arc<AtomicBool>>,
     /// The model an agent is writing, while one is at work.
     live: Mutex<Option<Arc<Live>>>,
     printer: Mutex<Machine>,
+    /// The search through versions.
+    explore: explore::Desk,
 }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -273,6 +280,7 @@ impl App {
             stress: Default::default(),
             stress_stop: Default::default(),
             lab: Default::default(),
+            goals: Default::default(),
             chat: Mutex::new(chat),
             chat_stop: Default::default(),
             live: Default::default(),
@@ -280,7 +288,16 @@ impl App {
                 printer,
                 ..Default::default()
             }),
+            explore: Default::default(),
         })
+    }
+
+    /// No heavy test is at work, so the search may start its next one.
+    fn at_rest(&self) -> bool {
+        let f = lock(&self.flow);
+        let flow = f.running || f.sweep.running;
+        drop(f);
+        !(flow || lock(&self.stress).running || lock(&self.slice).running || self.lab.busy())
     }
 
     fn model(&self) -> Result<Arc<Model>, String> {
@@ -336,11 +353,13 @@ impl App {
             &self.slice_stop,
             &self.flow_stop,
             &self.stress_stop,
+            &self.goals.stop,
             &self.chat_stop,
         ] {
             lock(s).store(true, Ordering::Relaxed);
         }
         self.lab.stop_all();
+        self.explore.stop_all();
     }
 
     pub fn call(self: &Arc<Self>, name: &str, a: &Value) -> Result<Value, String> {
@@ -588,6 +607,10 @@ impl App {
             "stress_stop" => Ok(json!(
                 lock(&self.stress_stop).store(true, Ordering::Relaxed)
             )),
+            "making" => Ok(json!(crate::making::check(&*self.model()?))),
+            "flat_pattern" => {
+                crate::making::flat_pattern(&*self.model()?, arg(a, "part")?).map(|s| json!(s))
+            }
             "stress_materials" => Ok(json!(stressdata::materials())),
             "sim_run" => {
                 let kind: String = arg(a, "kind")?;
@@ -602,6 +625,23 @@ impl App {
             }
             // The whole report, fetched once: "poll" only says there is one.
             "sim_report" => self.lab.report(&arg::<String>(a, "kind")?),
+            // How each goal stands. "poll" says when to ask again.
+            "goals" => {
+                let printing: String = arg::<Option<String>>(a, "material")?.unwrap_or_default();
+                Ok(json!(self.goals.list(&self.model()?, &printing)))
+            }
+            "goals_run" => {
+                let printing: String = arg::<Option<String>>(a, "material")?.unwrap_or_default();
+                let only: Option<Vec<usize>> = arg(a, "only")?;
+                let (m, app) = (self.model()?, self.clone());
+                let stop = renew(&self.goals.stop);
+                self.goals.begin();
+                std::thread::spawn(move || {
+                    let _ = app.goals.run(&m, &printing, only.as_deref(), &stop);
+                });
+                Ok(Value::Null)
+            }
+            "goals_stop" => Ok(json!(lock(&self.goals.stop).store(true, Ordering::Relaxed))),
             "accounts" => Ok(json!(agent::accounts())),
             "skills" => Ok(json!(skills::all(&arg::<String>(a, "dir")?))),
             "sign_in" => agent::sign_in(&arg::<String>(a, "tool")?, &arg::<String>(a, "dir")?)
@@ -668,6 +708,9 @@ impl App {
                 };
                 r.map(|_| Value::Null)
                     .map_err(|e| format!("Bambu Studio did not open: {e}"))
+            }
+            n if n.starts_with("explore_") => {
+                explore::Desk::call(self, |s| &s.explore, App::at_rest, &self.dir, n, a)
             }
             _ => Err(format!("unknown call {name}")),
         }
@@ -1454,7 +1497,7 @@ impl App {
             let now = (self.rev.load(Ordering::SeqCst), lock(&self.model).clone());
             self.lab.poll((now.0, now.1.as_ref()))
         };
-        json!({"slice": slice, "flow": flow, "stress": stress, "sims": sims, "chat": chat, "printer": self.printer_json()})
+        json!({"slice": slice, "flow": flow, "stress": stress, "sims": sims, "chat": chat, "printer": self.printer_json(), "explore": self.explore.poll(&self.dir)})
     }
 
     fn printer_json(&self) -> Value {
@@ -1714,6 +1757,7 @@ impl Workshop for Shop<'_> {
         ));
         s.push_str(&measured(&m, material(&self.material).density));
         s.push_str(&swept(src, &m, self.cancel));
+        s.push_str(&aimed(&self.app.goals.list(&m, &self.material)));
         *lock(&self.built) = Some(m);
         Ok(s)
     }
@@ -1782,6 +1826,22 @@ impl Workshop for Shop<'_> {
         lab.run(kind, &m, &sim_ask(ask)?, &self.material, self.cancel)
     }
 
+    fn goals(&self, ask: &str) -> Result<String, String> {
+        let m = lock(&self.built)
+            .clone()
+            .map_or_else(|| self.app.model(), Ok)?;
+        self.share(&self.app.goals.stop);
+        (self.app.goals).answer(&m, &self.material, ask, self.cancel)
+    }
+
+    fn standing(&self) -> (Vec<goals::Goal>, Vec<goals::Verdict>) {
+        lock(&self.built)
+            .as_ref()
+            .map_or_else(Default::default, |m| {
+                (m.goals.clone(), self.app.goals.list(m, &self.material))
+            })
+    }
+
     /// The drawing lives in the window, so leave the commands there and wait.
     fn draw(&self, commands: &str, picture: &Path) -> Result<String, String> {
         {
@@ -1834,6 +1894,14 @@ fn measured(m: &Model, density: f64) -> String {
         s.push_str(&format!("\nprinted: {l}"));
     }
     s
+}
+
+/// How a new model's goals stand, for the agent that built it.
+fn aimed(all: &[goals::Verdict]) -> String {
+    if all.is_empty() {
+        return String::new();
+    }
+    format!("\nGOALS: {}", goals::told(all, false))
 }
 
 /// Build at both ends of every slider, so a design that only works as it
@@ -2033,7 +2101,7 @@ fn looked(m: &Model, ask: &str, picture: &Path) -> Result<(bool, String), String
 
 /// The same workshop without an app around it, for the command line.
 #[derive(Default)]
-pub struct Bench(Mutex<Option<Arc<Model>>>, simulate::Lab);
+pub struct Bench(Mutex<Option<Arc<Model>>>, simulate::Lab, goals::Checks);
 
 impl Workshop for Bench {
     fn build(&self, src: &str, picture: &Path) -> Result<String, String> {
@@ -2043,7 +2111,9 @@ impl Workshop for Bench {
         let mut s = describe_check(&print::check(&m, &MACHINES[0], &MATERIALS[0]));
         s.push_str(&measured(&m, MATERIALS[0].density));
         s.push_str(&swept(src, &m, &Arc::default()));
-        *lock(&self.0) = Some(Arc::new(m));
+        let m = Arc::new(m);
+        s.push_str(&aimed(&self.2.list(&m, MATERIALS[0].name)));
+        *lock(&self.0) = Some(m);
         Ok(s)
     }
     fn look(&self, ask: &str, picture: &Path) -> Result<(bool, String), String> {
@@ -2103,6 +2173,16 @@ impl Workshop for Bench {
         let stop = renew(self.1.switch(kind)?);
         self.1
             .run(kind, &m, &sim_ask(ask)?, MATERIALS[0].name, &stop)
+    }
+    fn goals(&self, ask: &str) -> Result<String, String> {
+        let m = lock(&self.0).clone().ok_or("Build a model first.")?;
+        let stop = renew(&self.2.stop);
+        self.2.answer(&m, MATERIALS[0].name, ask, &stop)
+    }
+    fn standing(&self) -> (Vec<goals::Goal>, Vec<goals::Verdict>) {
+        lock(&self.0).as_ref().map_or_else(Default::default, |m| {
+            (m.goals.clone(), self.2.list(m, MATERIALS[0].name))
+        })
     }
 }
 
@@ -2424,6 +2504,63 @@ mod tests {
         cancel.store(true, Ordering::Relaxed);
         assert_eq!(shop.stress(HELD_BAR).unwrap_err(), "Stopped.");
         assert_eq!(wait(&a, "stress")["running"], false);
+    }
+
+    #[test]
+    fn goals_are_checked_for_the_window_and_for_an_agent() {
+        let a = app();
+        let held = r#"let held = #{ detail: "quick", holds: ["Floor"], loads: [#{ Force: #{ at: [0, 0, 40], newtons: [20, 0, 0], spread_mm: 5 } }] };"#;
+        let script = |g: &str| format!("box(10, 10, 40); {held} {g} box(10, 10, 40)");
+        let first = script(r#"goal("bend < 1 mm", held); goal("weight < 10 g");"#);
+        a.call("build", &json!({"script": first})).unwrap();
+        let states = || {
+            let l = a.call("goals", &json!({"material": "PLA"})).unwrap();
+            let l = l.as_array().unwrap().clone();
+            l.iter().map(|g| g["state"].clone()).collect::<Vec<_>>()
+        };
+        assert_eq!(states(), ["unchecked", "pass"]);
+        a.call("goals_run", &json!({"material": "PLA"})).unwrap();
+        let p = wait(&a, "goals");
+        assert!(p["error"].is_null() && p["rev"] == 2, "{p}");
+        assert_eq!(states(), ["pass", "pass"]);
+        // The Stress tab still shows what the person left there: nothing.
+        assert!(a.call("poll", &json!({"chat": 0})).unwrap()["stress"]["report"].is_null());
+        // An agent hears of them with every build, and its check shows in the window.
+        let cancel = Arc::new(AtomicBool::new(false));
+        let shop = Shop {
+            app: &a,
+            machine: String::new(),
+            material: "PLA".into(),
+            cancel: &cancel,
+            built: Mutex::new(None),
+        };
+        let picture = a.dir.join("view.png");
+        let next =
+            script(r#"goal("bend < 1 mm", held); goal("weight < 2 g");"#).replace("40)", "41)");
+        let said = shop.build(&next, &picture).unwrap();
+        assert!(
+            said.contains("GOALS: 0 of 2 goals met, 1 not met, 1 out of date.")
+                && said.contains("2. FAIL: Weighs under 2 g."),
+            "{said}"
+        );
+        assert!(
+            shop.goals(r#"{"only": [3]}"#)
+                .unwrap_err()
+                .contains("no goal 3")
+        );
+        assert!(
+            shop.goals(r#"{"all": true}"#)
+                .unwrap_err()
+                .contains("not right")
+        );
+        let said = shop.goals("{}").unwrap();
+        assert!(said.starts_with("1 of 2 goals met, 1 not met."), "{said}");
+        let (goals, stand) = shop.standing();
+        assert_eq!((goals.len(), stand[0].state), (2, goals::Standing::Pass));
+        a.call("build", &json!({"script": next})).unwrap();
+        assert_eq!(states(), ["pass", "fail"]);
+        cancel.store(true, Ordering::Relaxed);
+        assert_eq!(shop.goals("{}").unwrap_err(), "Stopped.");
     }
 
     #[test]

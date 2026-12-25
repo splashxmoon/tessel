@@ -3,7 +3,7 @@
 //! dimensions hold on to. Everything is in millimetres; a view's own axes run
 //! to the right and up from where the model's origin lands on it.
 mod cut;
-mod fit;
+pub(crate) mod fit;
 mod hide;
 mod pins;
 mod table;

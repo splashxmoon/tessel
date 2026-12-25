@@ -193,6 +193,39 @@ MOTION (parts by name, places as built; the Simulate tab and the agent's motion 
   motor_speed("shaft", 300, 0.1);
   motion_time(1);
 
+GOALS (what the design must do. They change nothing in the shape; Tessel checks them and tells pass, fail or unknown)
+  goal("weight < 200 g");   goal("bend < 1 mm", held);   goal("Holds 50 kg on the hook", "safety >= 2", held);   a title may come first
+  One figure, one of < <= > >=, one limit with its unit. A figure that needs a test takes that test's settings as a map:
+  size <= 120 x 80 x 40 mm      along x, y and z as the model stands      width  depth  height   mm, cm or m      weight   g or kg
+                        measured at once, on all that is made or on #{ part: "lid" }
+  safety >= 2   bend < 1 mm   stress < 50 MPa      stress check: part, holds, loads, material, heat, moment, detail
+  hottest < 60 C   coldest > 5 C                   heat run: part, watts, sources, surfaces, start_c, seconds, material, detail
+  ringing > 120 Hz      the lowest speed at which it rings: part, holds, loads, material, detail
+  folding >= 3          how many times the load could grow before a thin part folds: as for safety
+  no collisions         the movement of the joints under MOTION; seconds if not motion_time()
+  holds: "Floor" (its lowest face) or #{ Box: #{ lo: [x, y, z], hi: [x, y, z] } } round the held patch of surface, a little larger than it
+  loads: #{ Force: #{ at: [x, y, z], newtons: [x, y, z], spread_mm: r } } on the surface round a point   #{ Weight: #{ g: 1 } }
+         #{ Torque: #{ at: p, newton_metres: [x, y, z], spread_mm: r } }   #{ Pressure: #{ lo: p, hi: q, pascals: n } }
+  surfaces: #{ Film: #{ on: "All", w_m2k: 8, celsius: 25 } } air along it   #{ Fixed: #{ on: #{ Box: #{ lo: p, hi: q } }, celsius: 25 } }
+  part is one part's name; without it all that is made counts as one piece. heat: true adds the heat of the goal about "hottest" on the
+  same part. moment: 0.25 takes the loads of one part that far into the movement, without holds. detail is quick, normal or fine.
+  Several goals with the same settings share one test, so keep the settings in a variable. Write places with the sizes the shape uses.
+  GOALS EXAMPLE: a shelf bracket that carries 50 kg
+  let deep = param("depth", 60.0, 30.0, 90.0);
+  let thick = 6.0;
+  let back = box(40, thick, 80).move(0, thick / 2, 0);
+  let arm = box(40, deep, thick).move(0, -deep / 2, 80 - thick);
+  let web = wedge(deep, 6, 60).rotate(180, 0, -90).move(0, -deep / 2, 80 - thick);
+  part("bracket", back + arm + web);
+  made_of("bracket", "6061");
+  let held = #{ part: "bracket",
+    holds: [#{ Box: #{ lo: [-21, thick - 0.5, -1], hi: [21, thick + 0.5, 81] } }],
+    loads: [#{ Force: #{ at: [0, -deep + 10, 80], newtons: [0, 0, -50 * 9.81], spread_mm: 8 } }] };
+  goal("Holds 50 kg at the end", "safety >= 2", held);
+  goal("bend < 1 mm", held);
+  goal("weight < 200 g");
+  goal("size <= 40 x 100 x 80 mm");
+
 LANGUAGE (Rhai)
   let x = 1.0;   x += 2.0;   if a > b { } else { }   for i in 0..6 { }   fn rib(h) { box(2, 20, h) }
   Functions cannot see outer variables: pass everything in as arguments.

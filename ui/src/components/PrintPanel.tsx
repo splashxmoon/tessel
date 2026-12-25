@@ -17,6 +17,8 @@ import { Section } from "./Section";
 import { Slider } from "./Slider";
 
 type Props = {
+  /** The switch between printing and other ways to make it. */
+  head?: React.ReactNode;
   bed: Bed;
   prefs: Prefs;
   setPrefs: (p: Partial<Prefs>) => void;
@@ -107,6 +109,7 @@ export function PrintPanel(p: Props) {
 
   return (
     <section className="panel side print" aria-label="Print">
+      {p.head}
       <div className="panel-body">
         <Section id="setup" title="Printer and material" summary={`${prefs.machine}, ${prefs.material}`}>
           <div className="print-setup">
