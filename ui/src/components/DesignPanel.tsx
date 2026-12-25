@@ -19,7 +19,7 @@ import { Slider } from "./Slider";
 import type { Tools } from "./Tools";
 
 export type Tab = "sizes" | "script" | "versions" | "help";
-export type Version = { src: string; label: string; at: number; thumb?: string; /** Where the model was rolled back to, if it was. */ cut?: number | null };
+export type Version = { src: string; label: string; at: number; thumb?: string; /** Where the model was rolled back to, if it was. */ cut?: number | null; /** Which document it belongs to, so that undo goes back to that one. */ doc?: string };
 type Props = {
   tab: Tab; setTab: (t: Tab) => void;
   model: ModelInfo | null; check: Check | null; material: string; density: number;

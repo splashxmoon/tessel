@@ -57,7 +57,7 @@ export function useTools(h: Host) {
   const tool = id ? T.toolOf(id) : null;
 
   const chosen = useMemo(() => { if (!bit) return null; const i = placed.findIndex((p, j) => p.id === bit.id && placed.slice(0, j).filter((q) => q.id === bit.id).length === bit.nth), mark = marks.find((m) => m.id === bit.id); return i < 0 || !mark ? null : { i, mark, placed: placed[i] }; }, [bit, placed, marks]);
-  const busy = () => { if (h.locked) h.say("The agent is working on the model. Change it when it is done, or stop it first.", true); return h.locked; };
+  const busy = () => { if (h.locked) h.say("You are looking at the agent's version. Go back to yours to change it.", true); return h.locked; };
 
   // What a click in the view chooses, for the tool in hand.
   const on = !!(chosen || h.sel.length || names.length === 1), also = tool && on ? tool.also?.(values) ?? null : null;

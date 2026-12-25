@@ -161,6 +161,8 @@ fn run() -> Result<(), String> {
                 effort: &effort,
                 request: &request,
                 script: &start,
+                level: agent::Level::Do,
+                offer: None,
                 drawing: None,
                 history: &[],
                 files: &[],

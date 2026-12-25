@@ -82,6 +82,8 @@ struct Flow {
     settings: Option<cfd::Settings>,
     blow: simulate::Blow,
     mesh: Option<Arc<Mesh>>,
+    /// Whether that is still the shape on show, by the model's number.
+    fits: Option<(u64, bool)>,
     /// A series of runs for a polar, which a single run leaves alone.
     sweep: flowdata::Sweeping,
 }
@@ -109,9 +111,23 @@ struct Strain {
     of: Option<Arc<Model>>,
     fits: Option<(u64, bool)>,
 }
+#[derive(Clone, Default)]
+struct Turn {
+    level: agent::Level,
+    base: String,
+    doc: String,
+    name: String,
+    asked: String,
+    /// The suggestion it made, if it did.
+    made: u64,
+}
 #[derive(Default)]
 struct Chat {
     running: bool,
+    /// What the current run was asked, and how much it may do.
+    turn: Turn,
+    /// The chat its last model belongs to.
+    script_of: String,
     /// Which run is the current one: a stopped run may still be finishing a
     /// step, and nothing it says after that counts.
     run: u64,
@@ -167,6 +183,11 @@ pub struct App {
     goals: goals::Checks,
     chat: Mutex<Chat>,
     chat_stop: Mutex<Arc<AtomicBool>>,
+    /// The switch of the test an agent is running, which is not the person's.
+    agent_test: Mutex<Option<Arc<AtomicBool>>>,
+    /// What a suggestion would add and take away.
+    compared: crate::differ::Desk,
+    hints_stop: Mutex<Arc<AtomicBool>>,
     /// The model an agent is writing, while one is at work.
     live: Mutex<Option<Arc<Live>>>,
     printer: Mutex<Machine>,
@@ -288,6 +309,9 @@ impl App {
             goals: Default::default(),
             chat: Mutex::new(chat),
             chat_stop: Default::default(),
+            agent_test: Default::default(),
+            compared: Default::default(),
+            hints_stop: Default::default(),
             live: Default::default(),
             printer: Mutex::new(Machine {
                 printer,
@@ -707,6 +731,27 @@ impl App {
                 .map(|_| Value::Null),
             "chat_delete" => lock(&self.chat).chats.delete(&id()?).map(|_| Value::Null),
             "chat_restore" => lock(&self.chat).chats.restore(&id()?).map(|_| Value::Null),
+            "offer" => (lock(&self.chat).chats.offer(&id()?)).map(|o| json!(o)),
+            "offer_set" => {
+                let done = serde_json::from_value(a.clone()).map_err(|e| e.to_string())?;
+                (lock(&self.chat).chats)
+                    .settle_offer(&id()?, arg(a, "rev")?, &done)
+                    .map(|b| json!(b))
+            }
+            "compare" => {
+                let printing: String = arg(a, "material").unwrap_or_default();
+                let (m, src) = (self.model()?, arg::<String>(a, "script")?);
+                (self.compared).run(&m, &src, material(&printing).density, &|m| {
+                    self.goals.list(m, &printing)
+                })
+            }
+            "hints" => {
+                let (mach, mat): (String, String) = (arg(a, "machine")?, arg(a, "material")?);
+                let (m, stop) = (self.model()?, renew(&self.hints_stop));
+                let goals = self.goals.list(&m, &mat);
+                crate::hints::find(&m, machine(&mach), material(&mat), &goals, &stop)
+                    .map(|l| json!(l))
+            }
             "chat_model" => lock(&self.chat).chats.model(&id()?).map(|s| json!(s)),
             "poll" => Ok(self.poll(a["chat"].as_u64().unwrap_or(0) as usize, a["of"].as_str())),
             "printer_find" => bambu::discover(4.0).map(|l| json!(l)),
@@ -870,6 +915,7 @@ impl App {
                     }
                 }
             }
+            "compare" => out = self.compared.bin(put),
             "try" => {
                 let m = lock(&self.tried).clone().ok_or("Nothing is being tried.")?;
                 out.extend((m.parts.len() as u32).to_le_bytes());
@@ -1241,6 +1287,8 @@ impl App {
         let about: Option<String> = arg(a, "about").unwrap_or(None);
         let script: String = arg(a, "script")?;
         let drawing: Option<String> = arg(a, "drawing").unwrap_or(None);
+        let level: agent::Level = arg(a, "level").unwrap_or_default();
+        let offer: Option<String> = arg(a, "offer").unwrap_or(None);
         let account: Account = arg(a, "account")?;
         let model: String = arg(a, "model").unwrap_or_default();
         let effort: String = arg(a, "effort").unwrap_or_default();
@@ -1268,6 +1316,14 @@ impl App {
                 return Err("The agent is still working on the last request.".into());
             }
             c.chats.begin(a["chat"].as_str().unwrap_or(""))?;
+            c.turn = Turn {
+                level,
+                base: script.clone(),
+                doc: arg(a, "doc").unwrap_or_default(),
+                name: arg(a, "name").unwrap_or_default(),
+                asked: request.lines().next().unwrap_or("").into(),
+                made: 0,
+            };
             let k = c.chats.work();
             k.script = script.clone();
             let old = k.talk.clone();
@@ -1290,7 +1346,7 @@ impl App {
                 })
                 .collect();
             k.items
-                .push(json!({"kind": "say", "who": "You", "text": request, "files": a["files"]}));
+                .push(json!({"kind": "say", "who": "You", "text": request, "files": a["files"], "about": a["pointed"]}));
             let mut said = asked.clone();
             for f in &fresh {
                 said.push_str(&format!("\n(attached {})", f.name));
@@ -1305,6 +1361,8 @@ impl App {
         };
         let stop = renew(&self.chat_stop);
         let app = self.clone();
+        // It talks about the model as it was when it was asked.
+        let shape = self.model().ok();
         let mut skills = skills::all(&account.dir);
         match &off {
             Some(off) => skills.retain(|s| !off.contains(&s.name)),
@@ -1316,7 +1374,7 @@ impl App {
                 machine: mach,
                 material: mat,
                 cancel: &stop,
-                built: Mutex::new(None),
+                built: Mutex::new(shape),
             };
             let job = agent::Job {
                 account: &account,
@@ -1324,6 +1382,8 @@ impl App {
                 effort: &effort,
                 request: &asked,
                 script: &script,
+                level,
+                offer: offer.as_deref(),
                 drawing: drawing.as_deref(),
                 history: &history,
                 files: &files,
@@ -1371,7 +1431,11 @@ impl App {
             c.kind = "";
             c.status.clear();
             c.clock.clear();
+            let made = c.turn.made;
             let k = c.chats.work();
+            if let Some(o) = k.offer.as_mut().filter(|o| r.is_ok() && o.rev == made) {
+                o.whole = true;
+            }
             match r {
                 Ok(text) => {
                     k.talk.push((Who::Designer, text.clone()));
@@ -1391,6 +1455,9 @@ impl App {
     fn stop_chat(&self) {
         let mut c = lock(&self.chat);
         lock(&self.chat_stop).store(true, Ordering::Relaxed);
+        if let Some(t) = &*lock(&self.agent_test) {
+            t.store(true, Ordering::Relaxed);
+        }
         if !c.running {
             return;
         }
@@ -1469,9 +1536,31 @@ impl App {
                     i["took"] = json!(now_ms().saturating_sub(i["at"].as_u64().unwrap_or(0)));
                 }
             }
+            // The agent's own part refuses this already; nothing gets by here either.
+            Event::Script(_) if c.turn.level == agent::Level::Advise => {}
             Event::Script(s) => {
-                c.chats.work().script = s.clone();
+                let rev = now_ms().max(c.turn.made + 1);
+                c.turn.made = rev;
+                let t = c.turn.clone();
+                let k = c.chats.work();
+                // What the person has not taken is not this chat's model yet.
+                if t.level == agent::Level::Do {
+                    k.script = s.clone();
+                }
+                k.offer = Some(crate::chats::Offer {
+                    rev,
+                    base: t.base,
+                    script: s.clone(),
+                    doc: t.doc,
+                    name: t.name,
+                    level: t.level,
+                    state: "open".into(),
+                    asked: t.asked,
+                    ..Default::default()
+                });
+                let of = k.id.clone();
                 let _ = c.chats.keep();
+                c.script_of = of;
                 c.script = s;
                 c.script_rev += 1;
             }
@@ -1484,11 +1573,17 @@ impl App {
             json!({"running": s.running, "error": s.error, "summary": s.print.as_ref().map(|p| p.summary.clone())})
         };
         let flow = {
-            let f = lock(&self.flow);
+            let now = (self.rev.load(Ordering::SeqCst), lock(&self.model).clone());
+            let mut f = lock(&self.flow);
+            if f.fits.is_none_or(|x| x.0 != now.0) {
+                let same =
+                    (f.mesh.as_ref().zip(now.1)).is_some_and(|(a, m)| a.verts == m.mesh.verts);
+                f.fits = Some((now.0, same));
+            }
             // The same figures the agent is told and the files carry.
             let numbers =
                 (f.report.as_ref().zip(f.settings.as_ref())).map(|(r, s)| flowdata::numbers(r, s));
-            json!({"running": f.running, "progress": f.progress, "history": f.history, "field": f.field_rev,
+            json!({"fits": f.fits.is_some_and(|x| x.1), "running": f.running, "progress": f.progress, "history": f.history, "field": f.field_rev,
                    "report": f.report, "error": f.error, "direction": f.direction,
                    "settings": f.settings, "spinners": f.blow.spinners, "device": f.blow.device, "numbers": numbers, "sweep": f.sweep})
         };
@@ -1535,7 +1630,8 @@ impl App {
                 .position(|i| i["state"] == "running")
                 .unwrap_or(here.items.len());
             let from = seen.min(changing).min(here.items.len());
-            json!({"running": c.running, "status": c.status, "clock": c.clock, "from": from, "items": here.items[from..],
+            json!({"level": c.turn.level, "scriptOf": c.script_of, "offer": here.offer.as_ref().map(|o| json!({"rev": o.rev, "state": o.state, "whole": o.whole})),
+                   "running": c.running, "status": c.status, "clock": c.clock, "from": from, "items": here.items[from..],
                    "id": here.id, "title": here.name(), "work": c.chats.working(), "news": c.chats.news(),
                    "rev": c.script_rev, "script": if c.script_rev > 0 { Some(&c.script) } else { None },
                    "draw": c.draw.as_ref().map(|(id, s)| json!({"id": id, "script": s})),
@@ -1849,15 +1945,32 @@ struct Shop<'a> {
 }
 
 impl Shop<'_> {
-    /// Stopping the agent stops the test it runs: they share the switch. It
-    /// may still be in place from this agent's last test, so press only
-    /// someone else's.
-    fn share(&self, switch: &Mutex<Arc<AtomicBool>>) {
-        let mut g = lock(switch);
-        if !Arc::ptr_eq(&g, self.cancel) {
-            g.store(true, Ordering::Relaxed);
-            *g = self.cancel.clone();
+    /// One test of the agent's, with a switch of its own. The person's test of
+    /// that kind goes first, and one they start or stop meanwhile ends this
+    /// test, not the agent. Stopping the agent ends it too.
+    fn test<T>(
+        &self,
+        switch: &Mutex<Arc<AtomicBool>>,
+        busy: &dyn Fn() -> bool,
+        run: impl FnOnce(&Arc<AtomicBool>) -> Result<T, String>,
+    ) -> Result<T, String> {
+        while busy() {
+            if self.cancel.load(Ordering::Relaxed) {
+                return Err("Stopped.".into());
+            }
+            std::thread::sleep(std::time::Duration::from_millis(100));
         }
+        let own = renew(switch);
+        *lock(&self.app.agent_test) = Some(own.clone());
+        if self.cancel.load(Ordering::Relaxed) {
+            own.store(true, Ordering::Relaxed);
+        }
+        let r = run(&own);
+        *lock(&self.app.agent_test) = None;
+        if r.is_err() && own.load(Ordering::Relaxed) && !self.cancel.load(Ordering::Relaxed) {
+            return Err("The person stopped this test or started one of their own. Go on without it, and say that it was not run.".into());
+        }
+        r
     }
 }
 
@@ -1905,22 +2018,39 @@ impl Workshop for Shop<'_> {
             .clone()
             .map_or_else(|| self.app.model(), Ok)?;
         let (s, blow, sweep) = air_test(settings, &m.mesh)?;
-        self.share(&self.app.flow_stop);
-        if let Some(sw) = sweep {
-            return flowdata::sweep(&m.mesh, &s, &sw, self.cancel, &|p, table| {
+        let busy = || {
+            let f = lock(&self.app.flow);
+            f.running || f.sweep.running
+        };
+        self.test(&self.app.flow_stop, &busy, |stop| {
+            if let Some(sw) = sweep {
+                let mine = || Arc::ptr_eq(stop, &lock(&self.app.flow_stop));
+                let done = flowdata::sweep(&m.mesh, &s, &sw, stop, &|p, table| {
+                    if !mine() {
+                        return;
+                    }
+                    let mut f = lock(&self.app.flow);
+                    f.sweep = flowdata::Sweeping {
+                        running: p < 1.0,
+                        progress: p,
+                        table: Some(table.clone()),
+                        error: None,
+                    };
+                });
+                // Stopped or failed half way, it no longer runs either. A sweep
+                // the person started meanwhile is theirs.
+                let own = mine();
                 let mut f = lock(&self.app.flow);
-                f.sweep = flowdata::Sweeping {
-                    running: p < 1.0,
-                    progress: p,
-                    table: Some(table.clone()),
-                    error: None,
-                };
-            })
-            .map(|t| flowdata::describe_table(&t));
-        }
-        self.app
-            .run_flow(&m, &s, &blow, self.cancel)
-            .map(|r| told_flow(&r, &s))
+                if own || f.running {
+                    f.sweep.running = false;
+                }
+                drop(f);
+                return done.map(|t| flowdata::describe_table(&t));
+            }
+            self.app
+                .run_flow(&m, &s, &blow, stop)
+                .map(|r| told_flow(&r, &s))
+        })
     }
 
     fn stress(&self, settings: &str) -> Result<String, String> {
@@ -1929,8 +2059,10 @@ impl Workshop for Shop<'_> {
             .map_or_else(|| self.app.model(), Ok)?;
         let ask = stress_ask(settings)?;
         let job = stressdata::job(&m, &ask, &self.material)?;
-        self.share(&self.app.stress_stop);
-        self.app.run_stress(&m, &ask, &job, self.cancel)
+        let busy = || lock(&self.app.stress).running;
+        self.test(&self.app.stress_stop, &busy, |stop| {
+            self.app.run_stress(&m, &ask, &job, stop)
+        })
     }
 
     fn simulate(&self, kind: &str, ask: &str) -> Result<String, String> {
@@ -1938,8 +2070,10 @@ impl Workshop for Shop<'_> {
             .clone()
             .map_or_else(|| self.app.model(), Ok)?;
         let lab = &self.app.lab;
-        self.share(lab.switch(kind)?);
-        lab.run(kind, &m, &sim_ask(ask)?, &self.material, self.cancel)
+        let ask = sim_ask(ask)?;
+        self.test(lab.switch(kind)?, &|| lab.running(kind), |stop| {
+            lab.run(kind, &m, &ask, &self.material, stop)
+        })
     }
 
     fn making(&self, ask: &str) -> Result<String, String> {
@@ -1959,8 +2093,10 @@ impl Workshop for Shop<'_> {
         let m = lock(&self.built)
             .clone()
             .map_or_else(|| self.app.model(), Ok)?;
-        self.share(&self.app.goals.stop);
-        (self.app.goals).answer(&m, &self.material, ask, self.cancel)
+        let busy = || self.app.goals.poll()["running"] == true;
+        self.test(&self.app.goals.stop, &busy, |stop| {
+            (self.app.goals).answer(&m, &self.material, ask, stop)
+        })
     }
 
     fn standing(&self) -> (Vec<goals::Goal>, Vec<goals::Verdict>) {
@@ -2521,6 +2657,119 @@ mod tests {
         assert_eq!(sim(&a)["error"], "Stopped.");
         let e = a.call("sim_run", &json!({"kind": "magic"})).unwrap_err();
         assert!(e.contains("magic"));
+    }
+
+    #[test]
+    fn a_stopped_sweep_of_the_agents_does_not_keep_the_air_busy() {
+        let a = app();
+        a.call("build", &json!({"script": "sphere(10)"})).unwrap();
+        let cancel = Arc::new(AtomicBool::new(false));
+        let shop = Shop {
+            app: &a,
+            machine: String::new(),
+            material: String::new(),
+            cancel: &cancel,
+            built: Mutex::new(None),
+        };
+        let ask = r#"{"direction": "+x", "speed": 10, "cells": 60000, "sweep": {"kind": "speed", "from": 5, "to": 40, "steps": 12}}"#;
+        let said = std::thread::scope(|s| {
+            let t = s.spawn(|| shop.flow(ask).unwrap_err());
+            while !lock(&a.flow).sweep.running && !t.is_finished() {
+                std::thread::sleep(std::time::Duration::from_millis(2));
+            }
+            lock(&a.flow_stop).store(true, Ordering::Relaxed);
+            t.join().unwrap()
+        });
+        assert!(said.starts_with("The person stopped"), "{said}");
+        assert!(!lock(&a.flow).sweep.running);
+    }
+
+    #[test]
+    fn stopping_the_agents_test_does_not_stop_the_agent() {
+        let a = app();
+        a.call("build", &json!({"script": "sphere(10)"})).unwrap();
+        let cancel = Arc::new(AtomicBool::new(false));
+        let shop = Shop {
+            app: &a,
+            machine: String::new(),
+            material: String::new(),
+            cancel: &cancel,
+            built: Mutex::new(None),
+        };
+        let (idle, going) = (
+            || false,
+            |stop: &Arc<AtomicBool>| {
+                while !stop.load(Ordering::Relaxed) {
+                    std::thread::sleep(std::time::Duration::from_millis(5));
+                }
+                Err::<(), _>("Stopped.".to_string())
+            },
+        );
+        let during = |f: &(dyn Fn() + Sync)| {
+            std::thread::scope(|s| {
+                let t = s.spawn(|| shop.test(&a.flow_stop, &idle, going).unwrap_err());
+                while lock(&a.agent_test).is_none() {
+                    std::thread::yield_now();
+                }
+                f();
+                t.join().unwrap()
+            })
+        };
+        // The person stops it, or starts their own: the agent goes on.
+        let said = during(&|| lock(&a.flow_stop).store(true, Ordering::Relaxed));
+        assert!(said.starts_with("The person stopped"), "{said}");
+        let said = during(&|| drop(renew(&a.flow_stop)));
+        assert!(said.starts_with("The person stopped"), "{said}");
+        assert!(!cancel.load(Ordering::Relaxed));
+        // Stopping the agent leaves what the person started alone.
+        *lock(&a.chat_stop) = cancel.clone();
+        lock(&a.chat).running = true;
+        let theirs = Mutex::new(None);
+        let said = during(&|| {
+            *lock(&theirs) = Some(renew(&a.flow_stop));
+            a.stop_chat();
+        });
+        assert_eq!(said, "Stopped.");
+        assert!(!lock(&theirs).take().unwrap().load(Ordering::Relaxed));
+        // It waits for a test of the person's, and Stop ends the waiting.
+        let r = shop.test(&a.flow_stop, &|| true, |_| Ok(()));
+        assert_eq!(r.unwrap_err(), "Stopped.");
+    }
+
+    #[test]
+    fn the_window_knows_whether_the_air_ran_over_this_model() {
+        let a = app();
+        let fits = || a.call("poll", &json!({"chat": 0})).unwrap()["flow"]["fits"] == true;
+        a.call("build", &json!({"script": "sphere(10)"})).unwrap();
+        assert!(!fits());
+        let m = a.model().unwrap();
+        let (s, blow, _) = air_test(
+            r#"{"direction": "+x", "speed": 0.1, "fluid": "air"}"#,
+            &m.mesh,
+        )
+        .unwrap();
+        let stop = renew(&a.flow_stop);
+        a.run_flow(&m, &s, &blow, &stop).unwrap();
+        assert!(fits());
+        a.call("build", &json!({"script": "sphere(11)"})).unwrap();
+        assert!(!fits());
+        a.call("build", &json!({"script": "sphere(10)"})).unwrap();
+        assert!(fits());
+    }
+
+    #[test]
+    fn advice_never_reaches_the_model_even_if_the_agent_sends_one() {
+        let a = app();
+        let run = {
+            let mut c = lock(&a.chat);
+            (c.running, c.turn.level) = (true, agent::Level::Advise);
+            c.run += 1;
+            c.run
+        };
+        a.hear(Event::Script("box(9, 9, 9)".into()), &Live::default(), run);
+        let mut c = lock(&a.chat);
+        assert_eq!(c.script_rev, 0);
+        assert!(c.chats.work().offer.is_none() && c.chats.work().script.is_empty());
     }
 
     #[test]

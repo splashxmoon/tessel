@@ -1,6 +1,6 @@
 //! The conversations with the agent, one file each. Starting a new one never
 //! loses an old one, and a deleted one waits in a trash folder for a while.
-use crate::agent::Who;
+use crate::agent::{Level, Who};
 use crate::api::{now_ms, write};
 use crate::attach::Attachment;
 use serde::{Deserialize, Serialize};
@@ -9,6 +9,29 @@ use std::path::{Path, PathBuf};
 
 /// How long a deleted chat can be brought back.
 const TRASH_MS: u64 = 30 * 24 * 3600 * 1000;
+
+/// A model an agent made for the person to take or leave.
+#[derive(Clone, Default, Serialize, Deserialize, Debug, PartialEq)]
+#[serde(default)]
+pub struct Offer {
+    /// Never the same twice, so that the window knows a new one.
+    pub rev: u64,
+    /// The script it started from, and what it made of it.
+    pub base: String,
+    pub script: String,
+    /// Which document that was, by the window's own mark, and its name.
+    pub doc: String,
+    pub name: String,
+    pub level: Level,
+    /// "open", "kept" or "dropped".
+    pub state: String,
+    /// Single changes the person does not want.
+    pub skip: Vec<String>,
+    /// The first line of what was asked for.
+    pub asked: String,
+    /// The agent finished. If not, this is the last version that built.
+    pub whole: bool,
+}
 
 #[derive(Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
@@ -26,6 +49,8 @@ pub struct Talk {
     pub talk: Vec<(Who, String)>,
     /// The model when this chat was last used.
     pub script: String,
+    /// The agent's last suggestion here, until the next one.
+    pub offer: Option<Offer>,
 }
 
 impl Talk {
@@ -150,6 +175,18 @@ impl Head {
         json!({"id": self.id, "title": self.title, "created": self.created, "used": self.used,
                "deleted": self.deleted, "preview": self.preview, "model": self.model, "news": self.news})
     }
+}
+
+/// What the person did with a suggestion; only what is given changes.
+#[derive(Default, Deserialize)]
+#[serde(default)]
+pub struct Settled {
+    pub state: Option<String>,
+    pub skip: Option<Vec<String>>,
+    /// The model the chat has now.
+    pub script: Option<String>,
+    /// In words, for the chat and for the agent.
+    pub note: Option<String>,
 }
 
 /// Every chat: the one on show, and the one an agent works in, which may be
@@ -428,6 +465,58 @@ impl Chats {
             }
         }
         self.read(id).map(|t| t.script)
+    }
+
+    /// Something done to a chat, wherever it is kept just now.
+    fn change<T>(&mut self, id: &str, f: impl FnOnce(&mut Talk) -> T) -> Result<T, String> {
+        let held = if self.here.id == id {
+            Some(&mut self.here)
+        } else {
+            self.away.as_mut().filter(|t| t.id == id)
+        };
+        let (r, t) = if let Some(t) = held {
+            (f(t), t.clone())
+        } else {
+            let mut t = self.read(id)?;
+            (f(&mut t), t)
+        };
+        self.store(&t)?;
+        Ok(r)
+    }
+    /// The agent's last suggestion in a chat.
+    pub fn offer(&mut self, id: &str) -> Result<Option<Offer>, String> {
+        for t in [Some(&self.here), self.away.as_ref()].into_iter().flatten() {
+            if t.id == id {
+                return Ok(t.offer.clone());
+            }
+        }
+        self.read(id).map(|t| t.offer)
+    }
+    /// What became of a suggestion. False when a newer one took its place,
+    /// which this then says nothing about.
+    pub fn settle_offer(&mut self, id: &str, rev: u64, done: &Settled) -> Result<bool, String> {
+        if self.offer(id)?.is_none_or(|o| o.rev != rev) {
+            return Ok(false);
+        }
+        self.change(id, |t| {
+            if let Some(o) = &mut t.offer {
+                if let Some(s) = &done.state {
+                    o.state.clone_from(s);
+                }
+                if let Some(l) = &done.skip {
+                    o.skip.clone_from(l);
+                }
+            }
+            if let Some(s) = &done.script {
+                t.script.clone_from(s);
+            }
+            // The agent hears of it with the next message.
+            if let Some(n) = done.note.as_ref().filter(|n| !n.trim().is_empty()) {
+                t.items.push(json!({"kind": "note", "text": n}));
+                t.talk.push((Who::You, format!("({n})")));
+            }
+        })?;
+        Ok(true)
     }
 
     /// Newest first; only those that match, when something is asked for.

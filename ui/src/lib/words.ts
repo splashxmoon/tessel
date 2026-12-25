@@ -5,7 +5,7 @@ export type Block =
   | { kind: "code"; lang: string; text: string }
   | { kind: "table"; head: string[]; rows: string[][] }
   | { kind: "line" };
-export type Bit = { kind: "text" | "b" | "i" | "code"; text: string } | { kind: "link"; text: string; url: string };
+export type Bit = { kind: "text" | "b" | "i" | "code"; text: string } | { kind: "link"; text: string; url: string } | /** A place on the model or a size, which only Tessel can follow. */ { kind: "place"; text: string; url: string };
 
 const cells = (l: string) => l.trim().replace(/^\||\|$/g, "").split(/(?<!\\)\|/).map((c) => c.trim().replace(/\\\|/g, "|"));
 const RULE = /^\s*\|?\s*:?-+:?\s*(\|\s*:?-+:?\s*)*\|?\s*$/;
@@ -46,7 +46,7 @@ export function blocks(text: string): Block[] {
   return out;
 }
 
-const BITS = /(`[^`]+`)|(\*\*[^*]+\*\*)|\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)|(https?:\/\/[^\s<>"]+)|((?<![\w*])\*[^*\s](?:[^*]*[^*\s])?\*(?![\w*]))/g;
+const BITS = /(`[^`]+`)|(\*\*[^*]+\*\*)|\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)|(https?:\/\/[^\s<>"]+)|((?<![\w*])\*[^*\s](?:[^*]*[^*\s])?\*(?![\w*]))|\[([^\]]+)\]\(((?:place|size):[^)\n]+)\)/g;
 export function bits(text: string): Bit[] {
   const out: Bit[] = [];
   let at = 0;
@@ -57,6 +57,7 @@ export function bits(text: string): Bit[] {
     if (m[1]) out.push({ kind: "code", text: m[1].slice(1, -1) });
     else if (m[2]) out.push({ kind: "b", text: m[2].slice(2, -2) });
     else if (m[4]) out.push({ kind: "link", text: m[3], url: m[4] });
+    else if (m[8]) out.push({ kind: "place", text: m[7], url: m[8] });
     else if (m[5]) {
       // The full stop after an address is the sentence's.
       const url = m[5].replace(/[.,;:!?)*]+$/, "");

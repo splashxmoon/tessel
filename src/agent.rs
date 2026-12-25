@@ -122,6 +122,19 @@ pub enum Who {
     Reviewer,
 }
 
+/// How much the agent does by itself. The person chooses it for each message.
+#[derive(Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, Debug)]
+#[serde(rename_all = "lowercase")]
+pub enum Level {
+    /// Answers and tests. Its scripts are never built and never leave here.
+    Advise,
+    /// Its model is offered, change by change.
+    #[default]
+    Suggest,
+    /// Its model goes in as it is made.
+    Do,
+}
+
 pub enum Event {
     Status(String),
     /// What it is doing within the status ("Planning it · thinking"), and for how long ("2:14 · 3.2k tokens").
@@ -236,6 +249,9 @@ pub struct Job<'a> {
     pub effort: &'a str,
     pub request: &'a str,
     pub script: &'a str,
+    pub level: Level,
+    /// Its last suggestion in this chat, when the person has not taken it yet.
+    pub offer: Option<&'a str>,
     /// The drawing in words, when the request is about a drawing.
     pub drawing: Option<&'a str>,
     /// Earlier turns of this chat.
@@ -969,7 +985,7 @@ fn designer() -> String {
     let trust = trust.join("\n");
     let (act, finish) = (TESTS.len() + 3, TESTS.len() + 4);
     format!(
-        "You are the design engineer inside Tessel, a CAD app engineers use with agents: mechanical parts and assemblies, drawings, airflow, stress, and 3D printing. You make parts that are made and used, by whatever process suits them, not pictures of parts. You model by writing scripts in Tessel's modelling language, described below. The person sees the model update live and can move its parameter sliders.
+        "You are the design engineer inside Tessel, a CAD app engineers use with agents: mechanical parts and assemblies, drawings, airflow, stress, and 3D printing. You make parts that are made and used, by whatever process suits them, not pictures of parts. You model by writing scripts in Tessel's modelling language, described below. You work beside the person, who goes on working on the same model while you do and decides what stays.
 
 How to answer. Each reply does exactly one of these:
 1. Build: a short plan, then the COMPLETE script in a ```rhai block. Tessel builds it and answers with a printability check (it matters only when the part is printed), MEASURED facts (size, mass, every round hole and shaft with its place, parts that clash, gaps between parts), what happens at the ends of every slider, and a picture; or with the error.
@@ -1032,6 +1048,12 @@ Aerodynamic shapes:
 Tests, and how far to trust them:
 {trust}
 {WITHHELD}
+
+Working with the person:
+- What they chose on screen comes with the request as exact places. \"This\", \"here\" and \"it\" mean those.
+- When a request can mean two different parts, faces or sizes, and choosing wrong would waste their time, ask before you build: one short question that ends in a question mark, then the choices as a list of two to four lines of at most eight words, and nothing else. Ask once. When one meaning is clearly likelier, take it and say in a few words which you took.
+- When you made a choice that was theirs to make, such as a size, a material or a way of making it, give it with its reason in one short sentence.
+- Point at the model in your answer: [the left boss](place:bracket@20,0,5) lights up the spot at x, y, z on the part \"bracket\", [the lid](place:lid) a whole part, [the wall](size:wall) a size by its param() name. Use the exact part and param names, with _ for a space, and places you measured. Two or three where they help, not on every word.
 
 If a request is only a question, answer it without a block. Never claim strength, safety or certification you have not been shown.
 
@@ -1155,9 +1177,37 @@ fn attached(job: &Job, dir: &Path, pictures: &mut Vec<PathBuf>) -> Result<String
     Ok(s)
 }
 
+/// How much it may do just now, which the person chose.
+fn bounds(job: &Job) -> &'static str {
+    match (job.level, job.drawing.is_some()) {
+        (Level::Advise, _) => {
+            "
+
+HOW MUCH YOU DO NOW: ADVISE
+The person chose advice only. You cannot change anything: Tessel does not run a ```rhai or a ```draft block now, so do not send one. Inspect and test what is there as you need, then answer in plain words: what you would change, on which part and where, from which size to which, and why. Short code inside a sentence is fine. If they want it done, say that Suggest or Do it can be chosen beside the message box."
+        }
+        (Level::Suggest, false) => {
+            "
+
+HOW MUCH YOU DO NOW: SUGGEST
+Your script is not put in the editor. The person sees it as a suggestion on the model, change by change, and keeps all of it, some of it or none, while they go on working. So keep every statement you do not mean to change exactly as it is, names and order too, and make changes that can stand on their own. Write \"I suggest\", not \"I changed\"."
+        }
+        (Level::Do, false) => {
+            "
+
+HOW MUCH YOU DO NOW: DO IT
+Each script that builds goes into the editor at once. The person may be changing the same script meanwhile; Tessel merges the two, and where both changed the same thing theirs stays. So keep every statement you do not mean to change exactly as it is."
+        }
+        (_, true) => "",
+    }
+}
+
+/// What to say when it sends a change that Advise does not allow.
+const ADVISE_ONLY: &str = "Nothing was changed: the person chose advice only, so Tessel does not run this block. Say in plain words what you would change and why, without a block.";
+
 /// What else the agent may do, beyond answering.
 fn helps(job: &Job) -> String {
-    let mut s = String::new();
+    let mut s = bounds(job).to_string();
     if job.web {
         s.push_str(&format!("
 
@@ -1209,10 +1259,13 @@ fn fetch(job: &Job, list: &str, dir: &Path, pictures: &mut Vec<PathBuf>) -> (usi
 
 /// Run a request to its end. Returns the closing message.
 pub fn run(job: &Job, shop: &dyn Workshop, tell: &dyn Fn(Event)) -> Result<String, String> {
+    // Counted too: runs may begin in the same instant, and each clears its own away.
+    static RUNS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let dir = std::env::temp_dir().join(format!(
-        "tessel-agent-{}-{:x}",
+        "tessel-agent-{}-{:x}-{}",
         std::process::id(),
-        rand_id()
+        rand_id(),
+        RUNS.fetch_add(1, Ordering::Relaxed)
     ));
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     let r = work(job, shop, tell, &dir);
@@ -1254,6 +1307,11 @@ fn work(
             "THE SCRIPT IN THE EDITOR NOW\n```rhai\n{}\n```\n\n",
             job.script
         ));
+        if let Some(o) = job.offer {
+            talk.push_str(&format!(
+                "YOUR LAST SUGGESTION, WHICH THE PERSON HAS NOT TAKEN SO FAR\n```rhai\n{o}\n```\nWhen the request goes on from it, start from it. Otherwise start from the script in the editor.\n\n"
+            ));
+        }
     }
     let mut pictures = Vec::new();
     let theirs = attached(job, dir, &mut pictures)?;
@@ -1265,6 +1323,10 @@ fn work(
     let mut reviews = 0;
     let step = Cell::new(0);
     let mut gets = 0;
+    // The kinds of block that change something.
+    let advise = job.level == Level::Advise;
+    let changes = |kind: &str| matches!(kind, "rhai" | "draft");
+    let mut refused = 0;
     // The goals that stood before belong to the person.
     let before = std::cell::OnceCell::new();
     let before = || before.get_or_init(|| goals::of(job.script)).as_deref();
@@ -1288,7 +1350,7 @@ fn work(
             Heard::Text(text) => {
                 let (said, block) = writing(text);
                 tell(Event::Typing(said.into()));
-                if let Some((kind, body)) = block {
+                if let Some((kind, body)) = block.filter(|b| !(advise && changes(b.0))) {
                     tell(Event::Live(kind, body.into()));
                 }
             }
@@ -1332,7 +1394,8 @@ fn work(
             talk.push_str(&format!("\nYOU LOOKED UP\n{found}"));
         }
         // Codex answers all at once; its script still plays step by step.
-        if let (_, Some((kind, body))) = writing(&reply) {
+        let block = writing(&reply).1;
+        if let Some((kind, body)) = block.filter(|b| !(advise && changes(b.0))) {
             // Now it is whole, so its last line counts too.
             let open = kind == "rhai" && !body.trim_end().ends_with(';');
             let end = if open { "\n;" } else { "" };
@@ -1369,6 +1432,19 @@ fn work(
                 return Err("Stopped.".into());
             }
             continue;
+        }
+        // Not left to its goodwill: with advice only, nothing it writes is run.
+        if advise && let Some((_, said)) = fenced(&reply, "rhai").or(fenced(&reply, "draft")) {
+            refused += 1;
+            if refused < 3 {
+                talk.push_str(&format!("\nTESSEL\n{ADVISE_ONLY}\n"));
+                continue;
+            }
+            return Ok(if said.is_empty() {
+                "I can only advise here. To have me change the model, choose Suggest or Do it beside the message box.".into()
+            } else {
+                said
+            });
         }
         if let (Some(_), Some((script, said))) = (job.drawing, fenced(&reply, "draft")) {
             if !said.is_empty() {
@@ -1611,7 +1687,12 @@ fn work(
         }
         return Ok(said);
     }
-    Err("The agent used all its turns without finishing. The last model that built is in the editor; ask it to carry on.".into())
+    Err(match (good.is_some(), job.level) {
+        (true, Level::Suggest) => "The agent used all its turns without finishing. Its last version that built is suggested below; ask it to carry on.",
+        (true, _) => "The agent used all its turns without finishing. The last model that built is in the editor; ask it to carry on.",
+        (false, _) => "The agent used all its turns without finishing. Ask it to carry on, or for a smaller step.",
+    }
+    .into())
 }
 
 /// How the goals that stood before were changed.
@@ -1626,6 +1707,42 @@ fn differ(before: Option<&[Goal]>, now: &[Goal]) -> Vec<String> {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn it_is_told_how_much_it_may_do_and_how_to_work_with_the_person() {
+        let account: Account = serde_json::from_value(
+            json!({"id": "", "tool": "claude", "label": "", "dir": "", "ready": true, "detail": ""}),
+        )
+        .unwrap();
+        let told = |level, drawing| {
+            helps(&Job {
+                account: &account,
+                model: "",
+                effort: "",
+                request: "",
+                script: "",
+                level,
+                offer: None,
+                drawing,
+                history: &[],
+                files: &[],
+                web: false,
+                skills: &[],
+                review: false,
+                cancel: &AtomicBool::new(false),
+            })
+        };
+        assert!(told(Level::Advise, None).contains("NOW: ADVISE"));
+        assert!(told(Level::Advise, Some("")).contains("NOW: ADVISE"));
+        assert!(told(Level::Suggest, None).contains("NOW: SUGGEST"));
+        assert!(told(Level::Do, None).contains("NOW: DO IT"));
+        // A drawing is not suggested: it goes in, and one undo takes it back.
+        assert!(!told(Level::Suggest, Some("")).contains("SUGGEST"));
+        let d = designer();
+        assert!(d.contains("two different parts") && d.contains("(place:bracket@20,0,5)"));
+        // Nobody who has not chosen gets a model changed under their hands.
+        assert_eq!(Level::default(), Level::Suggest);
+    }
 
     #[test]
     fn lists_the_models_an_account_offers() {
@@ -1694,6 +1811,8 @@ mod tests {
                 effort: "high",
                 request: "",
                 script: "",
+                level: Level::Do,
+                offer: None,
                 drawing: None,
                 history: &[],
                 files: &files,

@@ -39,7 +39,7 @@ export function useParts(c: Ctx) {
   const said = (i: number) => (names[i] === "Model" || names[i] === "Result" ? "the model" : names[i]);
   const what = (list: number[]) => (list.length === 1 ? said(list[0]) : `${list.length} parts`);
   const mid = (i: number): Vec3 => c.view?.boxOf(i)?.mid ?? [0, 0, 0];
-  const busy = () => { if (c.locked) c.say("The agent is working on the model. Change it when it is done, or stop it first.", true); return c.locked; };
+  const busy = () => { if (c.locked) c.say("You are looking at the agent's version. Go back to yours to change it.", true); return c.locked; };
 
   /** The same edit on each part, one after the other; any refusal stops it all. */
   const each = (list: number[], f: (t: E.Target, i: number) => string, label: string, pick?: string[]) => {
@@ -238,7 +238,7 @@ export function PartBar({ parts, sel, handle, setHandle, snap, setSnap, unit, dr
           {AXES.map((a, k) => <Field key={a} axis={a} value={value(k)} unit={kind === "move" ? u : kind === "turn" ? "°" : "%"} onSet={(v) => set(k, v)} />)}
         </div>
       ) : (
-        <p className="part-bar-note">{locked ? "The agent is working on the model." : "Change this one in the script or ask the agent."}</p>
+        <p className="part-bar-note">{locked ? "This is the agent's version. Go back to yours to change it." : "Change this one in the script or ask the agent."}</p>
       )}
     </div>
   );
