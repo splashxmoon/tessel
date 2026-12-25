@@ -52,8 +52,8 @@ pub enum Step<B> {
     Placed(B, Turn, V),
     /// Edges at these points, rounded or bevelled by this much.
     Soft(B, Vec<V>, f64, bool),
-    /// Hollowed to this wall, open at the face at this point.
-    Shell(B, f64, Option<V>),
+    /// Hollowed to this wall, open at the faces at these points.
+    Shell(B, f64, Vec<V>),
     /// What lies on the side of a plane that it points to.
     Half(B, V, V),
     /// The flat face at this point moved along the way it looks.
@@ -94,7 +94,7 @@ impl<B> Step<B> {
                 }
                 Step::Placed(a, t, d) => Step::Placed(f(a), *t, *d),
                 Step::Soft(a, p, r, k) => Step::Soft(f(a), p.clone(), *r, *k),
-                Step::Shell(a, w, o) => Step::Shell(f(a), *w, *o),
+                Step::Shell(a, w, o) => Step::Shell(f(a), *w, o.clone()),
                 Step::Half(a, p, n) => Step::Half(f(a), *p, *n),
                 Step::Push(a, p, n, d) => Step::Push(f(a), *p, *n, *d),
                 _ => Step::Nothing,

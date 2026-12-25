@@ -102,6 +102,38 @@ WORKING ON A FACE OR AN EDGE (p = [x, y, z], a point on it where it is now; n = 
   .keep_side(p, n)            cut flat at p and keep the side n looks to
   These find the nearest face or edge, so write the point with the same sizes the shape uses: [0, -y / 2, z] stays right when y changes.
 
+FACES, THREADS AND FREE SHAPES (p and n as above; a list of faces is [[p, n], ...])
+  .delete_face(p, n)   .delete_face([[p, n], ...])   take a hole, boss, rounding or pocket away and close the shape; name all faces of a pocket
+  .thicken_face(p, n, d)   .thicken_face([[p, n], ...], d)   a new solid as thick as d on that face, d < 0 on its inner side
+  .shell(wall, [[p, n], ...])   several faces open. .shell(wall, [open faces], [[p, n, wall], ...])   some walls of their own thickness
+  .split(p, n)                [front, back], cut by the plane through p that faces n. Works with a ref_plane: .split(mid.p, mid.n)
+  .tapped(p, n, "M6")   .tapped(p, n, "M6", depth)   .tapped(p, n, "M6", depth, "real")   a threaded hole: the tap drill, with the thread
+                              marked in the view and not cut, unless "real". depth 0 goes right through
+  .thread_face(p, n, "M8")   .thread_face(p, n, "M8", length, "real")   the same on the wall of a rod or a hole, from the end nearest p
+      Sizes for these and for .screw_hole: M1.6 to M24, inch "#4-40" to "1/2-20"; "M8x1" is a fine pitch, for threads only
+  .wrap(sketch, p, n, depth)   .wrap(sketch, p, n, depth, turn)   a sketch, text() or svg() laid on a flat, round or cone-shaped face
+                              and cut in by depth, or raised when depth < 0. Its lengths stay true on the round
+  .fill_face(p, n, step, edge, "hex")   places that fill a flat face in rows, none nearer its rim than edge; or "square"
+  .fill_holes(p, n, d, step, edge, "hex")   the same drilled through, edge being the material left at the rim; a last number is the depth
+  .at_each([p, ...])   .at_each([p, ...], n)   a copy at each place, with n stood up along it
+  .along([p, ...], n, "turn")   copies that turn with the line
+  sketch.sweep(path, #{ twist: deg, scale: k, bend: r })   turns and grows evenly to the end. #{ guide: [p, ...] } has a point of the outline
+                              follow a second line instead. bend keeps the path straight with corners of that radius
+  loft([sketch.at(p, n), ...])   loft([...], #{ smooth: false, start: 1, end: 1 })   through outlines on any planes. start and end say how
+                              strongly it leaves the first and meets the last straight on. loft([sketches], [z, ...], #{...}) too
+  .face_outline(p, n)   .section(p, n)   .shadow(p, n)   a flat face, the cut through a plane, or the outline seen along n, as a sketch
+                              that lies there: .extrude(h) and loft() start from it
+  TOOLS EXAMPLE: a grip on a vented foot
+  let r = 12.0;
+  let foot = box(60, 40, 8);
+  let top = [0, 0, 1];
+  foot = foot.fill_holes([0, 0, 8], top, 4, 7, 3, "hex");
+  let grip = loft([rect(40, 26).at([0, 0, 7], top), circle(r).at([0, 0, 24], top), circle(r).at([0, 0, 50], top)]);
+  grip = grip.wrap(text("Tessel", 6), [0, -r, 38], [0, -1, 0], 0.6);
+  grip = grip.tapped([0, 0, 50], top, "M8", 16);
+  part("foot", foot + grip, "#7aa2d6");
+  part("lamp ring", rect(4, 2).sweep([[40, 0, 0], [40, 0, 40]], #{ twist: 360 }), "#e08a3c");
+
 STANDARD HARDWARE (sizes "M2" "M2.5" "M3" "M4" "M5" "M6" "M8" "M10" "M12"; use these, never sizes from memory)
   .screw_hole(p, n, "M4", kind)   .screw_hole(p, n, "M4", kind, depth)   the right hole for a real screw, through unless depth is given:
       "clear" passes freely   "close" passes closely   "cap" with room for a socket head   "countersunk" for a flat head

@@ -8,12 +8,16 @@ import { steps } from "./history.ts";
 import { lineOf, unit } from "./measure.ts";
 import { dot, strung, type Spot, type V3 } from "./spots.ts";
 import { SHEET_TOOLS } from "./sheet.ts";
+import { fitting, SIZES } from "./sizes.ts";
+import { sum, type Sum } from "./sums.ts";
 
 export type Values = Record<string, number | string>;
 export type Field =
   | { key: string; label: string; kind: "len" | "num" | "angle" | "percent"; def: number; min?: number; hint?: string }
   | { key: string; label: string; kind: "text"; def: string }
-  | { key: string; label: string; kind: "choice"; def: string; options: [string, string][] };
+  /** A drawing chosen from a file; its value is what the script writes for it. */
+  | { key: string; label: string; kind: "file"; def: string }
+  | { key: string; label: string; kind: "choice"; def: string; options: [string, string][]; /** What the script adds to the list. */ more?: (src: string) => [string, string][] };
 export type Box = { lo: V3; hi: V3; mid: V3 };
 export type Ctx = {
   src: string; names: string[];
@@ -54,6 +58,18 @@ export type Group = "Create" | "Shape" | "Combine" | "Arrange"
   | "Sheet";
 
 const n = (v: Values, k: string) => Number(v[k]);
+/** A sum typed for a value is kept beside it, and holds as long as the value is still the one it came to. */
+export const typed = (v: Values, k: string, s: Sum): Values => ({ ...v, [k]: s.v, [`=${k}`]: s.text === null ? "" : `${s.v}|${s.text}` });
+export function textOf(v: Values, k: string): string | null {
+  const t = String(v[`=${k}`] ?? ""), i = t.indexOf("|");
+  return i > 0 && Number(t.slice(0, i)) === v[k] ? t.slice(i + 1) : null;
+}
+/** A value as the script gets it: the sum it was typed as, or the number. */
+const amt = (v: Values, k: string) => textOf(v, k) ?? E.num(n(v, k));
+const half = (v: Values, k: string) => { const t = textOf(v, k); return t ? `(${t}) / 2` : E.num(n(v, k) / 2); };
+const back = (t: string) => (/^-?[\d.]+$/.test(t) ? E.num(-Number(t)) : `-(${t})`);
+const amts = (v: Values, ...k: string[]) => k.map((x) => amt(v, x)).join(", ");
+const sums = (v: Values, ...k: string[]) => k.some((x) => textOf(v, x) !== null);
 const pt = (p: V3) => `[${E.list3(p)}]`;
 const dir = (d: V3) => `[${d.map((x) => String(+x.toFixed(5) + 0)).join(", ")}]`;
 const stop = (why: string): never => { throw new Error(why); };
@@ -92,7 +108,7 @@ export function stood(solid: string, at: { p: V3; n: V3 }): string {
 }
 
 const HOW: Field = { key: "how", label: "As", kind: "choice", def: "new", options: [["new", "New part"], ["add", "Join"], ["cut", "Cut"]] };
-type Made = { code: string; high: number; deep: number; /** Its lowest point below its origin. */ low?: number };
+type Made = { code: string; high: number; deep: number; /** Its lowest point below its origin. */ low?: number; /** Both as the script writes them, where a sum was typed. */ highT?: string; lowT?: string };
 function shape(id: string, short: string[], label: string, icon: string, about: string, fields: Field[], make: (v: Values) => Made): Tool {
   return {
     id, short, label, icon, about, group: "Create", need: "place", fields: [...fields, HOW],
@@ -101,20 +117,23 @@ function shape(id: string, short: string[], label: string, icon: string, about: 
       const m = make(v), low = m.low ?? 0;
       if (v.how === "new") {
         const at = c.at ?? { p: E.beside(c.all?.lo ?? null, c.all?.hi ?? null, m.deep), n: [0, 0, 1] as V3 };
-        const r = E.addPart(c.src, c.names, label.toLowerCase(), stood(low ? `${m.code}.move(0, 0, ${E.num(low)})` : m.code, at));
+        const r = E.addPart(c.src, c.names, label.toLowerCase(), stood(low ? `${m.code}.move(0, 0, ${m.lowT ?? E.num(low)})` : m.code, at));
         return { src: r.src, label: `Added a ${label.toLowerCase()}`, pick: [r.name] };
       }
       const i = c.at && c.at.part >= 0 ? c.at.part : only(c), b = c.boxOf(i);
       const at = c.at ?? { p: b ? ([b.mid[0], b.mid[1], b.hi[2]].map((x) => +x.toFixed(3)) as V3) : ([0, 0, 0] as V3), n: [0, 0, 1] as V3 };
-      const solid = stood(v.how === "cut" && !low ? `${m.code}.move(0, 0, ${E.num(-m.high)})` : m.code, at);
+      const solid = stood(v.how === "cut" && !low ? `${m.code}.move(0, 0, ${m.highT ? back(m.highT) : E.num(-m.high)})` : m.code, at);
       return { src: each(c, [i], (e) => `${E.wrap(e)} ${v.how === "cut" ? "-" : "+"} ${solid}`), label: `${v.how === "cut" ? "Cut a" : "Joined a"} ${label.toLowerCase()} ${v.how === "cut" ? "from" : "to"} ${said(c, i)}`, pick: [keepName(c, i)] };
     },
   };
 }
 const len = (key: string, label: string, def: number, min?: number): Field => ({ key, label, kind: "len", def, min });
 
-/** Clearance hole, head width and head height for metric screws. */
-export const SCREWS: Record<string, [number, number, number]> = { "M2": [2.4, 4.3, 2.2], "M2.5": [2.9, 5, 2.7], "M3": [3.4, 6, 3.2], "M4": [4.5, 7.5, 4.3], "M5": [5.5, 9, 5.3], "M6": [6.6, 10.5, 6.4], "M8": [9, 13.5, 8.4], "M10": [11, 16.6, 10.4], "M12": [13.5, 18.6, 12.4] };
+/** Clearance hole, head width and head height, with a little room (sources in src/holes.rs). */
+export const SCREWS: Record<string, [number, number, number]> = { "M2": [2.4, 4.3, 2.2], "M2.5": [2.9, 5, 2.7], "M3": [3.4, 6, 3.2], "M4": [4.5, 7.5, 4.3], "M5": [5.5, 9, 5.3], "M6": [6.6, 10.5, 6.4], "M8": [9, 13.5, 8.4], "M10": [11, 16.6, 10.4], "M12": [13.5, 18.6, 12.4],
+  "M1.6": [1.8, 3.6, 2], "M14": [15.5, 21.6, 14.4], "M16": [17.5, 24.6, 16.4], "M20": [22, 30.6, 20.4], "M24": [26, 36.6, 24.4],
+  "#4-40": [3.251, 5.25, 3.24], "#6-32": [4.318, 6.34, 3.9], "#8-32": [4.978, 7.46, 4.56], "#10-24": [5.613, 8.52, 5.22], "#10-32": [5.613, 8.52, 5.22],
+  "1/4-20": [7.137, 10.13, 6.75], "1/4-28": [7.137, 10.13, 6.75], "5/16-18": [8.738, 12.51, 8.34], "5/16-24": [8.738, 12.51, 8.34], "3/8-16": [10.312, 14.87, 9.93], "3/8-24": [10.312, 14.87, 9.93], "1/2-13": [14.275, 19.65, 13.1], "1/2-20": [14.275, 19.65, 13.1] };
 const AXIS: Field = { key: "axis", label: "Along", kind: "choice", def: "x", options: [["x", "X"], ["y", "Y"], ["z", "Z"]] };
 const k3 = (v: Values, key = "axis") => "xyz".indexOf(String(v[key]));
 const along = (k: number, d: number): V3 => { const r: V3 = [0, 0, 0]; r[k] = d; return r; };
@@ -148,34 +167,77 @@ function axisOf(c: Ctx, i: number): { p: string; n: string } {
   const l = lineOf(s) ?? stop("That is not round, so it has no middle to go around. Click a hole, a shaft or a round face.");
   return { p: pt(l.p.map((x) => +x.toFixed(3)) as V3), n: dir(l.n) };
 }
+/** Words for the script, without what would end the string. */
+const words = (v: Values) => String(v.t).replace(/["\\]/g, "") || stop("Type the words.");
+/** Outlines the script has by name, to sweep or lay on a face. */
+export function outlines(src: string): [string, string][] {
+  return [...new Set([...src.matchAll(/(?:^|\n)let\s+(\w+)\s*=\s*(?:sketch|svg|text|circle|rect|rounded_rect|polygon|gear|slot|ellipse|hexagon)\s*\((?![^;]*\.\s*(?:extrude|revolve|sweep)\s*\()/g)].map((m) => m[1]))].map((x) => [x, x]);
+}
+/** A solid made at a part: a new part, or joined to or cut from it. */
+function made(c: Ctx, i: number, solid: string, how: string, base: string, label: string): Did {
+  if (how !== "new") return { src: each(c, [i], (e) => `${E.wrap(e)} ${how === "cut" ? "-" : "+"} ${solid}`), label, pick: [keepName(c, i)] };
+  if (c.made?.(i)) stop("Mates place this part, and a new part would not follow it. Join it or cut it instead.");
+  const r = E.addPart(c.src, c.names, base, solid);
+  return { src: r.src, label, pick: [r.name] };
+}
+/** The sizes just under and over a radius that nothing fits. */
+function nearby(r: number, hole: boolean): string {
+  const l = Object.entries(SIZES).map(([k, s]) => [k, hole ? s[2] : s[0]] as const).sort((a, b) => a[1] - b[1]), up = l.find((x) => x[1] > 2 * r), low = l.filter((x) => x[1] <= 2 * r).at(-1);
+  return `${[low, up].filter((x) => !!x).map((x) => `${x[0]} needs ${E.num(x[1])}`).join(" and ")}. Press or pull the face to change it.`;
+}
 const keep = (c: Ctx) => chosen(c).map((i) => keepName(c, i));
 
 export const TOOLS: Tool[] = [
   shape("BOX", ["B"], "Box", "box", "A block", [len("x", "Width", 20), len("y", "Depth", 20), len("z", "Height", 20), len("r", "Corners", 0, 0)],
-    (v) => ({ code: n(v, "r") > 0 ? `rounded_box(${E.list3([n(v, "x"), n(v, "y"), n(v, "z")])}, ${E.num(n(v, "r"))})` : `box(${E.list3([n(v, "x"), n(v, "y"), n(v, "z")])})`, high: n(v, "z"), deep: n(v, "y") })),
-  shape("CYLINDER", ["CYL"], "Cylinder", "cylinder", "A round bar", [len("d", "Diameter", 20), len("h", "Height", 20)], (v) => ({ code: `cylinder(${E.num(n(v, "d") / 2)}, ${E.num(n(v, "h"))})`, high: n(v, "h"), deep: n(v, "d") })),
-  shape("SPHERE", ["SPH"], "Sphere", "sphere", "A ball", [len("d", "Diameter", 20)], (v) => ({ code: `sphere(${E.num(n(v, "d") / 2)})`, high: n(v, "d"), deep: n(v, "d"), low: n(v, "d") / 2 })),
-  shape("CONE", [], "Cone", "cone", "A cone, or a round bar that narrows", [len("a", "Bottom", 20, 0), len("b", "Top", 0, 0), len("h", "Height", 20)], (v) => ({ code: `cone(${E.num(n(v, "a") / 2)}, ${E.num(n(v, "b") / 2)}, ${E.num(n(v, "h"))})`, high: n(v, "h"), deep: Math.max(n(v, "a"), n(v, "b")) })),
+    (v) => ({ code: n(v, "r") > 0 ? `rounded_box(${amts(v, "x", "y", "z", "r")})` : `box(${amts(v, "x", "y", "z")})`, high: n(v, "z"), highT: amt(v, "z"), deep: n(v, "y") })),
+  shape("CYLINDER", ["CYL"], "Cylinder", "cylinder", "A round bar", [len("d", "Diameter", 20), len("h", "Height", 20)], (v) => ({ code: `cylinder(${half(v, "d")}, ${amt(v, "h")})`, high: n(v, "h"), highT: amt(v, "h"), deep: n(v, "d") })),
+  shape("SPHERE", ["SPH"], "Sphere", "sphere", "A ball", [len("d", "Diameter", 20)], (v) => ({ code: `sphere(${half(v, "d")})`, high: n(v, "d"), deep: n(v, "d"), low: n(v, "d") / 2, lowT: half(v, "d") })),
+  shape("CONE", [], "Cone", "cone", "A cone, or a round bar that narrows", [len("a", "Bottom", 20, 0), len("b", "Top", 0, 0), len("h", "Height", 20)], (v) => ({ code: `cone(${half(v, "a")}, ${half(v, "b")}, ${amt(v, "h")})`, high: n(v, "h"), highT: amt(v, "h"), deep: Math.max(n(v, "a"), n(v, "b")) })),
   shape("TUBE", ["PIPE"], "Tube", "tube", "A round bar with a hole through it", [len("d", "Outside", 20), len("w", "Wall", 3), len("h", "Height", 20)],
-    (v) => (n(v, "w") >= n(v, "d") / 2 ? stop("The wall is thicker than the tube.") : { code: `tube(${E.num(n(v, "d") / 2)}, ${E.num(n(v, "d") / 2 - n(v, "w"))}, ${E.num(n(v, "h"))})`, high: n(v, "h"), deep: n(v, "d") })),
-  shape("WEDGE", ["WE"], "Wedge", "wedge", "A ramp", [len("x", "Width", 30), len("y", "Depth", 20), len("z", "Height", 15)], (v) => ({ code: `wedge(${E.list3([n(v, "x"), n(v, "y"), n(v, "z")])})`, high: n(v, "z"), deep: n(v, "y") })),
-  shape("PYRAMID", ["PYR"], "Pyramid", "pyramid", "A pyramid with as many sides as you like", [{ key: "n", label: "Sides", kind: "num", def: 4, min: 3 }, len("d", "Across", 25), len("h", "Height", 20)], (v) => ({ code: `pyramid(${Math.round(n(v, "n"))}, ${E.num(n(v, "d") / 2)}, ${E.num(n(v, "h"))})`, high: n(v, "h"), deep: n(v, "d") })),
-  shape("TORUS", ["TOR"], "Ring", "torus", "A ring", [len("d", "Across", 30), len("t", "Thickness", 6)], (v) => ({ code: `torus(${E.num((n(v, "d") - n(v, "t")) / 2)}, ${E.num(n(v, "t") / 2)})`, high: n(v, "t"), deep: n(v, "d"), low: n(v, "t") / 2 })),
-  shape("SPRING", ["HELIX"], "Spring", "spring", "A coil of round wire", [len("d", "Across", 20), len("w", "Wire", 2), len("p", "Pitch", 5), { key: "n", label: "Turns", kind: "num", def: 6 }], (v) => ({ code: `spring(${E.num((n(v, "d") - n(v, "w")) / 2)}, ${E.num(n(v, "w") / 2)}, ${E.num(n(v, "p"))}, ${E.num(n(v, "n"))})`, high: n(v, "p") * n(v, "n"), deep: n(v, "d") })),
+    (v) => (n(v, "w") >= n(v, "d") / 2 ? stop(`The wall is thicker than the tube. Use less than ${E.num(n(v, "d") / 2)} mm.`) : { code: `tube(${half(v, "d")}, ${sums(v, "d", "w") ? `${half(v, "d")} - (${amt(v, "w")})` : E.num(n(v, "d") / 2 - n(v, "w"))}, ${amt(v, "h")})`, high: n(v, "h"), highT: amt(v, "h"), deep: n(v, "d") })),
+  shape("WEDGE", ["WE"], "Wedge", "wedge", "A ramp", [len("x", "Width", 30), len("y", "Depth", 20), len("z", "Height", 15)], (v) => ({ code: `wedge(${amts(v, "x", "y", "z")})`, high: n(v, "z"), highT: amt(v, "z"), deep: n(v, "y") })),
+  shape("PYRAMID", ["PYR"], "Pyramid", "pyramid", "A pyramid with as many sides as you like", [{ key: "n", label: "Sides", kind: "num", def: 4, min: 3 }, len("d", "Across", 25), len("h", "Height", 20)], (v) => ({ code: `pyramid(${Math.round(n(v, "n"))}, ${half(v, "d")}, ${amt(v, "h")})`, high: n(v, "h"), highT: amt(v, "h"), deep: n(v, "d") })),
+  shape("TORUS", ["TOR"], "Ring", "torus", "A ring", [len("d", "Across", 30), len("t", "Thickness", 6)], (v) => ({ code: `torus(${sums(v, "d", "t") ? `(${amt(v, "d")} - (${amt(v, "t")})) / 2` : E.num((n(v, "d") - n(v, "t")) / 2)}, ${half(v, "t")})`, high: n(v, "t"), deep: n(v, "d"), low: n(v, "t") / 2, lowT: half(v, "t") })),
+  shape("SPRING", ["HELIX"], "Spring", "spring", "A coil of round wire", [len("d", "Across", 20), len("w", "Wire", 2), len("p", "Pitch", 5), { key: "n", label: "Turns", kind: "num", def: 6 }], (v) => ({ code: `spring(${sums(v, "d", "w") ? `(${amt(v, "d")} - (${amt(v, "w")})) / 2` : E.num((n(v, "d") - n(v, "w")) / 2)}, ${half(v, "w")}, ${amts(v, "p", "n")})`, high: n(v, "p") * n(v, "n"), deep: n(v, "d") })),
   shape("TEXT", ["T"], "Text", "text", "Letters, raised or cut in", [{ key: "t", label: "Words", kind: "text", def: "Hello" }, len("s", "Size", 10), len("h", "Thick", 2)],
-    (v) => ({ code: `text("${String(v.t).replace(/["\\]/g, "") || stop("Type the words.")}", ${E.num(n(v, "s"))}).extrude(${E.num(n(v, "h"))})`, high: n(v, "h"), deep: n(v, "s") })),
+    (v) => ({ code: `text("${words(v)}", ${amt(v, "s")}).extrude(${amt(v, "h")})`, high: n(v, "h"), highT: amt(v, "h"), deep: n(v, "s") })),
+  { id: "SWEEP", short: ["SWP"], label: "Sweep along an edge", icon: "sweep", about: "A bead, a pipe or your own outline along an edge", group: "Create", need: "edge", most: 1, more: true,
+    fields: [{ key: "of", label: "Outline", kind: "choice", def: "round", options: [["round", "Round"], ["rect", "Rectangle"]], more: outlines }, len("d", "Diameter", 4), len("w", "Width", 4), len("h", "Height", 4), { key: "twist", label: "Twist", kind: "angle", def: 0 }, { key: "k", label: "Size at the end", kind: "percent", def: 100, min: 1 }, HOW],
+    show: (v) => ["of", ...(v.of === "round" ? ["d"] : v.of === "rect" ? ["w", "h"] : []), "twist", "k", "how"],
+    run: (c, v) => {
+      const s = c.spots[0], i = s.part, l = strung(s.pts, c.boxOf(i)?.mid ?? [0, 0, 0]).map((p) => p.map((x) => +x.toFixed(3) + 0) as V3);
+      if (l.length < 2 || l.length > 200) stop("That edge is too short or too crooked to follow.");
+      const ring = l.length > 3 && l[0].every((x, k) => x === l.at(-1)![k]);
+      if (ring && (n(v, "twist") || n(v, "k") !== 100)) stop("This edge runs round into itself, so the outline cannot twist or change size. Use a twist of 0 and 100 %.");
+      if (!(n(v, "k") > 0)) stop("Size at the end must be above zero.");
+      if ((v.of === "round" ? [n(v, "d")] : v.of === "rect" ? [n(v, "w"), n(v, "h")] : [1]).some((x) => !(x > 0))) stop("The outline must be larger than zero.");
+      const of = v.of === "round" ? `circle(${half(v, "d")})` : v.of === "rect" ? `rect(${amts(v, "w", "h")})` : String(v.of), set = [n(v, "twist") ? `twist: ${amt(v, "twist")}` : "", n(v, "k") !== 100 ? `scale: ${E.num(n(v, "k") / 100)}` : ""].filter(Boolean);
+      return made(c, i, `${of}.sweep([${l.map(pt).join(", ")}]${set.length ? `, #{ ${set.join(", ")} }` : ""})`, String(v.how), "sweep", "Swept an outline along an edge");
+    } },
+  { id: "LOFT", short: ["BLEND"], label: "Loft between faces", icon: "loft", about: "A smooth body from one flat face to the next", group: "Create", need: "face", more: true, stands: true,
+    fields: [{ key: "way", label: "Leaves the faces", kind: "choice", def: "square", options: [["square", "Straight out"], ["free", "Shortest way"]] }, { key: "k", label: "Strength", kind: "percent", def: 100, min: 0 }],
+    show: (v) => ["way", ...(v.way === "square" ? ["k"] : [])],
+    ask: (c) => (!c.spots.length ? "Click the flat face it starts from" : c.spots.length < 2 ? "Click the face it goes to, or several in turn" : null),
+    run: (c, v) => {
+      if (c.spots.some((s) => !s.flat)) stop("Only flat faces have an outline to start from. Let go of the round one.");
+      if (c.spots.some((s) => c.made?.(s.part))) stop("Mates place one of these parts, and the loft would not follow it. Loft before mating, or write it in the script.");
+      const named = c.names.length === 1 && /^(Model|Result)$/.test(c.names[0]) ? "model" : null, k = n(v, "k") / 100;
+      const at = c.spots.map((s) => { const name = named ?? c.names[s.part], nth = c.names.slice(0, s.part + 1).filter((x) => x === c.names[s.part]).length; return `made(${JSON.stringify(name)}${nth > 1 ? `, ${nth}` : ""}).face_outline(${pt(s.p)}, ${dir(s.n)})`; });
+      const r = E.addPart(c.src, c.names, "loft", `loft([${at.join(", ")}]${v.way === "square" ? `, #{ start: ${E.num(k)}, end: ${E.num(k)} }` : ""})`);
+      return { src: r.src, label: "Lofted between faces", pick: [r.name] };
+    } },
 
-  { id: "PRESSPULL", short: ["PP", "PUSH"], label: "Press or pull", icon: "pull", about: "Move a face in or out, or change the size of a hole", group: "Shape", need: "face", fields: [{ key: "d", label: "By", kind: "len", def: 5 }],
-    run: (c, v) => { const m = byPart(c, "face"); return { src: each(c, [...m.keys()], (e, i) => m.get(i)!.reduce((x, s) => step(x, `.push_face(${pt(s.p)}, ${dir(s.n)}, ${E.num(n(v, "d"))})`), e)), label: `${n(v, "d") < 0 ? "Pressed" : "Pulled"} a face ${E.num(Math.abs(n(v, "d")))} mm`, pick: picks(c, m) }; } },
+  { id: "PRESSPULL", short: ["PP", "PUSH", "OFFSETFACE"], label: "Press or pull", icon: "pull", about: "Move a face in or out, or change the size of a hole", group: "Shape", need: "face", fields: [{ key: "d", label: "By", kind: "len", def: 5 }],
+    run: (c, v) => { const m = byPart(c, "face"); return { src: each(c, [...m.keys()], (e, i) => m.get(i)!.reduce((x, s) => step(x, `.push_face(${pt(s.p)}, ${dir(s.n)}, ${amt(v, "d")})`), e)), label: `${n(v, "d") < 0 ? "Pressed" : "Pulled"} a face ${E.num(Math.abs(n(v, "d")))} mm`, pick: picks(c, m) }; } },
   { id: "FILLET", short: ["F", "FILLETEDGE", "ROUND"], label: "Round edges", icon: "round", about: "Round the edges you click", group: "Shape", need: "edge", fields: [len("r", "Radius", 2)],
-    run: (c, v) => edges(c, "round_edges", n(v, "r"), "Rounded") },
+    run: (c, v) => edges(c, "round_edges", v, "Rounded") },
   { id: "CHAMFER", short: ["CHA", "CHAMFEREDGE", "BEVEL"], label: "Bevel edges", icon: "bevel", about: "Cut the edges you click at 45 degrees", group: "Shape", need: "edge", fields: [len("r", "Size", 1)],
-    run: (c, v) => edges(c, "bevel_edges", n(v, "r"), "Bevelled") },
+    run: (c, v) => edges(c, "bevel_edges", v, "Bevelled") },
   { id: "HOLE", short: ["HO", "DRILL"], label: "Hole", icon: "hole", about: "Drill where you click, for a screw or any size", group: "Shape", need: "face",
     fields: [
       { key: "kind", label: "Mouth", kind: "choice", def: "plain", options: [["plain", "Plain"], ["bore", "Counterbore"], ["sink", "Countersink"]] },
-      { key: "screw", label: "Screw", kind: "choice", def: "own", options: [["own", "Own size"], ...Object.keys(SCREWS).map((s) => [s, s] as [string, string])] },
-      { key: "fit", label: "For", kind: "choice", def: "free", options: [["free", "Screw passes freely"], ["close", "Screw passes closely"], ["tap", "Screw cuts its own thread, in plastic"], ["insert", "Heat-set insert"], ["thread", "Cut thread, drill size"]] },
+      { key: "screw", label: "Screw", kind: "choice", def: "own", options: [["own", "Own size"], ...Object.keys(SIZES).map((s) => [s, s] as [string, string])] },
+      { key: "fit", label: "For", kind: "choice", def: "free", options: [["free", "Passes freely"], ["close", "Passes closely"], ["tap", "Screw cuts thread"], ["insert", "Heat-set insert"], ["thread", "Tap drill only"], ["tapped", "Tapped, marked"], ["real", "Tapped, modelled"]] },
       len("d", "Diameter", 5), len("wide", "Head", 9), len("deep", "Head depth", 4), { key: "depth", label: "Depth", kind: "len", def: 0, min: 0, hint: "through" },
       { key: "at", label: "At", kind: "choice", def: "click", options: [["click", "Where clicked"], ["mid", "Middle of the face"]] },
       { key: "many", label: "Holes", kind: "choice", def: "one", options: [["one", "One"], ["row", "Row"], ["ring", "Ring"]] },
@@ -186,30 +248,76 @@ export const TOOLS: Tool[] = [
       const m = byPart(c, "face"), s = SCREWS[String(v.screw)], d = s?.[0] ?? n(v, "d"), wide = s?.[1] ?? n(v, "wide"), deep = s?.[2] ?? n(v, "deep");
       if (!(d > 0)) stop("Diameter must be above zero.");
       const hole = (f: Spot) => {
-        const p = v.at === "mid" && v.many !== "ring" ? middle(f) : onGrid(f), d3: V3 = way(c, f.part, [n(v, "dx"), n(v, "dy"), n(v, "dz")]), long = n(v, "depth") > 0 ? `, ${E.num(n(v, "depth"))}` : "";
+        const p = v.at === "mid" && v.many !== "ring" ? middle(f) : onGrid(f), d3: V3 = way(c, f.part, [n(v, "dx"), n(v, "dy"), n(v, "dz")]), long = n(v, "depth") > 0 ? `, ${amt(v, "depth")}` : "";
         if (v.many !== "one" && !(n(v, "n") >= 2)) stop("Use at least two holes.");
         if (v.many === "row" && d3.some((x, k) => Math.abs(x * f.n[k]) > 1e-3)) stop("The row leaves the face. Give the distance along the face only.");
         if (v.many === "ring" && !f.flat) stop("Click a flat face for a ring of holes.");
         const at = v.many === "row" ? `row(${pt(p)}, [${E.list3(d3)}], ${Math.round(n(v, "n"))}${left(v)})` : v.many === "ring" ? `ring(${pt(p)}, ${pt(middle(f))}, ${dir(f.n)}, ${Math.round(n(v, "n"))}${left(v)})` : pt(p);
+        if (s && (v.fit === "tapped" || v.fit === "real")) return `.tapped(${at}, ${dir(f.n)}, "${v.screw}"${v.fit === "real" ? `, ${amt(v, "depth")}, "real"` : long})`;
         if (s && v.fit !== "free") return `.screw_hole(${at}, ${dir(f.n)}, "${v.screw}", "${v.fit}"${long})`;
         // A flat head has to lie in its cone, so the sizes come from the standard.
         if (s && v.kind === "sink") return `.screw_hole(${at}, ${dir(f.n)}, "${v.screw}", "countersunk"${long})`;
-        const a = `${at}, ${dir(f.n)}, ${E.num(d)}`, depth = E.num(n(v, "depth"));
-        return v.kind === "bore" ? `.counterbore(${a}, ${depth}, ${E.num(wide)}, ${E.num(deep)})` : v.kind === "sink" ? `.countersink(${a}, ${depth}, ${E.num(wide)})` : `.hole(${a}${long})`;
+        const a = `${at}, ${dir(f.n)}, ${s ? E.num(d) : amt(v, "d")}`, depth = amt(v, "depth");
+        return v.kind === "bore" ? `.counterbore(${a}, ${depth}, ${s ? E.num(wide) : amt(v, "wide")}, ${s ? E.num(deep) : amt(v, "deep")})` : v.kind === "sink" ? `.countersink(${a}, ${depth}, ${s ? E.num(wide) : amt(v, "wide")})` : `.hole(${a}${long})`;
       };
       return { src: each(c, [...m.keys()], (e, i) => m.get(i)!.reduce((x, f) => step(x, hole(f)), e)), label: `Drilled ${v.many !== "one" ? `${Math.round(n(v, "n"))} ${s ? `${v.screw} ` : ""}holes` : c.spots.length > 1 ? `${c.spots.length} holes` : s ? `an ${v.screw} hole` : `a ${E.num(d)} mm hole`}`, pick: picks(c, m) };
     } },
-  { id: "SHELL", short: ["SH", "HOLLOW"], label: "Shell", icon: "shell", about: "Hollow a part out; a face you click stays open", group: "Shape", need: "face", fields: [len("w", "Wall", 2)],
+  { id: "SHELL", short: ["SH", "HOLLOW"], label: "Shell", icon: "shell", about: "Hollow a part out; the faces you click stay open", group: "Shape", need: "face",
+    fields: [len("w", "Wall", 2), { key: "last", label: "Last face clicked", kind: "choice", def: "open", options: [["open", "All stay open"], ["wall", "Last one gets its own wall"]] }, len("w2", "Its wall", 4)],
+    show: (v) => ["w", "last", ...(v.last === "wall" ? ["w2"] : [])],
     run: (c, v) => {
-      const f = c.spots.find((s) => s.kind === "face"), i = f?.part ?? only(c);
-      if (f && !f.flat) stop("Click a flat face to leave open.");
-      return { src: each(c, [i], (e) => step(e, `.shell(${E.num(n(v, "w"))}${f ? `, ${pt(f.p)}, ${dir(f.n)}` : ""})`)), label: `Hollowed ${said(c, i)}`, pick: [keepName(c, i)] };
+      const f = c.spots.filter((s) => s.kind === "face"), i = f[0]?.part ?? only(c), own = v.last === "wall" ? f.at(-1) ?? stop("Click the face that gets its own wall.") : null, open = own ? f.slice(0, -1) : f, one = (s: Spot) => `[${pt(s.p)}, ${dir(s.n)}`;
+      if (!(n(v, "w") > 0) || (own && !(n(v, "w2") > 0))) stop("A wall must be above zero.");
+      if (f.some((s) => !s.flat)) stop("Only flat faces can stay open or have their own wall. Let go of the round one.");
+      if (f.some((s) => s.part !== i)) stop("Click faces of one part.");
+      const rest = own ? `, [${open.map((s) => `${one(s)}]`).join(", ")}], [${one(own)}, ${amt(v, "w2")}]]` : open.length > 1 ? `, [${open.map((s) => `${one(s)}]`).join(", ")}]` : open.length ? `, ${pt(open[0].p)}, ${dir(open[0].n)}` : "";
+      return { src: each(c, [i], (e) => step(e, `.shell(${amt(v, "w")}${rest})`)), label: `Hollowed ${said(c, i)}`, pick: [keepName(c, i)] };
     } },
-  { id: "MOVEFACE", short: ["MF", "OFFSETFACE"], label: "Move a face", icon: "moveFace", about: "Move flat faces, holes and bosses any way; what is next to them follows", group: "Shape", need: "face", more: true, fields: [len("x", "X", 5), len("y", "Y", 0), len("z", "Z", 0)],
+  { id: "THREAD", short: ["TH"], label: "Thread", icon: "thread", about: "A real screw thread on a rod or in a hole, marked or modelled", group: "Shape", need: "face",
+    fields: [{ key: "size", label: "Size", kind: "choice", def: "fit", options: [["fit", "What fits"], ...Object.keys(SIZES).map((s) => [s, s] as [string, string])] }, { key: "how", label: "As", kind: "choice", def: "shown", options: [["shown", "Marked"], ["real", "Modelled"]] }, { key: "l", label: "Length", kind: "len", def: 0, min: 0, hint: "whole" }],
+    run: (c, v) => {
+      const m = byPart(c, "face"), named: string[] = [];
+      const one = (s: Spot) => {
+        const f = fitting(s) ?? stop("A thread goes on a round face. Click a rod or the wall of a hole, or use Hole for a new one in a flat face.");
+        const size = v.size === "fit" ? f.list[0] ?? stop(`No kept thread fits a ${f.hole ? "hole" : "rod"} ${E.num(2 * f.r)} mm across. ${nearby(f.r, f.hole)}`) : String(v.size);
+        named.push(size);
+        return `.thread_face(${pt(s.p)}, ${dir(s.n)}, "${size}"${n(v, "l") > 0 || v.how === "real" ? `, ${amt(v, "l")}` : ""}${v.how === "real" ? `, "real"` : ""})`;
+      };
+      return { src: each(c, [...m.keys()], (e, i) => m.get(i)!.reduce((x, s) => step(x, one(s)), e)), label: `Threaded ${c.spots.length === 1 ? `a face ${named[0]}` : `${c.spots.length} faces`}`, pick: picks(c, m) };
+    } },
+  { id: "WRAP", short: ["EMBOSS", "ENGRAVE"], label: "Text or picture on a face", icon: "wrap", about: "Raised or cut in, and it follows a round face", group: "Shape", need: "face",
+    fields: [{ key: "of", label: "What", kind: "choice", def: "text", options: [["text", "Words"], ["file", "A picture (SVG)"]], more: outlines }, { key: "t", label: "Words", kind: "text", def: "Hello" }, { key: "file", label: "Picture", kind: "file", def: "" }, len("s", "Size", 8), len("w", "Width", 20), len("d", "Depth", 0.6), { key: "cut", label: "As", kind: "choice", def: "up", options: [["up", "Raised"], ["in", "Cut in"]] }, { key: "a", label: "Turned", kind: "angle", def: 0 }],
+    show: (v) => ["of", ...(v.of === "text" ? ["t", "s"] : v.of === "file" ? ["file", "w"] : []), "cut", "d", "a"],
+    run: (c, v) => {
+      const m = byPart(c, "face");
+      if (!(n(v, "d") > 0)) stop("Depth must be above zero.");
+      if (v.of === "text" ? !(n(v, "s") > 0) : v.of === "file" && !(n(v, "w") > 0)) stop("The size must be above zero.");
+      if (v.of === "file" && !v.file) stop("Choose an SVG file.");
+      const of = v.of === "text" ? `text("${words(v)}", ${amt(v, "s")})` : v.of === "file" ? `svg(${String(v.file).replace("WIDTH", () => amt(v, "w"))})` : String(v.of), d = amt(v, "d");
+      return { src: each(c, [...m.keys()], (e, i) => m.get(i)!.reduce((x, s) => step(x, `.wrap(${of}, ${pt(onGrid(s))}, ${dir(s.n)}, ${v.cut === "in" ? d : back(d)}${n(v, "a") ? `, ${amt(v, "a")}` : ""})`), e)), label: `${v.cut === "in" ? "Cut" : "Raised"} ${v.of === "text" ? "words" : "a drawing"} on ${c.spots.length === 1 ? "a face" : `${c.spots.length} faces`}`, pick: picks(c, m) };
+    } },
+  { id: "DELETEFACE", short: ["DF", "HEAL"], label: "Delete a face", icon: "deleteFace", about: "Close a hole or a pocket, or take off a boss or a rounding", group: "Shape", need: "face", more: true, fields: [],
+    run: (c) => { const m = byPart(c, "face"); return { src: each(c, [...m.keys()], (e, i) => { const l = m.get(i)!; return step(e, l.length === 1 ? `.delete_face(${pt(l[0].p)}, ${dir(l[0].n)})` : `.delete_face([${l.map((s) => `[${pt(s.p)}, ${dir(s.n)}]`).join(", ")}])`); }), label: `Deleted ${c.spots.length === 1 ? "a face" : `${c.spots.length} faces`}`, pick: picks(c, m) }; } },
+  { id: "THICKEN", short: ["TK"], label: "Thicken a face", icon: "thicken", about: "A plate or a skin as thick as you say, from the faces you click", group: "Shape", need: "face", more: true, fields: [{ key: "d", label: "Thick", kind: "len", def: 2, hint: "" }],
+    run: (c, v) => {
+      if (!n(v, "d")) stop("Say how thick. Below zero goes into the part.");
+      const m = byPart(c, "face");
+      return copies({ ...c, piece: null, sel: [...m.keys()] }, (e, i) => step(stands(c, i, e), `.thicken_face([${m.get(i)!.map((s) => `[${pt(s.p)}, ${dir(s.n)}]`).join(", ")}], ${amt(v, "d")})`), "skin", "Thickened a face of");
+    } },
+  { id: "FILLHOLES", short: ["VENT", "PERFORATE"], label: "Fill a face with holes", icon: "vent", about: "As many holes as fit, clear of the rim and of what is there", group: "Shape", need: "face", more: true,
+    fields: [len("d", "Diameter", 4), len("step", "Every", 6), len("edge", "Clear of the rim", 2, 0), { key: "kind", label: "Pattern", kind: "choice", def: "hex", options: [["hex", "Staggered"], ["square", "In a grid"]] }, { key: "depth", label: "Depth", kind: "len", def: 0, min: 0, hint: "through" }],
+    run: (c, v) => {
+      const m = byPart(c, "face");
+      if (c.spots.some((s) => !s.flat)) stop("Click a flat face.");
+      if (!(n(v, "d") > 0)) stop("Diameter must be above zero.");
+      if (n(v, "step") <= n(v, "d")) stop(`The holes would run into each other. Use more than ${E.num(n(v, "d"))} mm for Every.`);
+      return { src: each(c, [...m.keys()], (e, i) => m.get(i)!.reduce((x, s) => step(x, `.fill_holes(${pt(s.p)}, ${dir(s.n)}, ${amts(v, "d", "step", "edge")}, "${v.kind}"${n(v, "depth") > 0 ? `, ${amt(v, "depth")}` : ""})`), e)), label: "Filled a face with holes", pick: picks(c, m) };
+    } },
+  { id: "MOVEFACE", short: ["MF"], label: "Move a face", icon: "moveFace", about: "Move flat faces, holes and bosses any way; what is next to them follows", group: "Shape", need: "face", more: true, fields: [len("x", "X", 5), len("y", "Y", 0), len("z", "Z", 0)],
     run: (c, v) => {
       const m = byPart(c, "face"), d: V3 = [n(v, "x"), n(v, "y"), n(v, "z")];
       if (d.every((x) => !x)) stop("Say how far to move it.");
-      return { src: each(c, [...m.keys()], (e, i) => m.get(i)!.reduce((x, s) => step(x, `.move_face(${pt(s.p)}, ${dir(s.n)}, [${E.list3(way(c, i, d))}])`), e)), label: `Moved ${c.spots.length === 1 ? "a face" : `${c.spots.length} faces`}`, pick: picks(c, m) };
+      return { src: each(c, [...m.keys()], (e, i) => m.get(i)!.reduce((x, s) => step(x, `.move_face(${pt(s.p)}, ${dir(s.n)}, [${c.made?.(i) ? E.list3(way(c, i, d)) : amts(v, "x", "y", "z")}])`), e)), label: `Moved ${c.spots.length === 1 ? "a face" : `${c.spots.length} faces`}`, pick: picks(c, m) };
     } },
   { id: "DRAFT", short: ["TAPER"], label: "Draft angle", icon: "draft", about: "Lean the faces you click, so that the part comes out of a mould", group: "Shape", need: "face", more: true,
     fields: [{ key: "a", label: "Angle", kind: "angle", def: 2 }, { ...AXIS, label: "Pulled along", def: "z" } as Field, { key: "from", label: "Keeps its size at", kind: "choice", def: "lo", options: [["lo", "Low end"], ["hi", "High end"]] }],
@@ -220,7 +328,7 @@ export const TOOLS: Tool[] = [
       return { src: each(c, [...m.keys()], (e, i) => {
         const b = c.boxOf(i) ?? stop("Choose a face of a part."), at = [...b.mid] as V3, back = c.made?.(i)?.in;
         at[k] = b[v.from === "hi" ? "hi" : "lo"][k];
-        return step(e, `.draft([${m.get(i)!.map((s) => `[${pt(s.p)}, ${dir(s.n)}]`).join(", ")}], ${pt((back?.p(at) ?? at).map((x) => +x.toFixed(3)) as V3)}, ${dir(way(c, i, along(k, 1)))}, ${E.num(n(v, "a"))})`);
+        return step(e, `.draft([${m.get(i)!.map((s) => `[${pt(s.p)}, ${dir(s.n)}]`).join(", ")}], ${pt((back?.p(at) ?? at).map((x) => +x.toFixed(3)) as V3)}, ${dir(way(c, i, along(k, 1)))}, ${amt(v, "a")})`);
       }), label: `Leaned ${c.spots.length === 1 ? "a face" : `${c.spots.length} faces`} ${E.num(n(v, "a"))}°`, pick: picks(c, m) };
     } },
   { id: "RIB", short: ["WEB"], label: "Rib", icon: "rib", about: "A web between two corners, down to the part, to make it stiffer", group: "Shape", need: "corner", most: 2, more: true,
@@ -230,7 +338,7 @@ export const TOOLS: Tool[] = [
       const [a, b] = c.spots, i = a.part, k = "xyz".indexOf(String(v.way).slice(-1)), d = along(k, String(v.way).startsWith("-") ? -1 : 1);
       if (a.part !== b.part) stop("Both ends have to be on one part.");
       if (!(n(v, "w") > 0)) stop("Thick must be above zero.");
-      return { src: each(c, [i], (e) => step(e, `.rib([${pt(a.p)}, ${pt(b.p)}], ${dir(way(c, i, d))}, ${E.num(n(v, "w"))})`)), label: `Added a rib to ${said(c, i)}`, pick: [keepName(c, i)] };
+      return { src: each(c, [i], (e) => step(e, `.rib([${pt(a.p)}, ${pt(b.p)}], ${dir(way(c, i, d))}, ${amt(v, "w")})`)), label: `Added a rib to ${said(c, i)}`, pick: [keepName(c, i)] };
     } },
   { id: "PLANE", short: ["WORKPLANE", "REFPLANE"], label: "Reference plane", icon: "plane", about: "A plane off a face, or halfway between two, to cut, mirror and mate with", group: "Shape", need: "face", most: 2, more: true, stands: true, fields: [len("d", "Off by", 10), { key: "name", label: "Name", kind: "text", def: "" }],
     run: (c, v) => {
@@ -243,13 +351,17 @@ export const TOOLS: Tool[] = [
   { id: "AXIS", short: ["REFAXIS"], label: "Reference axis", icon: "axis", about: "The axis of a circle, or a line along a straight edge", group: "Shape", need: "edge", most: 1, more: true, stands: true, fields: [{ key: "name", label: "Name", kind: "text", def: "" }],
     run: (c, v) => { const l = lineOf(c.spots[0]) ?? stop("That edge is neither straight nor a circle."); return refer(c, "axis", String(v.name), l.p.map((x) => +x.toFixed(3)) as V3, unit(l.n)); } },
   { id: "SLICE", short: ["SL"], label: "Slice", icon: "slice", about: "Cut a part in two, to print it in pieces or drop a side", group: "Shape", need: "part",
-    fields: [{ ...AXIS, label: "Across", def: "z" } as Field, { key: "at", label: "At", kind: "percent", def: 50 }, { key: "keep", label: "Keep", kind: "choice", def: "both", options: [["both", "Both"], ["low", "Lower side"], ["high", "Upper side"]] }],
+    fields: [{ key: "axis", label: "Across", kind: "choice", def: "z", options: [["x", "X"], ["y", "Y"], ["z", "Z"], ["face", "A face"]] }, { key: "at", label: "At", kind: "percent", def: 50 }, { key: "off", label: "Off by", kind: "len", def: 0 }, { key: "keep", label: "Keep", kind: "choice", def: "both", options: [["both", "Both"], ["low", "Lower side"], ["high", "Upper side"]] }],
+    show: (v) => ["axis", v.axis === "face" ? "off" : "at", "keep"],
+    also: (v) => (v.axis === "face" ? "face" : null),
     run: (c, v) => {
-      const i = only(c), b = own(c, i) ?? stop("Choose a part first."), k = k3(v), p = [...b.mid].map((x) => +x.toFixed(3)) as V3;
+      const i = only(c), b = own(c, i) ?? stop("Choose a part first."), k = Math.max(0, k3(v)), p = [...b.mid].map((x) => +x.toFixed(3)) as V3, f = v.axis === "face" ? c.spots.at(-1) ?? stop("Click the face or plane to cut along.") : null;
+      if (f && !f.flat) stop("Click a flat face or a plane to cut along.");
       p[k] = +(b.lo[k] + ((b.hi[k] - b.lo[k]) * n(v, "at")) / 100).toFixed(3);
-      const side = (e: string, s: number) => step(e, `.keep_side(${pt(p)}, ${dir(along(k, s))})`);
+      const w = f && !n(v, "off") ? named(c, f, i) : null, on = f ? (f.p.map((x, j) => +(x + f.n[j] * n(v, "off")).toFixed(3)) as V3) : p;
+      const side = (e: string, s: number) => step(e, `.keep_side(${w ? w.p : pt(on)}, ${f ? (w && s > 0 ? w.n : dir(f.n.map((x) => x * s) as V3)) : dir(along(k, s))})`);
       if (v.keep !== "both") return { src: each(c, [i], (e) => side(e, v.keep === "high" ? 1 : -1)), label: `Sliced ${said(c, i)}`, pick: [keepName(c, i)] };
-      const base = c.names[i] === "Model" || c.names[i] === "Result" ? "model" : c.names[i], name = E.fresh(`${base} ${["right", "back", "top"][k]}`, c.names);
+      const base = c.names[i] === "Model" || c.names[i] === "Result" ? "model" : c.names[i], name = E.fresh(`${base} ${f ? "other side" : ["right", "back", "top"][k]}`, c.names);
       const two = E.duplicate(c.src, c.names, i, (e) => side(e, 1), name) ?? stop("That part cannot be sliced.");
       // The copy goes right after it, so the part itself keeps its number.
       const names = [...c.names.slice(0, i).concat(base), name, ...c.names.slice(i + 1)];
@@ -275,7 +387,7 @@ export const TOOLS: Tool[] = [
     } },
 
   { id: "MOVE", short: ["M"], label: "Move", icon: "move", about: "Move by exact distances", group: "Arrange", need: "part", fields: [len("x", "X", 10), len("y", "Y", 0), len("z", "Z", 0)],
-    run: (c, v) => ({ src: carry(c, { move: [n(v, "x"), n(v, "y"), n(v, "z")] }), label: `Moved ${what(c)}`, pick: keepAll(c) }) },
+    run: (c, v) => ({ src: sums(v, "x", "y", "z") && !c.piece && !chosen(c).some((i) => c.made?.(i)) ? each(c, chosen(c), (e) => step(e, `.move(${amts(v, "x", "y", "z")})`)) : carry(c, { move: [n(v, "x"), n(v, "y"), n(v, "z")] }), label: `Moved ${what(c)}`, pick: keepAll(c) }) },
   { id: "ROTATE", short: ["RO", "3R"], label: "Turn", icon: "turn", about: "Turn around its middle by an exact angle", group: "Arrange", need: "part", fields: [{ ...AXIS, label: "Around", def: "z" } as Field, { key: "a", label: "Angle", kind: "angle", def: 90 }],
     run: (c, v) => ({ src: carry(c, { turn: along(k3(v), n(v, "a")) }), label: `Turned ${what(c)} ${E.num(n(v, "a"))}°`, pick: keepAll(c) }) },
   { id: "SCALE", short: ["SC"], label: "Scale", icon: "scale", about: "By a percentage, or until a side has the size you want", group: "Arrange", need: "part",
@@ -291,7 +403,7 @@ export const TOOLS: Tool[] = [
     run: (c, v) => {
       const d: V3 = [n(v, "x"), n(v, "y"), n(v, "z")];
       if (c.piece) return { src: P.twin(c.src, c.piece.mark, E.moved(P.textOf(c.src, c.piece.mark), P.turnScript(c.piece.placed, d))), label: `Copied ${what(c)}`, pick: undefined };
-      return copies(c, (e, i) => E.moved(stands(c, i, e), d), "copy", "Copied");
+      return copies(c, (e, i) => (sums(v, "x", "y", "z") ? step(stands(c, i, e), `.move(${amts(v, "x", "y", "z")})`) : E.moved(stands(c, i, e), d)), "copy", "Copied");
     } },
   { id: "MIRROR", short: ["MI", "MIRROR3D"], label: "Mirror", icon: "mirror", about: "A mirrored copy, or the part itself flipped", group: "Arrange", need: "part",
     fields: [{ ...AXIS, label: "Across" } as Field, { key: "about", label: "Around", kind: "choice", def: "bed", options: [["bed", "The middle of the bed"], ["self", "Its own middle"], ["face", "A face or plane"]] }, { key: "keep", label: "Keep", kind: "choice", def: "both", options: [["both", "Both"], ["one", "Only the mirrored"]] }],
@@ -317,7 +429,8 @@ export const TOOLS: Tool[] = [
       if (total < 2) stop("Use at least two copies.");
       if (total > 2000) stop("That is more than 2000 copies.");
       const one = many.filter((m) => m > 1).length === 1, turned = (i: number, d: V3) => (c.piece ? P.turnScript(c.piece.placed, d) : way(c, i, d)).map((x) => +x.toFixed(4) + 0) as V3;
-      const f = (e: string, i = -1) => many.reduce((x, m, k) => (m > 1 ? E.patterned(x, { row: turned(i, along(k, n(v, `d${"xyz"[k]}`))) }, m, one ? left(v) : "") : x), e);
+      const plain = (i: number) => !c.piece && !c.made?.(i);
+      const f = (e: string, i = -1) => many.reduce((x, m, k) => (m > 1 && plain(i) && sums(v, `d${"xyz"[k]}`) ? step(x, `.repeat(${m}, ${[0, 1, 2].map((j) => (j === k ? amt(v, `d${"xyz"[k]}`) : "0")).join(", ")}${one ? left(v) : ""})`) : m > 1 ? E.patterned(x, { row: turned(i, along(k, n(v, `d${"xyz"[k]}`))) }, m, one ? left(v) : "") : x), e);
       return { src: c.piece ? P.setSpan(c.src, c.piece.mark, f(P.textOf(c.src, c.piece.mark))) : each(c, chosen(c), f), label: `${total} of ${what(c)}`, pick: keepAll(c) };
     } },
   { id: "ARRAYPOLAR", short: ["AP"], label: "Around", icon: "around", about: "Copies spread around an axis", group: "Arrange", need: "part", fields: [{ key: "n", label: "Copies", kind: "num", def: 6, min: 2 }, { key: "about", label: "Around", kind: "choice", def: "bed", options: [["bed", "The middle of the bed"], ["face", "A round face or edge"]] }, SKIP],
@@ -326,14 +439,15 @@ export const TOOLS: Tool[] = [
       const f = (e: string, i: number) => { if (v.about !== "face") return E.patterned(e, { around: true }, n(v, "n"), left(v)); const a = axisOf(c, i); return step(e, `.around(${Math.round(n(v, "n"))}, ${a.p}, ${a.n}${left(v)})`); };
       return { src: c.piece ? P.setSpan(c.src, c.piece.mark, f(P.textOf(c.src, c.piece.mark), c.piece.placed.part)) : each(c, chosen(c), f), label: `${n(v, "n")} of ${what(c)} around ${v.about === "face" ? "an axis" : "the middle"}`, pick: keepAll(c) };
     } },
-  { id: "ARRAYPATH", short: ["AA", "PATHARRAY"], label: "Along an edge", icon: "path", about: "Copies spread along an edge you click", group: "Arrange", need: "part", more: true, fields: [{ key: "n", label: "Copies", kind: "num", def: 5, min: 2 }, SKIP],
+  { id: "ARRAYPATH", short: ["AA", "PATHARRAY"], label: "Along an edge", icon: "path", about: "Copies spread along an edge you click", group: "Arrange", need: "part", more: true, fields: [{ key: "n", label: "Copies", kind: "num", def: 5, min: 2 }, { key: "turn", label: "They", kind: "choice", def: "keep", options: [["keep", "Keep their direction"], ["turn", "Turn with the edge"]] }, SKIP],
+    show: (v) => ["n", "turn", ...(v.turn === "turn" ? [] : ["skip"])],
     also: () => "edge",
     run: (c, v) => {
       const s = c.spots.at(-1) ?? stop("Click the edge to follow."), i = c.piece ? c.piece.placed.part : only(c), b = c.piece ? { mid: [0, 1, 2].map((k) => (c.piece!.placed.min[k] + c.piece!.placed.max[k]) / 2) as V3 } : own(c, i)!;
       let l = strung(s.pts, b.mid);
       if (l.length > 60) l = strung(s.pts, b.mid, 0.3);
       if (l.length < 2 || l.length > 200) stop("That edge is too short or too crooked to follow.");
-      const f = (e: string) => step(e, `.along([${l.map((p) => pt((c.piece ? P.toScript(c.piece.placed, p) : p).map((x) => +x.toFixed(3) + 0) as V3)).join(", ")}], ${Math.round(n(v, "n"))}${left(v)})`);
+      const f = (e: string) => step(e, `.along([${l.map((p) => pt((c.piece ? P.toScript(c.piece.placed, p) : p).map((x) => +x.toFixed(3) + 0) as V3)).join(", ")}], ${Math.round(n(v, "n"))}${v.turn === "turn" ? `, "turn"` : left(v)})`);
       return { src: c.piece ? P.setSpan(c.src, c.piece.mark, f(P.textOf(c.src, c.piece.mark))) : each(c, [i], f), label: `${n(v, "n")} of ${what(c)} along an edge`, pick: keepAll(c) };
     } },
   { id: "ALIGN", short: ["AL", "3DALIGN"], label: "Align", icon: "align", about: "Line the others up with the first one chosen", group: "Arrange", need: "part",
@@ -372,10 +486,10 @@ function refer(c: Ctx, kind: "plane" | "axis", given: string, p: V3, d: V3): Did
 const cap = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
 const keepAll = (c: Ctx) => (c.piece ? undefined : keep(c));
 
-function edges(c: Ctx, how: string, r: number, did: string): Did {
-  if (!(r > 0)) stop("Use a size above zero.");
+function edges(c: Ctx, how: string, v: Values, did: string): Did {
+  if (!(n(v, "r") > 0)) stop("Use a size above zero.");
   const m = byPart(c, "edge");
-  return { src: each(c, [...m.keys()], (e, i) => step(e, `.${how}([${m.get(i)!.map((s) => pt(s.p)).join(", ")}], ${E.num(r)})`)), label: `${did} ${c.spots.length === 1 ? "an edge" : `${c.spots.length} edges`}`, pick: picks(c, m) };
+  return { src: each(c, [...m.keys()], (e, i) => step(e, `.${how}([${m.get(i)!.map((s) => pt(s.p)).join(", ")}], ${amt(v, "r")})`)), label: `${did} ${c.spots.length === 1 ? "an edge" : `${c.spots.length} edges`}`, pick: picks(c, m) };
 }
 function both(c: Ctx, how: E.Combine, did: string): Did {
   const r = E.combine(c.src, c.names, c.sel, how);
@@ -425,13 +539,13 @@ export const toolOf = (id: string) => TOOLS.find((t) => t.id === id) ?? null;
 export const defaults = (t: Tool): Values => Object.fromEntries(t.fields.map((f) => [f.key, f.def]));
 
 /** `BOX 40,30,10` as the command and its values; lengths come in `unit` millimetres. */
-export function parse(line: string, unit = 1): { id: string; values: Values; given: boolean } | null {
+export function parse(line: string, unit = 1, names: Record<string, number> = {}): { id: string; values: Values; given: boolean } | null {
   const m = line.trim().match(/^(\S+)\s*(.*)$/), id = m && byName.get(m[1].toUpperCase());
   if (!m || !id) return null;
   const t = toolOf(id), values: Values = {};
   if (!t || !m[2]) return { id, values, given: false };
   const words = m[2].match(/"[^"]*"|[^\s,]+/g) ?? [];
-  const rest = t.fields.filter((f) => f.kind !== "choice");
+  const rest = t.fields.filter((f) => f.kind !== "choice" && f.kind !== "file");
   for (const w of words) {
     const pick = t.fields.find((f) => f.kind === "choice" && f.options.some(([v, l]) => [v, l].some((x) => x.toLowerCase() === w.toLowerCase())));
     if (pick && pick.kind === "choice") { values[pick.key] = pick.options.find(([v, l]) => [v, l].some((x) => x.toLowerCase() === w.toLowerCase()))![0]; continue; }
@@ -439,7 +553,7 @@ export function parse(line: string, unit = 1): { id: string; values: Values; giv
     if (!f) return null;
     if (f.kind === "text") { values[f.key] = w.replace(/"/g, ""); continue; }
     const x = Number(w.replace(/(mm|in|%|°)$/, ""));
-    if (!Number.isFinite(x)) return null;
+    if (!Number.isFinite(x)) { try { Object.assign(values, typed(values, f.key, sum(w, names, f.kind === "len" ? unit : 1))); } catch { return null; } continue; }
     values[f.key] = f.kind === "len" ? x * (/in$/.test(w) ? 25.4 : /mm$/.test(w) ? 1 : unit) : x;
   }
   // A size typed for a side is a size, not a percentage.

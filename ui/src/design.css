@@ -95,3 +95,9 @@
 .drag-readout span { font-size: 11px; color: var(--aui-muted-ink, var(--aui-ink)); opacity: 0.7; }
 .drag-readout i { display: inline-block; width: 1.5px; height: 1em; margin: 0 1px; vertical-align: -2px; background: var(--accent); animation: blink 1s steps(1) infinite; }
 @keyframes blink { 50% { opacity: 0; } }
+
+/* A sum in a field: room for it, and what it comes to. */
+.tool-field[data-sum] { flex: 2 1 190px; max-width: 320px; }
+.tool-field[data-bad] { box-shadow: inset 0 0 0 1.5px var(--bad); }
+.tool-file { display: inline-flex; align-items: center; gap: var(--s-3); min-width: 0; }
+.tool-file small { color: var(--aui-muted); font-size: var(--t-2); line-height: 1.3; }

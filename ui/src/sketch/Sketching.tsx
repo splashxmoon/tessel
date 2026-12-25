@@ -5,7 +5,7 @@ import { Dialog } from "@/components/ui/dialog";
 import { bin, call } from "@/lib/api";
 import type { Spot } from "@/lib/spots";
 import { num } from "@/lib/edits";
-import { edges, pieces } from "./edges.ts";
+import { crossing, edges, pieces } from "./edges.ts";
 import { said, Sketcher } from "./engine.ts";
 import type { Doc, G3, Plane, Solver } from "./model.ts";
 import type { Shape } from "./Panel";
@@ -43,7 +43,7 @@ export function Sketching(p: Props) {
     const engine = new Sketcher(solver(() => before), doc);
     p.setSession({ engine, where, title, plane });
     if (where.part !== null && where.call === null) { setAs(`cut ${where.part}`); setAmount("5"); }
-    try { engine.edges = edges(pieces(await bin("mesh")), plane); engine.changed(); } catch { /* nothing is built yet */ }
+    try { const mesh = await bin("mesh"); engine.edges = edges(pieces(mesh), plane); engine.cuts = edges(crossing(mesh, plane), plane); engine.changed(); } catch { /* nothing is built yet */ }
   };
   const onPlane = (name: string, label: string) => void ask<Plane>("plane", { name }).then((plane) => begin({ name: fresh(p.script), call: null, plane: `"${name}"`, part: null }, `Sketch on ${label.toLowerCase()}`, plane)).catch(fail);
   const onFace = (s: Spot) => {

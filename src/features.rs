@@ -2,13 +2,19 @@
 //! reference planes and axes, configurations with equations, mates, and the
 //! tools that change a face or make a pattern.
 use super::*;
-use crate::faces::reshape;
+use crate::faces::{heal, reshape};
 use rhai::{Map, NativeCallContext};
 use serde::Serialize;
 
 #[path = "mates.rs"]
 pub mod mates;
 use mates::{Free, Hold, Mate};
+#[path = "carry.rs"]
+mod carry;
+#[path = "holes.rs"]
+pub mod holes;
+#[path = "wrap.rs"]
+mod wrap;
 
 /// A plane (`n` is what it faces) or an axis (`n` is where it runs).
 #[derive(Clone, Debug, Serialize)]
@@ -50,6 +56,11 @@ pub struct Extra {
     pub stuff: usize,
     /// Which parts are sheet metal, and which are frames.
     pub work: crate::sheet::Work,
+    /// Threads, for the view to draw.
+    pub threads: Vec<holes::Thread>,
+    /// Every thread the script made, whether or not it is still there.
+    #[serde(skip)]
+    pub(super) marks: Vec<holes::Thread>,
     #[serde(skip)]
     pub(super) mates: Vec<Mate>,
 }
@@ -161,6 +172,7 @@ pub(super) fn finish(st: &mut State, scope: &Scope, src: &str) -> Result<(), Str
         mates
     };
     st.extra.free = mates::place(&mut st.parts, &mates, st.motion.as_ref())?;
+    st.extra.threads = holes::standing(st);
     st.log.extend(st.extra.rolled.clone());
     st.log.extend(NOTES.take());
     Ok(())
@@ -427,6 +439,10 @@ fn along(path: &[Vec3], n: i64) -> Res<Vec<Vec3>> {
 }
 
 pub(super) fn add(e: &mut Engine, state: &Arc<Mutex<State>>) {
+    holes::add(e, state);
+    carry::add(e);
+    wrap::add(e);
+
     // ---- Reference planes and axes ----
     for (word, plane) in [("ref_plane", true), ("ref_axis", false)] {
         let st = state.clone();

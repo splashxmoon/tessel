@@ -54,6 +54,10 @@ fn metric(name: &str) -> Res<&'static Metric> {
         )),
     }
 }
+/// Diameter, pitch and tap drill of a size.
+pub(super) fn threaded(name: &str) -> Res<[f64; 3]> {
+    metric(name).map(|m| [m.d, m.pitch, m.tap])
+}
 fn bearing(name: &str) -> Res<[f64; 3]> {
     // Shields and seals (ZZ, 2RS) do not change the size.
     let known = |k: &&(&str, [f64; 3])| {
@@ -69,22 +73,22 @@ fn bearing(name: &str) -> Res<[f64; 3]> {
     }
 }
 
-fn rod(r: f64, from: f64, to: f64) -> Solid {
+pub(super) fn rod(r: f64, from: f64, to: f64) -> Solid {
     let m = Manifold::cylinder(to - from, r, r, facets(r));
     Solid::made(m, Body::of(Step::Cylinder(r, to - from))).up(from)
 }
 /// Standing on z = 0, `a` its radius there and `b` at height `h`.
-fn cone(h: f64, a: f64, b: f64) -> Solid {
+pub(super) fn cone(h: f64, a: f64, b: f64) -> Solid {
     let m = Manifold::cylinder(h, a, b, facets(a.max(b)));
     Solid::made(m, Body::of(Step::Cone(a, b, h)))
 }
-fn join(l: &[Solid]) -> Solid {
+pub(super) fn join(l: &[Solid]) -> Solid {
     let all: Vec<Manifold> = l.iter().map(|s| (*s.0).clone()).collect();
     let body = Body::join(l.iter().map(|s| s.3.clone()));
     Solid::made(Manifold::batch_boolean(&all, OpType::Add), body)
 }
 impl Solid {
-    fn up(&self, z: f64) -> Solid {
+    pub(super) fn up(&self, z: f64) -> Solid {
         let m = self.0.translate(Vec3::new(0.0, 0.0, z));
         Solid::made(m, self.3.moved(0.0, 0.0, z))
     }
@@ -109,6 +113,9 @@ fn prism(c: &Sketch, from: f64, to: f64) -> Res<Solid> {
 /// What a screw needs taken out, mouth at z = 0, going down. `room` is how far
 /// it sticks out above, to cut cleanly.
 fn screw_cut(name: &str, kind: &str, depth: f64, room: f64) -> Res<Solid> {
+    if let Some(made) = features::holes::screw_cut(name, kind, depth, room) {
+        return made;
+    }
     let m = metric(name)?;
     let plain = |d: f64| rod(d / 2.0, -depth, room);
     Ok(match kind {
@@ -176,7 +183,7 @@ fn screw(name: &str, length: f64, kind: &str) -> Res<Solid> {
 }
 
 /// A 60 degree thread to size. `more` is added to its diameter.
-fn thread(d: f64, p: f64, length: f64, more: f64, cutter: bool) -> Res<Solid> {
+pub(super) fn thread(d: f64, p: f64, length: f64, more: f64, cutter: bool) -> Res<Solid> {
     if length / p > 150.0 {
         return err("that is more than 150 turns of thread; make it shorter");
     }
