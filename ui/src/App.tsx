@@ -353,7 +353,8 @@ export function App() {
     if (w.settings) { const { machine, material, slice, flow } = set; setPrefs({ ...(machine && { machine }), ...(material && { material }), ...(slice && { slice }), ...(flow && { flow }) }); }
     l.after = () => {
       l.after = null; l.settling = null;
-      if (set.stress) { stressStore.set(set.stress.setup); stressStore.warm(set.stress.heat); stressStore.turn(set.stress.turns); }
+      // Development only: holds and pushes in the address go before those of the project.
+      if (set.stress && !(import.meta.env.DEV && /push=|floor/.test(location.hash))) { stressStore.set(set.stress.setup); stressStore.warm(set.stress.heat); stressStore.turn(set.stress.turns); }
     };
     setScript(w.script);
     build(w.script, { fit: true, keep: label, fresh: true, cut: w.cut });
