@@ -7,7 +7,8 @@ import { Select } from "@/components/ui/select";
 import { Tooltip } from "@/components/ui/tooltip";
 import { bin, bytes, call, type ModelInfo } from "@/lib/api";
 import { length } from "@/lib/overlay";
-import { closest, type Fact } from "@/lib/measure";
+import { closest, type Fact, settle } from "@/lib/measure";
+import { known, source, type Told, truths } from "@/lib/exact";
 import * as P from "@/lib/pieces";
 import { facts, type Spot, type V3 } from "@/lib/spots";
 import * as T from "@/lib/tools";
@@ -346,7 +347,7 @@ export function ToolBar({ t, unit }: { t: Tools; unit: Unit }) {
 }
 
 /** What is chosen when it is a face, an edge or a piece, and what can be done with it. */
-export function ChosenBar({ t, unit, handle, setHandle, onAsk, drag, view, onCut }: { t: Tools; unit: Unit; handle: Handle; setHandle: (h: Handle) => void; onAsk: () => void; drag: V3 | null; view: Viewport | null; /** Cuts the view open at the chosen face. */ onCut: () => void }) {
+export function ChosenBar({ t, unit, handle, setHandle, onAsk, drag, view, onCut, model }: { t: Tools; unit: Unit; model: ModelInfo | null; handle: Handle; setHandle: (h: Handle) => void; onAsk: () => void; drag: V3 | null; view: Viewport | null; /** Cuts the view open at the chosen face. */ onCut: () => void }) {
   if (t.chosen) {
     const { mark, placed } = t.chosen, many = t.placed.filter((p) => p.id === mark.id).length, k = handle === "pull" ? "move" : handle;
     const mid = placed.min.map((v, i) => (v + placed.max[i]) / 2);
@@ -361,15 +362,23 @@ export function ChosenBar({ t, unit, handle, setHandle, onAsk, drag, view, onCut
       </div>
     );
   }
-  return <SpotBar t={t} unit={unit} onAsk={onAsk} view={view} onCut={onCut} />;
+  return <SpotBar t={t} unit={unit} onAsk={onAsk} view={view} onCut={onCut} model={model} />;
 }
 
 const DO: Record<Spot["kind"], [string[], string[]]> = { face: [["PRESSPULL", "HOLE"], ["SHELL", "MOVEFACE", "DRAFT", "MATE", "PLANE"]], edge: [["FILLET", "CHAMFER"], ["AXIS"]], corner: [[], ["RIB"]] };
 /** Faces, edges and corners in hand: what they measure, what each one is, and what to do with them. */
-function SpotBar({ t, unit, onAsk, view, onCut }: { t: Tools; unit: Unit; onAsk: () => void; view: Viewport | null; onCut: () => void }) {
+function SpotBar({ t, unit, onAsk, view, onCut, model }: { t: Tools; unit: Unit; onAsk: () => void; view: Viewport | null; onCut: () => void; model: ModelInfo | null }) {
   const [open, setOpen] = useState(false), s = t.spots, two = s.length === 2, kind = s.every((x) => x.kind === s[0].kind) ? s[0].kind : null, refs = s.some((x) => x.part < 0);
-  const told = useMemo(() => facts(s), [s]);
-  useEffect(() => { if (!view) return; const c = two ? closest(s[0], s[1]) : null; view.showGap(c && c.d > 0.005 ? [c.from, c.to] : null); return () => view.showGap(null); }, [s, two, view]);
+  const [asked, setAsked] = useState<{ of: Spot[]; told: Told[] } | null>(null), now = asked?.of === s ? asked.told : null;
+  // The mesh answers at once, the exact shape as soon as it is made.
+  useEffect(() => {
+    if (!model || !s.some((x) => model.parts[x.part]?.exact || model.parts[x.part]?.lost)) return;
+    let on = true;
+    truths(s, model).catch((e) => s.map(() => ({ why: String(e instanceof Error ? e.message : e) }))).then((l) => on && setAsked({ of: s, told: l }));
+    return () => { on = false; };
+  }, [s, model]);
+  const truth = useMemo(() => now?.map(known) ?? [], [now]), told = useMemo(() => facts(s, truth), [s, truth]), from = model ? source(now, s, model) : "";
+  useEffect(() => { if (!view) return; const m = two ? closest(s[0], s[1]) : null, c = m && truth[0] && truth[1] ? settle(m.from, m.to, s[0], s[1], truth[0], truth[1]) ?? m : m; view.showGap(c && c.d > 0.005 ? [c.from, c.to] : null); return () => view.showGap(null); }, [s, two, view, truth]);
   useEffect(() => () => view?.lightSpot(null), [view]);
   const say = (f: Fact) => `${f.about ? "about " : ""}${f.unit === "°" ? `${f.value.toFixed(1)}°` : f.unit === "mm²" ? (unit === "in" ? `${(f.value / 645.16).toFixed(3)} in²` : `${f.value.toFixed(1)} mm²`) : length(f.value, unit)}`;
   const go = (id: string) => { const x = T.toolOf(id)!; return { label: x.label, icon: Icons[x.icon as "cube"], onSelect: () => t.start(id) }; };
@@ -383,15 +392,16 @@ function SpotBar({ t, unit, onAsk, view, onCut }: { t: Tools; unit: Unit; onAsk:
   ];
   return (
     <div className="float part-bar" role="toolbar" aria-label={s.length === 1 ? `Chosen ${s[0].kind}` : "Chosen"}>
-      <div className="part-bar-top"><dl className="spot-facts">{told.length ? told.map((f) => <div key={f.label}><dt>{f.label}</dt><dd>{say(f)}</dd></div>) : s.length === 1 ? s[0].p.map((v, k) => <div key={k}><dt>{"XYZ"[k]}</dt><dd>{length(v, unit)}</dd></div>) : <div><dt>Chosen</dt><dd>{s.length} {kind ? names[kind].toLowerCase() : "things"}</dd></div>}</dl>
+      <div className="part-bar-top"><dl className="spot-facts">{told.length ? told.map((f) => <div key={f.label}><dt>{f.label}</dt><dd>{say(f)}</dd></div>) : s.length === 1 ? (truth[0]?.at ?? s[0].p).map((v, k) => <div key={k}><dt>{"XYZ"[k]}</dt><dd>{length(v, unit)}</dd></div>) : <div><dt>Chosen</dt><dd>{s.length} {kind ? names[kind].toLowerCase() : "things"}</dd></div>}</dl>
         {kind && !refs && DO[kind][0].map((id) => { const x = T.toolOf(id)!; return <Button key={id} size="sm" variant="secondary" icon={Icons[x.icon as "cube"]} onClick={() => t.start(id)}>{x.label}</Button>; })}
         <Tooltip content="Ask the agent about it"><IconButton icon={Icons.spark} label="Ask the agent about it" size="sm" onClick={onAsk} /></Tooltip>
         <DropdownMenu aria-label="More to do" side="top" align="end" width={220} items={more} trigger={({ toggle, triggerProps }) => <IconButton icon={Icons.more} label="More to do" size="sm" {...triggerProps} onClick={toggle} />} />
       </div>
-      {s.length === 1 ? <p className="part-bar-note">⇧‑click another to measure between them, or ⇧‑drag a box around many.</p>
+      {from && s.length > 1 && <p className="part-bar-note">{from}</p>}
+      {s.length === 1 ? <p className="part-bar-note">{from && `${from} `}⇧‑click another to measure between them, or ⇧‑drag a box around many.</p>
         : <button className="picks-head" aria-expanded={open} onClick={() => setOpen(!open)}><i>{Icons.down}</i>{s.length} chosen{s.length === 2 && t.names.length > 1 && s[0].part !== s[1].part && s.every((x) => x.part >= 0) ? `, on ${t.names[s[0].part]} and ${t.names[s[1].part]}` : ""}</button>}
       {open && s.length > 1 && <ul className="picks" aria-label="What is chosen" onPointerLeave={() => view?.lightSpot(null)}>{s.slice(0, 200).map((x, i) => (
-        <li key={x.key} onPointerEnter={() => view?.lightSpot(x)}><i>{Icons[x.kind]}</i><span>{what(x)}</span><small>{[t.names.length > 1 && x.part >= 0 ? t.names[x.part] : "", s.length <= 40 && x.part >= 0 ? facts([x]).filter((f) => f.label !== "Radius").slice(0, 2).map(say).join(", ") : ""].filter(Boolean).join(" · ")}</small>
+        <li key={x.key} onPointerEnter={() => view?.lightSpot(x)}><i>{Icons[x.kind]}</i><span>{what(x)}</span><small>{[t.names.length > 1 && x.part >= 0 ? t.names[x.part] : "", s.length <= 40 && x.part >= 0 ? facts([x], [truth[i] ?? null]).filter((f) => !f.label.startsWith("Radius")).slice(0, 2).map(say).join(", ") : ""].filter(Boolean).join(" · ")}</small>
           <IconButton icon={Icons.close} label={`Let go of ${what(x).toLowerCase()} ${i + 1}`} size="sm" onClick={() => { view?.lightSpot(null); t.setSpots((l) => l.filter((y) => y.key !== x.key)); }} /></li>
       ))}</ul>}
     </div>

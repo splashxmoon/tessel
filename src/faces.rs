@@ -576,6 +576,7 @@ pub fn soften(m: &Manifold, points: &[Vec3], r: f64, round: bool) -> Result<Mani
             .filter(|e| picked.contains(&e.chain) && s.convex(e) == convex)
             .map(|e| step(&s, e))
             .collect();
+        let steps = aligned(steps);
         for run in runs(&steps) {
             let tube = tube(&s, &steps, &run, r, round, convex)?;
             if convex { &mut cut } else { &mut fill }.push(tube);
@@ -613,6 +614,47 @@ fn step(s: &Skin, e: &Edge) -> Step {
         faces: [s.face[e.left], s.face[e.right]],
         half: dot(along[0], along[1]).clamp(-1.0, 1.0).acos() / 2.0,
     }
+}
+
+/// Turns steps that meet the same way round, one's end at the next one's start.
+/// Otherwise a run breaks between them, and at an inside bend that leaves a
+/// thin spike standing.
+fn aligned(mut steps: Vec<Step>) -> Vec<Step> {
+    let mut at: HashMap<usize, Vec<usize>> = HashMap::new();
+    for (i, s) in steps.iter().enumerate() {
+        at.entry(s.from).or_default().push(i);
+        at.entry(s.to).or_default().push(i);
+    }
+    let mut seen = vec![false; steps.len()];
+    for i in 0..steps.len() {
+        if seen[i] {
+            continue;
+        }
+        seen[i] = true;
+        let mut todo = vec![i];
+        while let Some(i) = todo.pop() {
+            for v in [steps[i].from, steps[i].to] {
+                let here = &at[&v];
+                for &j in here {
+                    let straight = dot(steps[i].dir, steps[j].dir).abs() > 0.86;
+                    if seen[j] || !(here.len() == 2 || straight) {
+                        continue;
+                    }
+                    seen[j] = true;
+                    if (steps[i].to == v) == (steps[j].to == v) {
+                        let s = &mut steps[j];
+                        std::mem::swap(&mut s.from, &mut s.to);
+                        s.dir *= -1.0;
+                        s.out.swap(0, 1);
+                        s.along.swap(0, 1);
+                        s.faces.swap(0, 1);
+                    }
+                    todo.push(j);
+                }
+            }
+        }
+    }
+    steps
 }
 
 /// Orders the picked steps into runs: through a corner when just two of them
@@ -928,6 +970,10 @@ pub struct Drill {
     pub sink: Option<f64>,
 }
 pub fn drill(m: &Manifold, p: Vec3, n: Vec3, k: &Drill) -> Result<Manifold, String> {
+    drilled(m, p, n, k).map(|d| d.0)
+}
+/// Also tells how far above the face the drill started.
+pub fn drilled(m: &Manifold, p: Vec3, n: Vec3, k: &Drill) -> Result<(Manifold, f64), String> {
     let s = Skin::of(m);
     let face = s.face_at(p, unit(n))?;
     let wide = k.bore.map_or(k.d, |b| b.0).max(k.sink.unwrap_or(k.d));
@@ -965,5 +1011,5 @@ pub fn drill(m: &Manifold, p: Vec3, n: Vec3, k: &Drill) -> Result<Manifold, Stri
     if m.volume() - out.volume() < 1e-3 {
         note(format!("the hole at {} takes nothing away", place(p)));
     }
-    Ok(out)
+    Ok((out, up))
 }

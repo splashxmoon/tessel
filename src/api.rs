@@ -174,6 +174,8 @@ pub struct App {
     explore: explore::Desk,
     /// Versions side by side.
     compare: Arc<crate::compare::Table>,
+    /// The model on show with its true curves, once something needs them.
+    exact: crate::exact::desk::Desk,
 }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -293,6 +295,7 @@ impl App {
             }),
             explore: Default::default(),
             compare: Default::default(),
+            exact: Default::default(),
         })
     }
 
@@ -344,6 +347,7 @@ impl App {
     }
 
     fn show(&self, m: Model) -> u64 {
+        self.exact.stop();
         *lock(&self.model) = Some(Arc::new(m));
         self.rev.fetch_add(1, Ordering::SeqCst) + 1
     }
@@ -364,6 +368,7 @@ impl App {
         }
         self.lab.stop_all();
         self.explore.stop_all();
+        self.exact.stop();
     }
 
     pub fn call(self: &Arc<Self>, name: &str, a: &Value) -> Result<Value, String> {
@@ -463,6 +468,9 @@ impl App {
                 let m = self.model()?;
                 Ok(json!(inspect::facts(&m)))
             }
+            // The model's exact shapes: whether each part has one, or why not,
+            // and what picked faces, edges and corners truly are.
+            "exact" => self.exact.call(&self.model()?, a),
             // How far parts keep from each other: every pair closer than
             // "least", or just the two in "pair".
             "clearance" => {
@@ -568,7 +576,8 @@ impl App {
                     // For other CAD programs: every part, bought ones too.
                     "step" => {
                         let name = p.file_stem().and_then(|s| s.to_str());
-                        crate::step::model(&*self.model()?, name.unwrap_or("Tessel model")).0
+                        self.exact
+                            .step(&self.model()?, name.unwrap_or("Tessel model"))?
                     }
                     "png" => {
                         let m = self.model()?;
@@ -1778,8 +1787,8 @@ fn live_json(live: &Live) -> Value {
 fn model_json(m: &Model) -> Value {
     let (lo, hi) = m.mesh.bounds();
     json!({
-        "parts": m.parts.iter().zip(&m.curves).map(|(p, c)| json!({"name": p.name, "color": p.color, "aid": p.aid, "triangles": p.mesh.tris.len(),
-            "exact": c.as_ref().is_some_and(|c| c.exact())})).collect::<Vec<_>>(),
+        "parts": m.parts.iter().zip(&m.bodies).map(|(p, b)| json!({"name": p.name, "color": p.color, "aid": p.aid, "triangles": p.mesh.tris.len(),
+            "exact": cfg!(feature = "exact") && b.why().is_none(), "lost": b.why().filter(|_| cfg!(feature = "exact"))})).collect::<Vec<_>>(),
         "params": m.params.iter().map(|p| json!({"name": p.name, "value": p.value, "min": p.min, "max": p.max, "whole": p.whole})).collect::<Vec<_>>(),
         "extra": m.extra, "joints": m.motion.as_ref().map(|s| s.joints.len()), "explode": inspect::exploded(m),
         "log": m.log, "min": lo, "max": hi, "volume": m.solid.volume(),
@@ -2139,7 +2148,11 @@ fn act(
         for k in kinds {
             let k = k.to_lowercase();
             let (ext, data) = match k.as_str() {
-                "step" | "stp" => ("step", crate::step::model(m, name).0),
+                "step" | "stp" => {
+                    let (data, whys) = crate::step::model(m, name);
+                    out.push(crate::step::told(m, &whys));
+                    ("step", data)
+                }
                 "stl" => ("stl", export::stl(&m.printed().mesh)),
                 "3mf" => ("3mf", export::threemf(&m.printed().parts)),
                 "png" | "picture" => ("png", raster::sheet(&m.parts, &m.mesh, 900).png()),

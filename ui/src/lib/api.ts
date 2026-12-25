@@ -72,7 +72,7 @@ export type Extra = {
 /** How two parts sit: how far apart at the closest, or what they share. */
 export type Pair = { a: number; b: number; gap: number; clash_mm3: number };
 export type ModelInfo = {
-  parts: { name: string; color: Vec3; triangles: number; /** Seen, not printed. */ aid?: boolean; /** An imported part that still has its true curves. */ exact?: boolean }[];
+  parts: { name: string; color: Vec3; triangles: number; /** Seen, not printed. */ aid?: boolean; /** Every step of it can be made with true curves. */ exact?: boolean; /** The step that can't, where exact shapes are made at all. */ lost?: string | null }[];
   params: Param[];
   log: string[];
   min: Vec3;

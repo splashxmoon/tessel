@@ -69,24 +69,46 @@ fn bearing(name: &str) -> Res<[f64; 3]> {
     }
 }
 
-fn rod(r: f64, from: f64, to: f64) -> Manifold {
-    Manifold::cylinder(to - from, r, r, facets(r)).translate(Vec3::new(0.0, 0.0, from))
+fn rod(r: f64, from: f64, to: f64) -> Solid {
+    let m = Manifold::cylinder(to - from, r, r, facets(r));
+    Solid::made(m, Body::of(Step::Cylinder(r, to - from))).up(from)
 }
-fn join(l: &[Manifold]) -> Manifold {
-    Manifold::batch_boolean(l, OpType::Add)
+/// Standing on z = 0, `a` its radius there and `b` at height `h`.
+fn cone(h: f64, a: f64, b: f64) -> Solid {
+    let m = Manifold::cylinder(h, a, b, facets(a.max(b)));
+    Solid::made(m, Body::of(Step::Cone(a, b, h)))
+}
+fn join(l: &[Solid]) -> Solid {
+    let all: Vec<Manifold> = l.iter().map(|s| (*s.0).clone()).collect();
+    let body = Body::join(l.iter().map(|s| s.3.clone()));
+    Solid::made(Manifold::batch_boolean(&all, OpType::Add), body)
+}
+impl Solid {
+    fn up(&self, z: f64) -> Solid {
+        let m = self.0.translate(Vec3::new(0.0, 0.0, z));
+        Solid::made(m, self.3.moved(0.0, 0.0, z))
+    }
+    fn less(&self, o: &Solid) -> Solid {
+        Solid::made(self.0.difference(&o.0), self.3.cut(&o.3))
+    }
 }
 /// A hexagon by its width across the flats, flats to the front and back.
-fn hexagon(flats: f64) -> CrossSection {
-    CrossSection::circle(flats / 3f64.sqrt(), 6)
+fn hexagon(flats: f64) -> Sketch {
+    let r = flats / 3f64.sqrt();
+    let corner = |i: i32| {
+        let (s, c) = (f64::from(i) * PI / 3.0).sin_cos();
+        [r * c, r * s]
+    };
+    let flat = Flat::polygon(&[0, 1, 2, 3, 4, 5].map(corner));
+    sketch(CrossSection::circle(r, 6)).known(flat)
 }
-fn prism(c: &CrossSection, from: f64, to: f64) -> Res<Manifold> {
-    let s = extrude(&sketch(c.clone()), to - from, 0.0, 1.0)?;
-    Ok(s.0.translate(Vec3::new(0.0, 0.0, from)))
+fn prism(c: &Sketch, from: f64, to: f64) -> Res<Solid> {
+    Ok(extrude(c, to - from, 0.0, 1.0)?.up(from))
 }
 
 /// What a screw needs taken out, mouth at z = 0, going down. `room` is how far
 /// it sticks out above, to cut cleanly.
-fn screw_cut(name: &str, kind: &str, depth: f64, room: f64) -> Res<Manifold> {
+fn screw_cut(name: &str, kind: &str, depth: f64, room: f64) -> Res<Solid> {
     let m = metric(name)?;
     let plain = |d: f64| rod(d / 2.0, -depth, room);
     Ok(match kind {
@@ -107,10 +129,9 @@ fn screw_cut(name: &str, kind: &str, depth: f64, room: f64) -> Res<Manifold> {
         ]),
         "countersunk" => {
             let (r, w) = (m.clear / 2.0, m.sunk / 2.0 + 0.1);
-            let cone = Manifold::cylinder(w - r, r, w, facets(w));
             join(&[
                 plain(m.clear),
-                cone.translate(Vec3::new(0.0, 0.0, r - w)),
+                cone(w - r, r, w).up(r - w),
                 rod(w, 0.0, room),
             ])
         }
@@ -139,15 +160,11 @@ fn screw(name: &str, length: f64, kind: &str) -> Res<Solid> {
     let key = |top: f64, deep: f64| prism(&hexagon(m.head[2]), top - deep, top + 1.0);
     let made = match kind {
         "cap" => join(&[rod(r, -length, 0.01), rod(m.head[0] / 2.0, 0.0, m.head[1])])
-            .difference(&key(m.head[1], m.d * 0.5)?),
+            .less(&key(m.head[1], m.d * 0.5)?),
         "countersunk" => {
             let w = m.sunk / 2.0;
-            let cone = Manifold::cylinder(w - r, r, w, facets(w));
-            join(&[
-                rod(r, -length, r - w + 0.01),
-                cone.translate(Vec3::new(0.0, 0.0, r - w)),
-            ])
-            .difference(&key(0.0, (w - r) * 0.7)?)
+            join(&[rod(r, -length, r - w + 0.01), cone(w - r, r, w).up(r - w)])
+                .less(&key(0.0, (w - r) * 0.7)?)
         }
         "hex" => join(&[
             rod(r, -length, 0.01),
@@ -155,7 +172,7 @@ fn screw(name: &str, length: f64, kind: &str) -> Res<Solid> {
         ]),
         _ => return err("a screw's head is \"cap\", \"countersunk\" or \"hex\""),
     };
-    solid(made)
+    Ok(made)
 }
 
 /// A 60 degree thread to size. `more` is added to its diameter.
@@ -196,27 +213,27 @@ fn thread(d: f64, p: f64, length: f64, more: f64, cutter: bool) -> Res<Solid> {
     );
     // A lead-in at both ends, so it starts easily.
     let c = depth.min(length / 3.0);
-    let n = facets(top);
-    let up = |z: f64| Vec3::new(0.0, 0.0, z);
-    solid(if cutter {
-        join(&[
-            m,
-            Manifold::cylinder(c, low, top, n).translate(up(length - c)),
-            Manifold::cylinder(c, top, low, n),
-        ])
+    let made = if cutter {
+        let m = solid(m)?;
+        join(&[m, cone(c, low, top).up(length - c), cone(c, top, low)])
     } else {
         let env = join(&[
-            Manifold::cylinder(c, top - c, top + 0.01, n),
+            cone(c, top - c, top + 0.01),
             rod(top + 0.01, c, length - c),
-            Manifold::cylinder(c, top + 0.01, top - c, n).translate(up(length - c)),
+            cone(c, top + 0.01, top - c).up(length - c),
         ]);
-        m.intersection(&env)
-    })
+        solid(m.intersection(&env.0))?
+    };
+    Ok(made.lost("a metric thread"))
 }
 
 /// A line being drawn, point by point.
 #[derive(Clone)]
-pub struct Path(Vec<Vec2>);
+pub struct Path(
+    Vec<Vec2>,
+    /// The same line in true sides.
+    Pen,
+);
 
 fn flat(d: &Dynamic) -> Res<Vec2> {
     match d.clone().into_array() {
@@ -262,6 +279,7 @@ impl Path {
         let c = (a + b) * 0.5 + left * h;
         let turn = 2.0 * (l / (2.0 * r.abs())).min(1.0).asin() * r.signum();
         arc(a, b, c, turn, &mut self.0);
+        self.1.arc([b.x, b.y], [c.x, c.y], turn);
         Ok(self)
     }
     fn arc_through(mut self, m: Vec2, b: Vec2) -> Res<Path> {
@@ -283,6 +301,7 @@ impl Path {
             turn -= 2.0 * PI;
         }
         arc(a, b, c, turn, &mut self.0);
+        self.1.arc([b.x, b.y], [c.x, c.y], turn);
         Ok(self)
     }
     fn spline(mut self, list: Array) -> Res<Path> {
@@ -299,12 +318,16 @@ impl Path {
                 self.0.push(a * w[0] + b * w[1] + c * w[2] + d * w[3]);
             }
         }
+        // One smooth curve through all of them.
+        let from = self.0.len() - 1 - 16 * (p.len() - 1);
+        self.1
+            .curve(self.0[from..].iter().map(|p| [p.x, p.y]).collect());
         Ok(self)
     }
     fn closed(self) -> Res<Sketch> {
         let mut p = self.0;
         p.dedup_by(|a, b| (a.x - b.x).hypot(a.y - b.y) < 1e-7);
-        filled(p)
+        Ok(filled(p)?.known(self.1.close()))
     }
     fn thick(&self, t: f64) -> Sketch {
         let dot = CrossSection::circle(t / 2.0, facets(t / 2.0).max(16));
@@ -312,7 +335,7 @@ impl Path {
             CrossSection::hull_cross_sections(&[dot.translate(w[0]), dot.translate(w[1])])
                 .to_polygons()
         });
-        sketch(CrossSection::from_polygons_fill(legs.collect()))
+        sketch(CrossSection::from_polygons_fill(legs.collect())).known(self.1.thick(t))
     }
 }
 
@@ -431,7 +454,7 @@ fn wing(list: &Array) -> Res<Solid> {
         let view = ring.iter().map(|p| Vec2::new(p.z, p.x)).collect();
         rings.push((ring, view));
     }
-    blades(rings)
+    Ok(blades(rings)?.lost("wing()"))
 }
 /// Area, mean chord and the like of the stations as given, one side.
 fn wing_size(list: &Array) -> Res<Map> {
@@ -526,7 +549,7 @@ fn propeller(list: &Array, n: i64, hub: f64, tall: f64, code: &Dynamic) -> Res<S
     let all = copies(&blade, n, |i| {
         (turning(0.0, 0.0, 360.0 * i / n as f64), HERE)
     })?;
-    solid(all.0.boolean(&rod(hub, 0.0, tall), OpType::Add))
+    Ok(solid(all.0.boolean(&rod(hub, 0.0, tall).0, OpType::Add))?.lost("propeller()"))
 }
 
 fn nose(kind: &str, length: f64, r: f64) -> Res<Solid> {
@@ -564,7 +587,19 @@ fn nose(kind: &str, length: f64, r: f64) -> Res<Solid> {
         p.push(Vec2::new(y(x)?.max(0.0), length - x));
     }
     p.dedup_by(|a, b| (a.x - b.x).hypot(a.y - b.y) < 1e-6);
-    solid(Manifold::revolve(&vec![p], facets(r), 360.0))
+    let mut pen = Pen::at([0.0, 0.0]);
+    pen.line([r, 0.0]);
+    match kind {
+        "cone" => pen.line([0.0, length]),
+        "ogive" => {
+            let q = (r * r + length * length) / (2.0 * r);
+            let turn = (length / q).min(1.0).asin();
+            pen.arc([0.0, length], [r - q, 0.0], turn);
+        }
+        _ => pen.curve(p[1..].iter().map(|p| [p.x, p.y]).collect()),
+    }
+    let body = Body::revolve(&pen.close(), 360.0);
+    Ok(solid(Manifold::revolve(&vec![p], facets(r), 360.0))?.known(body))
 }
 
 /// A submerged inlet to cut from a flat top at z = 0: air comes along +x.
@@ -591,7 +626,8 @@ fn naca_duct(length: f64, width: f64, depth: f64) -> Res<Solid> {
         }
         parts.push(Manifold::hull(&p));
     }
-    solid(join(&parts))
+    let m = Manifold::batch_boolean(&parts, OpType::Add);
+    Ok(solid(m)?.lost("naca_duct()"))
 }
 
 fn snap_hook(length: f64, width: f64, thick: f64, catch: f64) -> Res<Solid> {
@@ -601,6 +637,9 @@ fn snap_hook(length: f64, width: f64, thick: f64, catch: f64) -> Res<Solid> {
     let lead = c / 30f64.to_radians().tan();
     let f = 0.6 * t;
     let mut p = vec![Vec2::new(-f, 0.0), Vec2::new(t + f, 0.0)];
+    let mut pen = Pen::at([-f, 0.0]);
+    pen.line([t + f, 0.0]);
+    pen.arc([t, f], [t + f, f], -PI / 2.0);
     arc(
         p[1],
         Vec2::new(t, f),
@@ -608,17 +647,17 @@ fn snap_hook(length: f64, width: f64, thick: f64, catch: f64) -> Res<Solid> {
         -PI / 2.0,
         &mut p,
     );
-    p.extend(
-        [
-            (t, length),
-            (t + c, length),
-            (t + c, length + 0.4),
-            (t, length + 0.4 + lead),
-            (0.0, length + 0.4 + lead),
-            (0.0, f),
-        ]
-        .map(|(x, y)| Vec2::new(x, y)),
-    );
+    let sides = [
+        (t, length),
+        (t + c, length),
+        (t + c, length + 0.4),
+        (t, length + 0.4 + lead),
+        (0.0, length + 0.4 + lead),
+        (0.0, f),
+    ];
+    sides.iter().for_each(|(x, y)| pen.line([*x, *y]));
+    pen.arc([-f, 0.0], [-f, f], -PI / 2.0);
+    p.extend(sides.map(|(x, y)| Vec2::new(x, y)));
     let from = p[p.len() - 1];
     arc(
         from,
@@ -628,7 +667,7 @@ fn snap_hook(length: f64, width: f64, thick: f64, catch: f64) -> Res<Solid> {
         &mut p,
     );
     p.pop();
-    let s = extrude(&filled(p)?, width, 0.0, 1.0)?;
+    let s = extrude(&filled(p)?.known(pen.close()), width, 0.0, 1.0)?;
     s.place(
         turning(90.0, 0.0, 0.0),
         Vec3::new(-t / 2.0, width / 2.0, 0.0),
@@ -746,9 +785,9 @@ pub fn add(e: &mut Engine) {
         let [d, o, w] = bearing(name)?;
         let race = (o - d) / 2.0 * 0.28;
         let ring = |a: f64, b: f64, h: f64| {
-            rod(b, (w - h) / 2.0, (w + h) / 2.0).difference(&rod(a, -1.0, w + 1.0))
+            rod(b, (w - h) / 2.0, (w + h) / 2.0).less(&rod(a, -1.0, w + 1.0))
         };
-        solid(join(&[
+        Ok(join(&[
             ring(d / 2.0, d / 2.0 + race, w),
             ring(o / 2.0 - race, o / 2.0, w),
             ring(d / 2.0 + race - 0.01, o / 2.0 - race + 0.01, w * 0.8),
@@ -757,9 +796,9 @@ pub fn add(e: &mut Engine) {
     e.register_fn("bearing_seat", |name: &str| -> Res<Solid> {
         let [_, o, w] = bearing(name)?;
         let r = o / 2.0 + 0.05;
-        solid(join(&[
+        Ok(join(&[
             rod(r, -w, 1.0),
-            Manifold::cylinder(0.5, r, r + 0.5, facets(r)).translate(Vec3::new(0.0, 0.0, -0.5)),
+            cone(0.5, r, r + 0.5).up(-0.5),
             rod(r + 0.5, 0.0, 1.0),
             // Room for the inner ring behind the shoulder.
             rod(r - (0.12 * o).max(1.0), -w - 1.0, 0.0),
@@ -773,26 +812,23 @@ pub fn add(e: &mut Engine) {
     });
     e.register_fn("nut", |n: &str| -> Res<Solid> {
         let m = metric(n)?;
-        solid(prism(&hexagon(m.nut[0]), 0.0, m.nut[1])?.difference(&rod(
-            m.d / 2.0,
-            -1.0,
-            m.nut[1] + 1.0,
-        )))
+        let hole = rod(m.d / 2.0, -1.0, m.nut[1] + 1.0);
+        Ok(prism(&hexagon(m.nut[0]), 0.0, m.nut[1])?.less(&hole))
     });
     e.register_fn("washer", |n: &str| -> Res<Solid> {
         let [i, o, t] = metric(n)?.washer;
-        solid(rod(o / 2.0, 0.0, t).difference(&rod(i / 2.0, -1.0, t + 1.0)))
+        Ok(rod(o / 2.0, 0.0, t).less(&rod(i / 2.0, -1.0, t + 1.0)))
     });
     e.register_fn("nut_trap", |n: &str| -> Res<Solid> {
         let m = metric(n)?;
-        solid(prism(&hexagon(m.nut[0] + 0.2), -m.nut[1] - 0.3, 1.0)?)
+        prism(&hexagon(m.nut[0] + 0.2), -m.nut[1] - 0.3, 1.0)
     });
     e.register_fn("nut_trap", |n: &str, deep: Dynamic| -> Res<Solid> {
         let m = metric(n)?;
-        solid(prism(&hexagon(m.nut[0] + 0.2), -pos(&deep, "depth")?, 1.0)?)
+        prism(&hexagon(m.nut[0] + 0.2), -pos(&deep, "depth")?, 1.0)
     });
     e.register_fn("screw_cut", |n: &str, kind: &str, depth: Dynamic| {
-        solid(screw_cut(n, kind, pos(&depth, "depth")?, 1.0)?)
+        screw_cut(n, kind, pos(&depth, "depth")?, 1.0)
     });
     let place = |s: Solid, p: Array, n: Array, name: &str, kind: &str, depth: f64| -> Res<Solid> {
         let (all, n) = (points(p)?, point(&n)?);
@@ -806,9 +842,13 @@ pub fn add(e: &mut Engine) {
                 _ if kind == "insert" => insert_depth(name)?,
                 _ => through,
             };
-            cuts.push(faces::stand(&screw_cut(name, kind, depth, 1.0)?, p, n));
+            let cut = screw_cut(name, kind, depth, 1.0)?;
+            let body = cut.3.placed(standing(n), three(p));
+            cuts.push(Solid::made(faces::stand(&cut.0, p, n), body));
         }
-        s.keeps(s.0.boolean(&join(&cuts), OpType::Subtract))
+        let all = join(&cuts);
+        let body = s.3.cut(&all.3);
+        Ok(s.keeps(s.0.boolean(&all.0, OpType::Subtract))?.known(body))
     };
     e.register_fn(
         "screw_hole",
@@ -832,8 +872,8 @@ pub fn add(e: &mut Engine) {
         if deep <= 0.0 {
             return err("that boss is too short for its hole");
         }
-        let cut = screw_cut(name, kind, deep, 1.0)?.translate(Vec3::new(0.0, 0.0, h));
-        solid(rod(r, 0.0, h).difference(&cut))
+        let cut = screw_cut(name, kind, deep, 1.0)?.up(h);
+        Ok(rod(r, 0.0, h).less(&cut))
     });
     e.register_fn("metric_thread", |n: &str, l: Dynamic| -> Res<Solid> {
         let m = metric(n)?;
@@ -906,16 +946,19 @@ pub fn add(e: &mut Engine) {
             return err("that ring is too small for its cord");
         }
         let ring = |a: f64| rod(a, -deep, 1.0);
-        solid(ring(r + wide / 2.0).difference(&rod(r - wide / 2.0, -10.0, 10.0)))
+        Ok(ring(r + wide / 2.0).less(&rod(r - wide / 2.0, -10.0, 10.0)))
     });
 
     // Drawn outlines.
     e.register_type_with_name::<Path>("Path");
     e.register_fn("path", |p: Array| -> Res<Path> {
-        Ok(Path(vec![flat(&Dynamic::from(p))?]))
+        let p = flat(&Dynamic::from(p))?;
+        Ok(Path(vec![p], Pen::at([p.x, p.y])))
     });
     e.register_fn("line", |mut s: Path, p: Array| -> Res<Path> {
-        s.0.push(flat(&Dynamic::from(p))?);
+        let p = flat(&Dynamic::from(p))?;
+        s.0.push(p);
+        s.1.line([p.x, p.y]);
         Ok(s)
     });
     e.register_fn("arc", |s: Path, p: Array, r: Dynamic| -> Res<Path> {
@@ -938,15 +981,18 @@ pub fn add(e: &mut Engine) {
             return err("a slot's length counts from end to end, so it is at least its width");
         }
         let h = (l - w) / 2.0;
-        Ok(Path(vec![Vec2::new(-h, 0.0), Vec2::new(h, 0.0)]).thick(w))
+        let mut pen = Pen::at([-h, 0.0]);
+        pen.line([h, 0.0]);
+        Ok(Path(vec![Vec2::new(-h, 0.0), Vec2::new(h, 0.0)], pen).thick(w))
     });
     e.register_fn("ellipse", |a: Dynamic, b: Dynamic| -> Res<Sketch> {
         let (a, b) = (pos(&a, "half width")?, pos(&b, "half height")?);
         let c = CrossSection::circle(1.0, facets(a.max(b)));
-        Ok(sketch(c.scale(Vec2::new(a, b))))
+        let flat = Flat::circle(1.0).scaled(a, b);
+        Ok(sketch(c.scale(Vec2::new(a, b))).known(flat))
     });
     e.register_fn("hexagon", |w: Dynamic| -> Res<Sketch> {
-        Ok(sketch(hexagon(pos(&w, "width across flats")?)))
+        Ok(hexagon(pos(&w, "width across flats")?))
     });
     e.register_fn("teardrop", |r: Dynamic| -> Res<Sketch> {
         let r = pos(&r, "radius")?;
@@ -958,9 +1004,12 @@ pub fn add(e: &mut Engine) {
             HERE2,
         ];
         let c = CrossSection::circle(r, facets(r));
-        Ok(sketch(
-            c.union(&CrossSection::from_polygons_fill(vec![tip])),
-        ))
+        // Round from one side of the point the long way to the other.
+        let mut pen = Pen::at([-k, k]);
+        pen.arc([k, k], [0.0, 0.0], 1.5 * PI);
+        pen.line([0.0, r * 2f64.sqrt()]);
+        let c = c.union(&CrossSection::from_polygons_fill(vec![tip]));
+        Ok(sketch(c).known(pen.close()))
     });
     e.register_fn(
         "honeycomb",
@@ -973,8 +1022,8 @@ pub fn add(e: &mut Engine) {
             }
             // Only whole cells, so no slivers are left at the rim.
             let one = hexagon(cell);
-            let b = one.bounds();
-            let mut all = Vec::new();
+            let b = one.0.bounds();
+            let (mut all, mut flat) = (Vec::new(), Flat::plain(Vec::new()));
             let (nx, ny) = ((w / dx) as i32 + 1, (h / dy) as i32 + 1);
             for i in -nx..=nx {
                 for j in -ny..=ny {
@@ -983,14 +1032,15 @@ pub fn add(e: &mut Engine) {
                         (f64::from(j) + if i % 2 == 0 { 0.0 } else { 0.5 }) * dy,
                     );
                     if x.abs() + b.max.x <= w / 2.0 && y.abs() + b.max.y <= h / 2.0 {
-                        all.extend(one.translate(Vec2::new(x, y)).to_polygons());
+                        all.extend(one.0.translate(Vec2::new(x, y)).to_polygons());
+                        flat = flat.beside_it(&one.2.moved(x, y));
                     }
                 }
             }
             if all.is_empty() {
                 return err("not one cell of that honeycomb fits");
             }
-            Ok(sketch(CrossSection::from_polygons_fill(all)))
+            Ok(sketch(CrossSection::from_polygons_fill(all)).known(flat))
         },
     );
     e.register_fn(
@@ -999,9 +1049,9 @@ pub fn add(e: &mut Engine) {
             let (m, z, rim) = (pos(&m, "gear module")?, whole(&teeth)?, pos(&rim, "rim")?);
             let r = m * z as f64 / 2.0 + 1.25 * m + rim;
             let hollow = toothed(m, z, 1.25, 1.0, -0.02)?;
-            Ok(sketch(
-                CrossSection::circle(r, facets(r)).difference(&hollow.0),
-            ))
+            let flat = Flat::circle(r).with(&hollow.2, Op::Cut);
+            let c = CrossSection::circle(r, facets(r)).difference(&hollow.0);
+            Ok(sketch(c).known(flat))
         },
     );
     e.register_fn(
@@ -1031,49 +1081,52 @@ pub fn add(e: &mut Engine) {
         },
     );
     e.register_fn("mirror_x", |s: Sketch| {
-        alike(&s, s.0.mirror(Vec2::new(1.0, 0.0)))
+        alike(&s, s.0.mirror(Vec2::new(1.0, 0.0))).known(s.2.scaled(-1.0, 1.0))
     });
     e.register_fn("mirror_y", |s: Sketch| {
-        alike(&s, s.0.mirror(Vec2::new(0.0, 1.0)))
+        alike(&s, s.0.mirror(Vec2::new(0.0, 1.0))).known(s.2.scaled(1.0, -1.0))
     });
     e.register_fn("scale", |s: Sketch, k: Dynamic| -> Res<Sketch> {
         let k = pos(&k, "scale")?;
-        Ok(alike(&s, s.0.scale(Vec2::new(k, k))))
+        Ok(alike(&s, s.0.scale(Vec2::new(k, k))).known(s.2.scaled(k, k)))
     });
     e.register_fn(
         "scale",
         |s: Sketch, x: Dynamic, y: Dynamic| -> Res<Sketch> {
-            Ok(alike(
-                &s,
-                s.0.scale(Vec2::new(pos(&x, "scale")?, pos(&y, "scale")?)),
-            ))
+            let (x, y) = (pos(&x, "scale")?, pos(&y, "scale")?);
+            Ok(alike(&s, s.0.scale(Vec2::new(x, y))).known(s.2.scaled(x, y)))
         },
     );
-    let many =
-        |s: &Sketch, n: i64, f: &dyn Fn(&CrossSection, f64) -> CrossSection| -> Res<Sketch> {
-            if !(1..=2000).contains(&n) {
-                return err("that takes 1 to 2000 copies");
-            }
-            let all = (0..n).flat_map(|i| f(&s.0, i as f64).to_polygons());
-            // Holes run the other way round, so overlapping copies are joined one by one.
-            if s.0.to_polygons().len() == 1 {
-                return Ok(alike(s, CrossSection::from_polygons_fill(all.collect())));
-            }
-            Ok(alike(
-                s,
-                (1..n).fold(f(&s.0, 0.0), |a, i| a.union(&f(&s.0, i as f64))),
-            ))
-        };
+    type Copy<'a> = &'a dyn Fn(&CrossSection, f64) -> CrossSection;
+    let many = |s: &Sketch, n: i64, f: Copy, g: &dyn Fn(&Flat, f64) -> Flat| -> Res<Sketch> {
+        if !(1..=2000).contains(&n) {
+            return err("that takes 1 to 2000 copies");
+        }
+        let flat = (1..n).fold(g(&s.2, 0.0), |a, i| a.with(&g(&s.2, i as f64), Op::Join));
+        let all = (0..n).flat_map(|i| f(&s.0, i as f64).to_polygons());
+        // Holes run the other way round, so overlapping copies are joined one by one.
+        if s.0.to_polygons().len() == 1 {
+            return Ok(alike(s, CrossSection::from_polygons_fill(all.collect())).known(flat));
+        }
+        Ok(alike(
+            s,
+            (1..n).fold(f(&s.0, 0.0), |a, i| a.union(&f(&s.0, i as f64))),
+        )
+        .known(flat))
+    };
     e.register_fn(
         "repeat",
         move |s: Sketch, n: Dynamic, x: Dynamic, y: Dynamic| {
             let d = Vec2::new(num(&x)?, num(&y)?);
-            many(&s, whole(&n)?, &|c, i| c.translate(d * i))
+            many(&s, whole(&n)?, &|c, i| c.translate(d * i), &|f, i| {
+                f.moved(d.x * i, d.y * i)
+            })
         },
     );
     e.register_fn("around", move |s: Sketch, n: Dynamic| {
         let n = whole(&n)?;
-        many(&s, n, &|c, i| c.rotate(360.0 * i / n as f64))
+        let a = |i: f64| 360.0 * i / n as f64;
+        many(&s, n, &|c, i| c.rotate(a(i)), &|f, i| f.turned(a(i)))
     });
     e.register_get("width", |s: &mut Sketch| {
         s.0.bounds().max.x - s.0.bounds().min.x
@@ -1088,7 +1141,11 @@ pub fn add(e: &mut Engine) {
     e.register_fn("wing_size", |l: Array| wing_size(&l));
     e.register_fn("naca", |p: Array, c: Dynamic| -> Res<Sketch> {
         let c = pos(&c, "chord")?;
-        filled(section(&Dynamic::from(p))?.iter().map(|q| *q * c).collect())
+        let line: Vec<Vec2> = (section(&Dynamic::from(p))?.iter())
+            .map(|q| *q * c)
+            .collect();
+        let flat = foil(&line);
+        Ok(filled(line)?.known(flat))
     });
     e.register_fn(
         "propeller",
@@ -1115,10 +1172,7 @@ pub fn add(e: &mut Engine) {
         if size(z) < 1e-9 {
             return err("at() needs a direction to face, such as [0, 0, 1]");
         }
-        let [a, b, c] = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]]
-            .map(|v| faces::stand_way(z, Vec3::new(v[0], v[1], v[2])));
-        let t = [[a.x, b.x, c.x], [a.y, b.y, c.y], [a.z, b.z, c.z]];
-        s.place(t, p, |m| faces::stand(m, p, z))
+        s.place(standing(z), p, |m| faces::stand(m, p, z))
     });
     e.register_fn(
         "grid",
@@ -1141,22 +1195,26 @@ pub fn add(e: &mut Engine) {
     e.register_fn("strut", |a: Array, b: Array, r: Dynamic| -> Res<Solid> {
         let (a, b, r) = (point(&a)?, point(&b)?, pos(&r, "radius")?);
         let ball = Manifold::sphere(r, facets(r).min(48));
-        solid(Manifold::hull_manifolds(&[
-            ball.translate(a),
-            ball.translate(b),
-        ]))
+        let l = size(b - a);
+        let mut pen = Pen::at([0.0, -r]);
+        pen.arc([r, 0.0], [0.0, 0.0], PI / 2.0);
+        pen.line([r, l]);
+        pen.arc([0.0, l + r], [0.0, l], PI / 2.0);
+        let way = if l > 1e-9 {
+            b - a
+        } else {
+            Vec3::new(0.0, 0.0, 1.0)
+        };
+        let body = Body::revolve(&pen.close(), 360.0).placed(standing(way), three(a));
+        let m = Manifold::hull_manifolds(&[ball.translate(a), ball.translate(b)]);
+        Ok(solid(m)?.known(body))
     });
     for (name, round) in [("round_edges", true), ("bevel_edges", false)] {
         e.register_fn(
             name,
             move |s: Solid, which: &str, r: Dynamic| -> Res<Solid> {
                 let at = edges(&s, which)?;
-                s.keeps(told(faces::soften(
-                    &s.0,
-                    &at,
-                    pos(&r, "the size of the edge")?,
-                    round,
-                ))?)
+                soft(&s, &at, pos(&r, "the size of the edge")?, round)
             },
         );
     }
@@ -1174,9 +1232,15 @@ pub fn add(e: &mut Engine) {
             } else {
                 (-0.2, -deep, OpType::Add)
             };
-            let t = extrude(&t, to - from, 0.0, 1.0)?.0;
-            let t = faces::stand(&t.translate(Vec3::new(0.0, 0.0, from)), p, n);
-            s.keeps(s.0.boolean(&t, op))
+            let t = extrude(&t, to - from, 0.0, 1.0)?.up(from);
+            let stood = t.3.placed(standing(n), three(p));
+            let body = if deep > 0.0 {
+                s.3.cut(&stood)
+            } else {
+                Body::join([s.3.clone(), stood])
+            };
+            let t = faces::stand(&t.0, p, n);
+            Ok(s.keeps(s.0.boolean(&t, op))?.known(body))
         },
     );
 

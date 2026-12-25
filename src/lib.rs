@@ -14,6 +14,7 @@ pub mod compare;
 pub mod drawing;
 pub mod engine;
 pub mod engineering;
+pub mod exact;
 pub mod explore;
 pub mod export;
 pub mod faces;

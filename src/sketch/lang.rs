@@ -165,13 +165,12 @@ fn make(plane: Option<Plane>, list: Array) -> Res<Sketch> {
             a.gaps()
         ));
     }
-    Ok(Sketch(
-        Arc::new(a.shape),
-        Some(Arc::new(Drawn {
-            plane,
-            free: s.free as i64,
-        })),
-    ))
+    let at = Drawn {
+        plane,
+        free: s.free as i64,
+    };
+    let flat = crate::exact::drawn(&s.geos);
+    Ok(Sketch(Arc::new(a.shape), Some(Arc::new(at)), flat.clone()).known(flat))
 }
 
 pub(super) fn add(e: &mut Engine) {
