@@ -266,3 +266,52 @@ fn a_suggestion_stays_in_its_chat_while_another_chat_and_file_are_open() {
     let m = d.call("compare", json!({"script": other}));
     assert_eq!(m["parts"], json!([]));
 }
+
+/// A suggestion waits in its own project, whatever is opened in between, and
+/// what became of it goes with the file.
+#[test]
+fn a_suggestion_waits_while_another_project_is_open() {
+    let d = desk();
+    let doc = d.call("work_start", json!({}))["id"].clone();
+    let file = d.dir.join("hook.tessel");
+    let save = |d: &Desk| {
+        let a = json!({"id": doc, "script": MINE, "cut": null, "at": "", "settings": {}, "path": file, "material": "PLA"});
+        d.call("work_save", a)
+    };
+    d.ask("", "suggest", json!({"doc": doc}));
+    d.told(1);
+    // While it works the project cannot be left, and is told why.
+    let other = json!({"name": "Other", "script": MINE});
+    let e = d.app.call("work_new", &other).unwrap_err();
+    assert!(e.contains("agent is working"), "{e}");
+    d.say(1, &block(THEIRS));
+    d.say(2, "It is 20 mm wide.");
+    d.done();
+    let id = d.chat()["id"].as_str().unwrap().to_string();
+    save(&d);
+
+    // The other begins with the very same script, and is not offered this.
+    let there = d.call("work_new", other);
+    assert_ne!(there["id"], doc);
+    assert_ne!(d.chat()["id"], json!(id));
+    assert!(d.chat()["offer"].is_null());
+
+    let open = || d.call("work_open", json!({"path": file, "how": ""}));
+    assert_eq!(open()["id"], doc);
+    assert_eq!(d.chat()["id"], json!(id), "the chat it was talked about in");
+    let o = d.offer(&id);
+    assert_eq!((&o["state"], &o["doc"]), (&json!("open"), &doc));
+    assert_eq!(open()["script"], MINE, "looking takes nothing in");
+    d.call(
+        "offer_set",
+        json!({"id": id, "rev": o["rev"], "state": "dropped", "note": "Dropped the suggestion."}),
+    );
+    save(&d);
+
+    // On another computer it is still turned down.
+    let far = desk();
+    far.call("work_start", json!({}));
+    far.call("work_open", json!({"path": file, "how": ""}));
+    assert_eq!(far.chat()["id"], json!(id));
+    assert_eq!(far.offer(&id)["state"], "dropped");
+}
