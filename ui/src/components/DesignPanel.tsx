@@ -82,6 +82,7 @@ export function DesignPanel(p: Props) {
                     onLive={(v) => p.onLive(x, v)} onCommit={(v) => p.onCommit(x, v)} />
                 ))}
                 {!sizes.length && <p className="note">No size is called that.</p>}
+                {p.unit === "in" && <p className="note">Lengths here are in millimetres, as in the script.</p>}
                 {model.extra.worked.length > 0 && <Worked list={model.extra.worked} />}
               </div>
             ) : <p className="note">No sizes to slide here yet. Change numbers under How it is made, or write <code>param("width", 40.0, 10.0, 90.0)</code> in the script. An agent can add them too.</p>}

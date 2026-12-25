@@ -632,7 +632,7 @@ impl App {
                 }
                 // Older drawings are not always UTF-8.
                 let b = std::fs::read(&p)
-                    .map_err(|e| format!("Could not open {}: {e}", p.display()))?;
+                    .map_err(|e| format!("Could not open {}: {}", p.display(), crate::project::disk::why(&e)))?;
                 let text = String::from_utf8_lossy(&b);
                 files::opened(&p, &text, &self.dir);
                 Ok(json!(text))

@@ -352,7 +352,7 @@ pub(crate) fn call(name: &str, a: &Value, dir: &Path) -> Result<Value, String> {
                 let p = Path::new(p);
                 import::small_enough(p)?;
                 let name = p.file_name().unwrap_or_default().to_string_lossy();
-                let data = std::fs::read(p).map_err(|e| format!("Could not open {name}: {e}"))?;
+                let data = std::fs::read(p).map_err(|e| format!("Could not open {name}: {}", crate::project::disk::why(&e)))?;
                 (name.into_owned(), data)
             } else {
                 let data = a["data"].as_str().ok_or("There is no file to open.")?;

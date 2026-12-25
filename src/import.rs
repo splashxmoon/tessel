@@ -291,7 +291,7 @@ fn fair(meta: &std::fs::Metadata, shown: &str) -> Result<(), String> {
 /// Whether a path is a file this could open at all, before it is read.
 pub(crate) fn small_enough(path: &Path) -> Result<(), String> {
     let shown = path.file_name().unwrap_or_default().to_string_lossy();
-    let meta = std::fs::metadata(path).map_err(|e| format!("Could not open {shown}: {e}"))?;
+    let meta = std::fs::metadata(path).map_err(|e| format!("Could not open {shown}: {}", crate::project::disk::why(&e)))?;
     fair(&meta, &shown)
 }
 

@@ -36,7 +36,7 @@ test("figures and requests read plainly", () => {
 });
 
 test("a cost is a range, and a shop's own numbers stay with what they belong to", () => {
-  assert.deepEqual([money([120, 340]), money([1.5, 1.5]), money([12000, 45000])], ["$120 to $340", "$1.5", "$12,000 to $45,000"]);
+  assert.deepEqual([money([120, 340]), money([1.5, 1.5]), money([12000, 45000])], ["$120 to $340", "$1.50", "$12,000 to $45,000"]);
   assert.deepEqual([time([20, 45]), time([0.5, 9]), time([90, 600])], ["20 to 45 minutes", "0.5 to 9 minutes", "1.5 to 10 hours"]);
   const sheet = { process: "sheet", material: "Steel" }, mill = { process: "mill", material: "Aluminium" };
   let own = withOwn({}, sheet, "rate", [60, 90]);

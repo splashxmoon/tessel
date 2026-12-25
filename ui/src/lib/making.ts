@@ -91,7 +91,7 @@ export function withOwn(own: Own, b: Basis, key: string, to: Range | null): Own 
 export const KEYS = ["rate", "price", "offcut", "speed", "pierce", "handle", "setup", "bend", "brake", "chips", "finish", "fine", "clamp", "program", "saw", "cope", "joint", "plate", "square"];
 const plain = (v: number) => v.toLocaleString("en-US", { maximumFractionDigits: v < 10 ? 2 : 0 });
 const span = (r: Range, say: (v: number) => string) => (r[0] === r[1] ? say(r[0]) : `${say(r[0])} to ${say(r[1])}`);
-export const money = (r: Range) => span(r, (v) => `$${plain(v)}`);
+export const money = (r: Range) => span(r, (v) => `$${plain(v).replace(/\.\d$/, (c) => `${c}0`)}`);
 /** "20 to 45 minutes", "3 to 8 hours": one unit for both ends. */
 export function time(minutes: Range): string {
   return minutes[1] < 120 ? `${span(minutes, (v) => plain(v < 10 ? +v.toFixed(1) : Math.round(v)))} minutes` : `${span(minutes, (v) => plain(+(v / 60).toPrecision(2)))} hours`;

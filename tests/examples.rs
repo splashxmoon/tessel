@@ -61,3 +61,17 @@ fn every_job_builds_at_the_ends_of_its_sliders() {
     }
     assert!(broken.is_empty(), "{}", broken.join("\n"));
 }
+
+/// A cut made after a pin was put on takes the pin off again and leaves a sliver in the air.
+#[test]
+fn no_example_falls_apart() {
+    let mut apart = vec![];
+    for (name, src) in EXAMPLES {
+        let m = build_simple(src).unwrap_or_else(|e| panic!("{name}: {e}"));
+        let f = tessel::inspect::facts(&m);
+        for p in f.parts.iter().filter(|p| p.loose.len() > 1) {
+            apart.push(format!("{name}: {} is in {} pieces", p.name, p.loose.len()));
+        }
+    }
+    assert!(apart.is_empty(), "{}", apart.join("\n"));
+}

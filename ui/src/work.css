@@ -45,8 +45,8 @@
 .work-bar { max-width: 620px; }
 .work-bar p { min-width: 0; overflow-wrap: anywhere; }
 
-.report { display: block; width: 100%; box-sizing: border-box; height: 300px; resize: vertical; border: 0; border-radius: var(--r-2); padding: var(--s-5); background: var(--soft); color: var(--aui-ink); font: var(--t-2)/1.5 var(--mono); user-select: text; }
-.report:focus-visible { outline: 2px solid var(--aui-focus); outline-offset: -1px; }
+textarea.report { display: block; width: 100%; box-sizing: border-box; height: 300px; resize: vertical; border: 0; border-radius: var(--r-2); padding: var(--s-5); background: var(--soft); color: var(--aui-ink); font: var(--t-2)/1.5 var(--mono); user-select: text; }
+textarea.report:focus-visible { outline: 2px solid var(--aui-focus); outline-offset: -1px; }
 .report-said { margin-right: auto; align-self: center; color: var(--aui-muted); }
 .broken { position: fixed; inset: 0; display: grid; place-items: center; background: linear-gradient(var(--page-a), var(--page-b)); color: var(--aui-ink); }
 

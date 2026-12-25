@@ -9,7 +9,7 @@ fn lying(r, h, x, y, z) { cylinder(r, h).at([x, y, z], [0, 1, 0]) }
 let low = -(crank + rod);
 let disc = lying(crank + 7, 6, 0, 0, 0) + lying(4, 8, 0, 5, -crank);
 let link = hull([lying(7, 5, 0, 7, -crank), lying(7, 5, 0, 7, low)]) - lying(4.2, 9, 0, 5, -crank) - lying(4.2, 9, 0, 5, low);
-let ram = box(14, 14, 50).move(0, 0, low - 42) + lying(4, 14, 0, -1, low) - box(30, 6, 24).move(0, 9.5, low - 12);
+let ram = box(14, 14, 50).move(0, 0, low - 42) - box(30, 6, 24).move(0, 9.5, low - 12) + lying(4, 14, 0, -1, low);
 let guide = box(34, 30, 20).move(0, 0, low - 40) - box(14.4, 14.4, 60).move(0, 0, low - 60);
 part("disc", disc, "#e08a3c");
 part("rod", link, "#7aa2d6");
