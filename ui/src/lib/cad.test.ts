@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { type Cad, type CadPart, curves, isCad, script, size, told } from "./cad.ts";
+import { type Cad, type CadPart, curves, fileName, flat, isCad, isForeign, isModel, script, size, told } from "./cad.ts";
 import { insert } from "./insert.ts";
 
 const part = (name: string, more: Partial<CadPart> = {}): CadPart => ({ name, within: [], color: null, min: [0, 0, 0], max: [1, 2, 3], usable: true, faults: [], exact: false, ...more });
@@ -27,4 +27,16 @@ test("which parts of an export are exact is said by name", () => {
   assert.match(of(["a", false]).short, /flat facets/);
   assert.match(of(["a", true]).full, /exact/);
   assert.equal(of(["a", true], ["b", false]).full, "Exact, with true curves: a. In flat facets: b.");
+});
+test("a picture of lines becomes a plate with a width and a thickness to slide", () => {
+  const c = { ...cad([part("logo", { max: [40, 20, 1] })]), name: "logo.svg", format: "SVG" };
+  assert.match(flat(c, "logo 1.svg", 60, 2), /param\("width", 60, 6, 600\)[^]*part\("logo", import_sketch\("logo 1\.svg", width\)\.extrude\(thickness\)\);/);
+  assert.ok(!flat(c, "logo 1.svg", null, 2).includes("width"));
+});
+test("every kind of file goes one way", () => {
+  for (const n of ["a.STEP", "a.obj", "a.svg", "a.glb"]) assert.ok(isCad(n) && !isForeign(n) && !isModel(n), n);
+  for (const n of ["a.dwg", "a.SLDPRT", "a.zip"]) assert.ok(isForeign(n) && !isCad(n), n);
+  for (const n of ["a.png", "a.pdf", "a.txt", "a.dxf"]) assert.ok(!isForeign(n) && !isCad(n) && !isModel(n), n);
+  assert.equal(fileName("C:\\Users\\me\\a b.step"), "a b.step");
+  assert.equal(fileName("/tmp/a.step"), "a.step");
 });

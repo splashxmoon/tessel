@@ -1247,6 +1247,16 @@ fn engine(state: Arc<Mutex<State>>, set: HashMap<String, f64>, cancel: Arc<Atomi
             e.register_fn("import_part", move |f: &str| take(f, None));
         }
     }
+    // An SVG as an outline, at its own size or as wide as asked.
+    let stop = cancel.clone();
+    let outline = move |f: &str| files::flat(f, &stop).or_else(err);
+    let own = outline.clone();
+    e.register_fn("import_sketch", move |f: &str| own(f).map(sketch));
+    e.register_fn("import_sketch", move |f: &str, width: Dynamic| {
+        let s = outline(f)?;
+        let k = pos(&width, "width")? / s.bounds().size().x;
+        Ok::<_, Box<EvalAltResult>>(sketch(s.scale(Vec2::new(k, k))))
+    });
     let start = Instant::now();
     e.on_progress(move |_| {
         (cancel.load(Ordering::Relaxed) || start.elapsed() > TIME_LIMIT)

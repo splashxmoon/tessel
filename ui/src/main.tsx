@@ -1,5 +1,6 @@
 import { createRoot } from "react-dom/client";
 import { App } from "./App";
+import { Boundary, listen } from "./components/Problem";
 import "./styles.css";
 import "./print.css";
 import "./design.css";
@@ -14,4 +15,5 @@ if (import.meta.env.DEV && location.hash.includes("hold")) {
   document.body.append(i);
 }
 
-createRoot(document.getElementById("root")!).render(<App />);
+listen();
+createRoot(document.getElementById("root")!).render(<Boundary><App /></Boundary>);

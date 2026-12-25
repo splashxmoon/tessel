@@ -89,9 +89,14 @@ fn fits(name: &str, data: &[u8]) -> bool {
 }
 
 /// The files a script names.
-fn named(src: &str) -> Vec<String> {
+pub(crate) fn named(src: &str) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
-    for (i, w) in src.match_indices("import_part") {
+    let mut calls: Vec<_> = ["import_part", "import_sketch"]
+        .iter()
+        .flat_map(|w| src.match_indices(w))
+        .collect();
+    calls.sort_unstable();
+    for (i, w) in calls {
         let rest = src[i + w.len()..].trim_start().strip_prefix('(');
         let rest = rest.and_then(|r| r.trim_start().strip_prefix('"'));
         if let Some((name, _)) = rest.and_then(|r| r.split_once('"'))
@@ -240,6 +245,27 @@ pub(crate) fn part(name: &str, part: Option<&str>, cancel: &AtomicBool) -> Resul
     Ok((out, curves))
 }
 
+/// What `import_sketch` gives: the areas of an SVG, about the origin.
+pub(crate) fn flat(
+    name: &str,
+    cancel: &AtomicBool,
+) -> Result<manifold_rust::cross_section::CrossSection, String> {
+    let file = get(name, cancel)?;
+    match (
+        file.format,
+        file.parts.first().and_then(|p| p.solid.as_ref()),
+    ) {
+        // It is kept as a sheet of 1 mm.
+        ("SVG", Some(s)) => Ok(s.slice(0.5)),
+        ("SVG", None) => Err(format!(
+            "The outlines in \"{name}\" cross in a way that makes no area"
+        )),
+        _ => Err(format!(
+            "\"{name}\" is a solid, not a flat drawing. Use import_part for it"
+        )),
+    }
+}
+
 /// A model is being opened from here: its CAD files come along.
 pub fn opened(model: &Path, src: &str, dir: &Path) {
     let (from, to) = (beside(model), folder(dir));
@@ -287,6 +313,31 @@ pub fn saved(model: &Path, src: &str) -> Result<(), String> {
     ))
 }
 
+/// The copy of a file by the name scripts know it by.
+pub(crate) fn copy(name: &str) -> Option<Vec<u8>> {
+    if name.is_empty() || name != tidy(name) {
+        return None;
+    }
+    let folders = FOLDERS.read().unwrap_or_else(|e| e.into_inner()).clone();
+    let have = |f: &PathBuf| std::fs::read(f.join(name)).ok().filter(|d| fits(name, d));
+    folders.iter().rev().find_map(have)
+}
+/// Takes in the copy that came with a project, if it is what its name says.
+pub(crate) fn bring(dir: &Path, name: &str, data: &[u8]) -> bool {
+    if name.is_empty() || name != tidy(name) || !fits(name, data) {
+        return false;
+    }
+    let to = folder(dir);
+    if std::fs::read(to.join(name)).is_ok_and(|d| d == data) {
+        return true;
+    }
+    let done = std::fs::create_dir_all(&to).is_ok()
+        && crate::project::disk::quick(&to.join(name), data).is_ok();
+    let mut shelf = SHELF.write().unwrap_or_else(|e| e.into_inner());
+    shelf.remove(name);
+    done
+}
+
 /// The calls of the window: open a file, watch or stop that, and take it.
 pub(crate) fn call(name: &str, a: &Value, dir: &Path) -> Result<Value, String> {
     match name {
@@ -318,7 +369,13 @@ pub(crate) fn call(name: &str, a: &Value, dir: &Path) -> Result<Value, String> {
             let r = std::panic::catch_unwind(|| {
                 import::read_bytes(stem, &data, &Options::default(), &stop, &watch)
             });
-            let file = r.map_err(|_| "Tessel could not make sense of that file.".to_string())??;
+            let r = r.map_err(|_| "Tessel could not make sense of that file.".to_string())?;
+            // What the ending says helps when the contents say nothing.
+            let end = name.rsplit('.').next().unwrap_or("").to_lowercase();
+            let file = r.map_err(|e| match import::refuse::by_ending(&end) {
+                Some(why) if e.starts_with("this is not a kind") => why,
+                _ => e,
+            })?;
             let told = told(&name, &file);
             let mut open = lock(&OPEN);
             if stop.load(Relaxed) {
@@ -330,6 +387,89 @@ pub(crate) fn call(name: &str, a: &Value, dir: &Path) -> Result<Value, String> {
                 file: Arc::new(file),
             });
             Ok(told)
+        }
+        // Makes solids of the parts that are none. What comes out is a new file.
+        "import_mend" => {
+            let (name, file) = {
+                let open = lock(&OPEN);
+                let w = open.as_ref().ok_or("Open the file again.")?;
+                (w.name.clone(), w.file.clone())
+            };
+            let stop = Arc::new(AtomicBool::new(false));
+            if let Some(old) = lock(&STOP).replace(stop.clone()) {
+                old.store(true, Relaxed);
+            }
+            PROGRESS.store(0, Relaxed);
+            let watch = |p: f32| PROGRESS.store((p * 1000.0) as u32, Relaxed);
+            let (new, did) = import::mended(&file, &stop, &watch)?;
+            let did: Vec<Value> = did
+                .into_iter()
+                .map(|(part, r)| match r {
+                    Ok(did) => json!({"part": part, "did": did}),
+                    Err(why) => json!({"part": part, "error": why}),
+                })
+                .collect();
+            let parts: Vec<_> = new.parts.iter().map(import::Imported::part).collect();
+            let stem = name.rsplit_once('.').map_or(name.as_str(), |n| n.0);
+            let name = format!("{stem} mended.3mf");
+            let mut v = told(&name, &new);
+            v["mended"] = json!(did);
+            let data = crate::export::threemf(&parts);
+            let mut open = lock(&OPEN);
+            if stop.load(Relaxed) {
+                return Err(CANCELLED.into());
+            }
+            // Read back from the very bytes that are kept, so that scripts find
+            // the same parts by the same names later on.
+            let none = AtomicBool::new(false);
+            let file = Arc::new(import::read_bytes(
+                stem,
+                &data,
+                &Options::default(),
+                &none,
+                &|_| {},
+            )?);
+            *open = Some(Waiting { name, data, file });
+            Ok(v)
+        }
+        // A dropped file comes in pieces, as the window can't hold a large one
+        // twice. The last piece gives its place on the disk.
+        "import_feed" => {
+            let (id, n) = (
+                a["id"].as_u64().unwrap_or(0),
+                a["name"].as_str().unwrap_or(""),
+            );
+            let at = a["at"].as_u64().unwrap_or(0);
+            let name = match tidy(n) {
+                n if n.is_empty() => "dropped".into(),
+                n => n,
+            };
+            let to = dir.join("incoming").join(id.to_string());
+            let bad = |e: std::io::Error| {
+                let why = crate::project::disk::why(&e);
+                format!("{name} could not be taken in: {why}.")
+            };
+            std::fs::create_dir_all(&to).map_err(bad)?;
+            let to = to.join(&name);
+            let data = crate::api::from_base64(a["data"].as_str().unwrap_or(""));
+            use std::io::{Seek, Write};
+            let mut f = std::fs::OpenOptions::new();
+            let mut f = f
+                .create(true)
+                .truncate(false)
+                .write(true)
+                .open(&to)
+                .map_err(bad)?;
+            f.set_len(at).map_err(bad)?;
+            f.seek(std::io::SeekFrom::Start(at)).map_err(bad)?;
+            f.write_all(&data).map_err(bad)?;
+            Ok(json!(to))
+        }
+        // Away with it once it has been read, or was not wanted.
+        "import_forget" => {
+            let id = a["id"].as_u64().unwrap_or(0).to_string();
+            let _ = std::fs::remove_dir_all(dir.join("incoming").join(id));
+            Ok(Value::Null)
         }
         "import_progress" => Ok(json!(PROGRESS.load(Relaxed) as f32 / 1000.0)),
         // Also puts away a file that was read and not wanted.

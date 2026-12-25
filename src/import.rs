@@ -1,5 +1,6 @@
-//! Opening models made in other programs: STL and 3MF meshes, and STEP when
-//! the app is built with the `exact` feature.
+//! Opening models made in other programs: STL, 3MF, OBJ, PLY, OFF, AMF and
+//! glTF meshes, SVG outlines, and STEP when the app is built with the `exact`
+//! feature.
 //!
 //! A file is shown as it is. What is wrong with it (holes, flipped faces) is
 //! counted and said, never quietly mended, and a unit the file doesn't state
@@ -18,6 +19,12 @@ use std::io::Read;
 use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+
+mod gltf;
+mod mend;
+mod meshes;
+pub mod refuse;
+mod svg;
 
 /// Past these the app would run out of memory rather than open the file.
 const MOST_BYTES: u64 = 1 << 30;
@@ -208,7 +215,7 @@ impl Imported {
 /// An opened file.
 #[derive(Clone)]
 pub struct Import {
-    /// "STL", "3MF" or "STEP".
+    /// "STL", "3MF", "STEP" and so on, as people write it.
     pub format: &'static str,
     /// The unit the numbers were read in; everything here is already in mm.
     pub unit: Unit,
@@ -320,6 +327,26 @@ pub fn read_bytes(
         step(name, data, options, cancel, progress)?
     } else if data.starts_with(b"PK") {
         threemf(name, data, options, cancel, progress)?
+    } else if data.starts_with(b"glTF") || (start.starts_with('{') && is_gltf(data)) {
+        gltf::read(name, data, options, cancel, progress)?
+    } else if start.starts_with("ply\n") || start.starts_with("ply\r") {
+        meshes::ply(name, data, options, cancel, progress)?
+    } else if meshes::is_off(start) {
+        meshes::off(name, data, options, cancel, progress)?
+    } else if let ("<", Some(root)) = (start.get(..1).unwrap_or(""), root(data)) {
+        match root.as_str() {
+            "amf" => meshes::amf(name, data, options, cancel, progress)?,
+            "svg" => svg::read(name, data, cancel, progress)?,
+            r => {
+                return Err(format!(
+                    "it holds \"{r}\", which is not a model or a drawing"
+                ));
+            }
+        }
+    } else if let Some(why) = refuse::by_content(data) {
+        return Err(why);
+    } else if !start.starts_with("solid") && meshes::is_obj(data) {
+        meshes::obj(name, data, options, cancel, progress)?
     } else {
         stl(name, data, options, cancel, progress)?
     };
@@ -330,6 +357,62 @@ pub fn read_bytes(
     inspect(&mut out, cancel)?;
     progress(1.0);
     Ok(out)
+}
+
+/// The first element of an XML file, past comments and the like.
+fn root(data: &[u8]) -> Option<String> {
+    let text = String::from_utf8_lossy(&data[..data.len().min(1 << 20)]);
+    let mut r = quick_xml::Reader::from_str(&text);
+    for _ in 0..1000 {
+        match r.read_event().ok()? {
+            Event::Start(e) | Event::Empty(e) => return Some(e.local_name().as_ref().to_string()),
+            Event::Eof => return None,
+            _ => {}
+        }
+    }
+    None
+}
+fn is_gltf(data: &[u8]) -> bool {
+    // "asset" is the one thing every glTF must have.
+    data.windows(7).take(1 << 26).any(|w| w == b"\"asset\"")
+}
+
+/// A part, and what was done to it in words, or why nothing could be.
+pub type Mended = (String, Result<Vec<String>, String>);
+/// Mends the parts that are no closed solids, when a person asked for it: a
+/// new file, and what was done to each part in words.
+pub fn mended(
+    file: &Import,
+    cancel: &AtomicBool,
+    progress: Progress,
+) -> Result<(Import, Vec<Mended>), String> {
+    let (mut out, mut told) = (file.clone(), Vec::new());
+    let n = out.parts.iter().filter(|p| p.solid.is_none()).count();
+    for p in out.parts.iter_mut().filter(|p| p.solid.is_none()) {
+        go_on(cancel)?;
+        progress(told.len() as f32 / n as f32);
+        let r = std::panic::catch_unwind(|| mend::mend(&p.mesh, cancel));
+        let r = r.unwrap_or_else(|_| Err("it is too damaged to mend".into()));
+        if cancel.load(Relaxed) {
+            return Err(CANCELLED.into());
+        }
+        let r = r.and_then(|m| {
+            let mesh = welded(m.mesh);
+            let mut faults = faults(&mesh);
+            let solid = faults.sound().then(|| solid(&mesh)).flatten();
+            faults.refused = faults.sound() && solid.is_none();
+            let Some(s) = solid else {
+                let left = faults.list().join(", ");
+                return Err(format!("it still has {left} after mending"));
+            };
+            (p.mesh, p.faults, p.solid) = (mesh, faults, Some(Arc::new(s)));
+            Ok(m.did)
+        });
+        told.push((p.name.clone(), r));
+    }
+    out.notes.retain(|n| !n.contains("is not a closed solid"));
+    progress(1.0);
+    Ok((out, told))
 }
 
 #[cfg(feature = "exact")]
@@ -611,6 +694,8 @@ fn too_many() -> String {
     )
 }
 
+const NOT_ONE: &str = "this is not a kind of model Tessel knows. It opens STEP, 3MF, STL, OBJ, PLY, OFF, AMF, glTF, SVG and DXF";
+
 fn stl(
     name: &str,
     data: &[u8],
@@ -627,7 +712,7 @@ fn stl(
     let text = data.trim_ascii_start().starts_with(b"solid");
     let fits = says.is_some_and(|n| data.len() - 84 == n.saturating_mul(50));
     let found = if fits || !text {
-        let n = says.ok_or("this is not an STL, 3MF or STEP file")?;
+        let n = says.ok_or(NOT_ONE)?;
         let have = (data.len() - 84) / 50;
         if n > have {
             // Text, or anything else, read as a count comes out absurd.
@@ -636,7 +721,7 @@ fn stl(
                     .iter()
                     .all(|b| b.is_ascii_graphic() || b.is_ascii_whitespace())
                 {
-                    "this is not an STL, 3MF or STEP file".into()
+                    NOT_ONE.into()
                 } else {
                     format!("the file is cut short: it says {n} triangles but holds {have}")
                 },
@@ -681,7 +766,7 @@ fn stl(
         return Err("the file has no triangles in it".into());
     }
     if options.unit.is_none() {
-        notes.insert(0, guess(&parts));
+        notes.insert(0, guess("STL", &parts));
     }
     Ok(Import {
         format: "STL",
@@ -697,7 +782,7 @@ fn stl(
 }
 
 /// Says that millimetres are a guess, and what the size would be otherwise.
-fn guess(parts: &[Imported]) -> String {
+fn guess(format: &str, parts: &[Imported]) -> String {
     let (mut lo, mut hi) = ([f32::MAX; 3], [f32::MIN; 3]);
     for p in parts {
         let (a, b) = p.mesh.bounds();
@@ -710,7 +795,7 @@ fn guess(parts: &[Imported]) -> String {
     let size = |f: f64| d.map(|x| short(x * f)).join(" x ");
     let longest = d[0].max(d[1]).max(d[2]);
     let mut s = format!(
-        "STL files don't say their unit. It was read as millimetres, which makes it {} mm.",
+        "{format} files don't say their unit. It was read as millimetres, which makes it {} mm.",
         size(1.0)
     );
     if longest < 5.0 {
@@ -809,8 +894,10 @@ fn stl_text(
 // ---- 3MF ----
 
 /// The files in a zip archive, unpacked one at a time.
-struct Zip<'a> {
+pub(crate) struct Zip<'a> {
     data: &'a [u8],
+    /// Their names as they are written, in order.
+    names: Vec<String>,
     /// Name, method, checksum, packed size, full size, where it starts.
     list: HashMap<String, (u16, u32, usize, usize, usize)>,
     /// How many bytes may still be unpacked, so a small file can't fill memory.
@@ -827,7 +914,8 @@ fn long(d: &[u8], at: usize) -> Option<usize> {
 }
 
 impl<'a> Zip<'a> {
-    fn open(data: &'a [u8]) -> Result<Zip<'a>, String> {
+    /// `most` is how many bytes it may unpack to in all.
+    pub(crate) fn open(data: &'a [u8], most: usize) -> Result<Zip<'a>, String> {
         let cut = || "the archive is damaged or cut short".to_string();
         // The list of contents is at the end, before a comment of up to 64 kB.
         let from = data.len().saturating_sub(65_557);
@@ -840,7 +928,7 @@ impl<'a> Zip<'a> {
         if count == 0xFFFF || at == 0xFFFF_FFFF {
             return Err("it is a zip64 archive, which Tessel can't open".into());
         }
-        let mut list = HashMap::new();
+        let (mut list, mut names) = (HashMap::new(), Vec::new());
         for _ in 0..count {
             let h = data.get(at..).ok_or_else(cut)?;
             if !h.starts_with(b"PK\x01\x02") {
@@ -854,17 +942,24 @@ impl<'a> Zip<'a> {
             let n = s(28)?;
             let name = String::from_utf8_lossy(h.get(46..46 + n).ok_or_else(cut)?);
             let it = (s(10)? as u16, l(16)? as u32, l(20)?, l(24)?, l(42)?);
-            list.insert(key(&name), it);
+            if list.insert(key(&name), it).is_none() {
+                names.push(name.into_owned());
+            }
             at += 46 + n + s(30)? + s(32)?;
         }
         Ok(Zip {
             data,
+            names,
             list,
-            left: MOST_BYTES as usize,
+            left: most,
         })
     }
 
-    fn get(&mut self, name: &str) -> Result<Vec<u8>, String> {
+    pub(crate) fn names(&self) -> Vec<String> {
+        self.names.clone()
+    }
+
+    pub(crate) fn get(&mut self, name: &str) -> Result<Vec<u8>, String> {
         let &(method, sum, packed, full, at) = self
             .list
             .get(&key(name))
@@ -880,26 +975,29 @@ impl<'a> Zip<'a> {
         if full > self.left {
             return Err("it unpacks to more than Tessel can open".into());
         }
-        let out = match method {
-            0 => body.to_vec(),
-            8 => {
-                let mut v = Vec::new();
-                flate2::read::DeflateDecoder::new(body)
-                    .take(full as u64 + 1)
-                    .read_to_end(&mut v)
-                    .map_err(|_| cut())?;
-                v
-            }
-            _ => return Err(format!("{name} is packed in a way Tessel can't read")),
-        };
-        let mut c = flate2::Crc::new();
-        c.update(&out);
-        if out.len() != full || c.sum() != sum {
-            return Err(cut());
+        if !matches!(method, 0 | 8) {
+            return Err(format!("{name} is packed in a way Tessel can't read"));
         }
+        let out = inflate(method, body, full, sum).ok_or_else(cut)?;
         self.left -= full;
         Ok(out)
     }
+}
+
+/// One packed file, if it comes out whole.
+pub(crate) fn inflate(method: u16, body: &[u8], full: usize, sum: u32) -> Option<Vec<u8>> {
+    let mut out = Vec::new();
+    match method {
+        0 => out = body.to_vec(),
+        8 => {
+            let r = flate2::read::DeflateDecoder::new(body);
+            r.take(full as u64 + 1).read_to_end(&mut out).ok()?;
+        }
+        _ => return None,
+    }
+    let mut c = flate2::Crc::new();
+    c.update(&out);
+    (out.len() == full && c.sum() == sum).then_some(out)
 }
 
 /// Names in the archive, compared without case or a leading slash.
@@ -1301,7 +1399,7 @@ fn threemf(
     cancel: &AtomicBool,
     progress: Progress,
 ) -> Result<Import, String> {
-    let mut zip = Zip::open(data)?;
+    let mut zip = Zip::open(data, MOST_BYTES as usize)?;
     // The package says which of its files is the model; it is nearly always this.
     let root = zip
         .get("_rels/.rels")
@@ -1309,7 +1407,13 @@ fn threemf(
         .and_then(|d| start_part(&String::from_utf8_lossy(&d)))
         .unwrap_or("3D/3dmodel.model".into());
     if !zip.list.contains_key(&key(&root)) {
-        return Err("it is a zip archive without a 3D model in it".into());
+        // An AMF is often packed.
+        let amf = zip.names().into_iter().find(|n| key(n).ends_with(".amf"));
+        if let Some(n) = amf {
+            return meshes::amf(name, &zip.get(&n)?, options, cancel, progress);
+        }
+        return Err(refuse::by_names(&zip.names)
+            .unwrap_or("it is a zip archive without a 3D model in it".into()));
     }
     let mut w = Walk {
         zip,

@@ -31,7 +31,7 @@ const CHECKS = new Set(["check", "goal", "print", "not_printed", "made_of", "tur
 /** What is said about parts for building the assembly, not for their shape. */
 const KEPT: Record<string, string> = { rests_at: "Rests at", bought: "Bought", remark: "Note", assembly: "Subassembly", build_step: "Assembly step" };
 /** Calls whose first word is a part's name, or whose words are only words. */
-const PLAIN = new Set(["import_part", "param", "count", "text", "svg", "print", "check", "ref_plane", "ref_axis", "bearing", "screw_hole", "configurations"]);
+const PLAIN = new Set(["import_part", "import_sketch", "param", "count", "text", "svg", "print", "check", "ref_plane", "ref_axis", "bearing", "screw_hole", "configurations"]);
 /** What changes a list or a solid where it stands. */
 const TOUCH = new Set(["push", "insert", "append", "remove", "pop", "shift", "truncate", "clear", "retain", "drain", "sort", "reverse"]);
 

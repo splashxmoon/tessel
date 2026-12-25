@@ -38,6 +38,7 @@ pub mod mesh;
 pub mod motion;
 pub mod plate;
 pub mod print;
+pub mod project;
 pub mod raster;
 pub mod report;
 pub mod script;

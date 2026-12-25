@@ -1,3 +1,5 @@
+import { Versions } from "@/components/Versions";
+import type { Work } from "@/lib/useWork";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { DropdownMenu, type DropdownMenuItem } from "@/components/ui/dropdown-menu";
@@ -22,7 +24,6 @@ import { Slider } from "./Slider";
 import type { Tools } from "./Tools";
 
 export type Tab = "sizes" | "script" | "versions" | "help";
-export type Version = { src: string; label: string; at: number; thumb?: string; /** Where the model was rolled back to, if it was. */ cut?: number | null; /** Which document it belongs to, so that undo goes back to that one. */ doc?: string };
 type Props = {
   tab: Tab; setTab: (t: Tab) => void;
   model: ModelInfo | null; check: Check | null; material: string; density: number;
@@ -33,7 +34,7 @@ type Props = {
   /** The chosen parts; `add` keeps the others chosen. */
   sel: number[]; hidden: number[]; onPick: (i: number, add: boolean) => void; onHidden: (l: number[]) => void; onHover: (i: number) => void;
   partMenu: (list: number[]) => DropdownMenuItem[]; onRename: (i: number) => void; adds: DropdownMenuItem[]; onRowMenu: (i: number, x: number, y: number) => void; unit: Unit;
-  versions: Version[]; at: number; onVersion: (i: number) => void;
+  proj: Work; onVersion: (id: string) => void;
   /** The script an agent is writing. */
   live: Poll["chat"]["live"];
   /** The same, kept until the agent is done. */
@@ -125,15 +126,7 @@ export function DesignPanel(p: Props) {
       </>}
       {tab === "versions" && (
         <div className="panel-body">
-          <p className="note">Every change in this session. Click one to go back to it; nothing is lost.</p>
-          <ol className="versions">
-            {p.versions.map((v, i) => (
-              <li key={v.at + v.label}><button aria-current={i === p.at || undefined} disabled={locked} onClick={() => p.onVersion(i)}>
-                {v.thumb ? <img src={v.thumb} alt="" /> : <i />}
-                <span><b>{v.label}</b><small>{i === p.at ? "Now" : new Date(v.at).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}</small></span>
-              </button></li>
-            )).reverse()}
-          </ol>
+          <Versions work={p.proj} locked={locked} onGo={p.onVersion} say={p.say} />
         </div>
       )}
       {tab === "help" && <Reference text={p.language} onCopy={(t) => p.onCopy(t, "Example")} />}

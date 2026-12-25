@@ -61,13 +61,14 @@ DRAWN SKETCHES (held together by rules; the app opens and edits these by hand, s
   Without a value it only measures. .at([x, y]) after it says where the number is drawn. .free is how many ways are left to move.
   Closed areas are found by themselves, one inside another is a hole. An open outline or rules that cannot all hold stop the build and are named.
 
-CAD FILES (STEP, STL and 3MF that a person opened in the app; scripts can't open files themselves)
+CAD FILES (STEP, STL, 3MF, OBJ, SVG and others that a person opened in the app; scripts can't open files themselves)
   import_part("motor 1f0a22c4.step", "shaft")   one part of the file, in mm, where the file has it. Keep file and part names as they are
   import_part("motor 1f0a22c4.step")   all its parts joined. Use them like any solid. A STEP part keeps its true curves
   An STL never says its unit: .scale(25.4) after it means it was drawn in inches
   A STEP export has true cylinders and curves for every part whose steps can all be followed: solids, sketches, extrude, revolve, sweep,
   loft, joins, cuts, moves, patterns, holes, rounds, bevels, shells. One step that can't be (hull, twist, threads, uneven scale) makes
   that part flat facets, and the export says which. Letters stay short straight pieces
+  import_sketch("logo 1f0a22c4.svg", 40)   the dark areas of an SVG as an outline about the origin, here 40 mm wide; .extrude(2) raises it
 
 COMBINING AND PLACING SOLIDS (each returns a new solid)
   a + b joins, a - b cuts, a & b keeps the overlap. + and - bind tighter than &, so write (a & b) + c

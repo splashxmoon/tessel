@@ -9,7 +9,7 @@
     "windows": [
       {
         "title": "Tessel", "width": 1440, "height": 900, "minWidth": 1080, "minHeight": 680,
-        "titleBarStyle": "Overlay", "hiddenTitle": true, "trafficLightPosition": { "x": 29, "y": 43 }, "acceptFirstMouse": true, "dragDropEnabled": false, "center": true
+        "titleBarStyle": "Overlay", "hiddenTitle": true, "trafficLightPosition": { "x": 29, "y": 43 }, "acceptFirstMouse": true, "dragDropEnabled": false, "center": true, "visible": false
       }
     ],
     "security": { "csp": "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src ipc: http://ipc.localhost" }
@@ -17,6 +17,13 @@
   "bundle": {
     "active": true, "targets": ["app", "dmg"], "category": "public.app-category.graphics-design",
     "icon": ["icons/32x32.png", "icons/128x128.png", "icons/128x128@2x.png", "icons/icon.icns", "icons/icon.ico"],
+    "fileAssociations": [
+      { "ext": ["tessel"], "name": "Tessel project", "role": "Editor", "mimeType": "application/x-tessel", "rank": "Owner" },
+      { "ext": ["rhai"], "name": "Tessel script", "role": "Editor", "mimeType": "text/x-rhai", "rank": "Alternate" },
+      { "ext": ["step", "stp"], "name": "STEP model", "role": "Viewer", "mimeType": "model/step", "rank": "Alternate" },
+      { "ext": ["stl", "3mf", "obj", "ply", "off", "amf", "glb", "gltf"], "name": "3D model", "role": "Viewer", "rank": "Alternate" },
+      { "ext": ["dxf"], "name": "DXF drawing", "role": "Editor", "mimeType": "image/vnd.dxf", "rank": "Alternate" }
+    ],
     "resources": { "../licenses/": "licenses/" },
     "macOS": { "minimumSystemVersion": "13.3", "entitlements": "entitlements.plist", "infoPlist": "Info.plist" }
   }
