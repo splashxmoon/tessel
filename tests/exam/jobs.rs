@@ -382,7 +382,7 @@ part(\"rail\", rail);",
     },
     Job {
         name: "shelf bracket",
-        ask: "A wall bracket in 6061 aluminium, one part. Its back is flat on the wall at y = 0 and it sticks out towards -y; it is centred in x and its lowest point is on z = 0. It must fit in 40 x 80 x 80 mm (x, y, z) with a flat top at z = 80 reaching out to y = -80. The whole back face is held to the wall, no screw holes needed. A 20 kg load sits on the top at y = -70. It needs a safety factor of at least 2, must bend less than 0.5 mm there and weigh less than 150 g.",
+        ask: "A wall bracket in 6061 aluminium, one part. Its back is flat on the wall at y = 0 and it sticks out towards -y; it is centred in x and its lowest point is on z = 0. Overall it is exactly 40 x 80 x 80 mm (x, y, z), with a flat top at z = 80 reaching out to y = -80. The whole back face is held to the wall, no screw holes needed. A 20 kg load sits on the top at y = -70. It needs a safety factor of at least 2, must bend less than 0.5 mm there and weigh less than 150 g.",
         from: "",
         right: "let back = box(40, 5, 80).move(0, -2.5, 0);
             let arm = box(40, 80, 5).move(0, -40, 75);
