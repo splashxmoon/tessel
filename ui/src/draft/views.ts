@@ -225,7 +225,7 @@ async function once(E: Engine): Promise<string | null | undefined> {
   let got = (await E.model(askFor(now, list))) as Answer; if (busy()) return; const s = steer(now, list, got); if (Object.keys(s.specs).length) { got = (await E.model(askFor(now, list, s.specs))) as Answer; if (busy()) return; }
   // Another model altogether is not drawn over this one's views.
   const parts = new Set(partNames(got.parts)), known = new Set(list.flatMap((n) => now.blocks[n].view!.names)), pins = got.views.flatMap((v) => Object.values(v.moved ?? {})); if (![...known].some((n) => parts.has(n)) || (pins.length > 1 && pins.every((p) => !p))) return late("the 3D model is now a different one");
-  const r = renew(now, list, got, s.change); E.change(() => { E.doc = r.doc; }); return `${said(list.length, "view")} drawn again from the changed model.${r.lost ? ` ${said(r.lost, "size or note")} lost the edge it was on.` : ""}${r.failed.length ? ` Not drawn: ${r.failed.join("; ")}.` : ""}${astray(r.doc)}`;
+  const r = renew(now, list, got, s.change); E.change(() => { E.doc = r.doc; }); return `${said(list.length, "view")} drawn again from the changed model.${r.lost ? ` ${said(r.lost, "size or note")} lost the edge it was on.` : ""}${r.failed.length ? ` Not drawn: ${r.failed.join("; ")}.` : ""}${astray(r.doc)}${E.unsized()}`;
 }
 /** Cuts and details whose hole is gone. */
 export const astray = (d: Doc) => Object.values(d.blocks).filter((b) => b.view?.astray).map((b) => ` ${b.view!.title} was put on a hole or corner that is gone: check where it is.`).join("");

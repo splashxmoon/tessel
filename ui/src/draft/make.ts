@@ -31,6 +31,12 @@ export function review(d: Doc, only?: Set<number>): { lines: { text: string; ids
 }
 const label = (d: Doc, e: Ent) => (e.t === "dim" ? `Size ${G.dimLabel({ ...e, tol: undefined }, { ...(d.dims[e.style ?? "Standard"] ?? G.STANDARD), tol: "none" })}` : "The hole table");
 
+/** What the sheets made here have no size for, now that the model is another. */
+export function unsized(E: Engine): string {
+  let n = 0; const names: string[] = [], where = new Set<string>(); for (const s of E.doc.sheets) { if (!s.made || s.part === undefined) continue; const r = review(E.doc, new Set(s.made)); if (!r) continue; const l = [...r.lack.places, ...r.lack.notes]; n += l.length; names.push(...l.map((x) => x.what)); if (l.length) where.add(s.name); }
+  return n ? ` ${said(n, "feature")} on ${[...where].slice(0, 3).join(", ")}${where.size > 3 ? " and more" : ""} ${n === 1 ? "has" : "have"} no size now: ${[...new Set(names)].slice(0, 3).join(", ")}${new Set(names).size > 3 ? " and more" : ""}. AUTODIM gives what is missing.` : "";
+}
+
 // ---- Making one sheet ----
 
 const styleFor = (E: Engine, paper: string) => {
@@ -116,7 +122,7 @@ export function* makeDrawing(E: Engine, w: Wish): Go<void> {
   if (whole) { const r = yield* wholeSheet(E, all, w); first.push(r.sheet); r.lines.forEach((l) => E.print(l)); }
   for (const p of list.slice(0, MOST_SHEETS)) { try { const r = yield* partSheet(E, p, alone(p), w); first.push(r.sheet); r.lines.forEach((l) => E.print(l)); } catch (x) { if (list.length === 1) throw x; E.print(`${p.name}: no sheet. ${x instanceof Error ? x.message : String(x)}`, "bad"); } } if (list.length > MOST_SHEETS) E.print(`Only the first ${MOST_SHEETS} parts have a sheet. MAKEDRAWING with Part makes one for another.`);
   if (was.gone) E.print(`${said(was.gone, "sheet")} made before replaced. Undo brings ${was.gone === 1 ? "it" : "them"} back.`); if (was.kept) E.print(`${said(was.kept, "sheet")} made before ${was.kept === 1 ? "has" : "have"} your own work on ${was.kept === 1 ? "it" : "them"}, so ${was.kept === 1 ? "it was" : "they were"} left alone.`);
-  if (fresh) E.print(`Sizes without a tolerance follow ${sayGeneral(readGeneral(stdOf(E.doc).general!), E.doc.units.unit)}, which is a guess at what you want. GENTOL changes it.`); E.tab = first[0] ?? E.tab; E.port = -1; E.shell.zoom?.("extents");
+  if (fresh) E.print(`Sizes without a tolerance follow ${sayGeneral(readGeneral(stdOf(E.doc).general!))}, which is a guess at what you want. GENTOL changes it.`); E.tab = first[0] ?? E.tab; E.port = -1; E.shell.zoom?.("extents");
 }
 
 const wayOf = (s: string): Way => WAYS.find((w) => w[0] === s[0].toLowerCase()) ?? "auto";

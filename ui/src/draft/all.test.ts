@@ -52,6 +52,26 @@ const CASES: Record<string, [string, string, (e: Engine, was: Doc) => unknown, "
   BREAKATPOINT: ["L 0,0 100,0 ;", "BREAKATPOINT 40,0 40,0", (e) => all(e, "line").length === 2 && near(all(e, "line").reduce((n, l) => n + G.length(l), 0), 100)],
   JOIN: ["L 0,0 10,0 10,10 ;", "J ALL ;", (e) => all(e, "pline").length === 1 && !all(e, "line").length],
   PEDIT: [PLATE, "PE 0,10 W 3 ;", (e) => all(e, "pline")[0].w === 3],
+  MLINE: ["", "ML J Z S 10 0,0 100,0 100,50 ;", (e) => { const l = all(e, "pline"); return l.length === 2 && at(l[0].pts[1], 95, 5) && at(l[1].pts[1], 105, -5) && !!l[0].grp && l[0].grp === l[1].grp; }],
+  BLEND: ["L 0,0 10,0 ;\nL 30,20 50,20 ;", "BLEND 9,0 31,20", (e) => { const p = all(e, "pline")[0], s = G.segs(p) as Extract<G.Seg, { k: "a" }>[]; const dir = (x: Extract<G.Seg, { k: "a" }>, t: number) => x.s + x.sweep * t + (Math.sign(x.sweep) * Math.PI) / 2; return at(p.pts[0], 10, 0) && at(p.pts[2], 30, 20) && near(Math.sin(dir(s[0], 0)), 0) && near(Math.sin(dir(s[0], 1) - dir(s[1], 0)), 0) && near(Math.sin(dir(s[1], 1)), 0); }],
+  SOLID: ["", "SO 0,0 10,0 0,10 10,10", (e) => near(G.area(last(e)), 100)],
+  NCOPY: [`${TAG}`, "NCOPY 2,45 0,45 50,45", (e) => all(e, "circle").length === 1 && at(all(e, "circle")[0].c, 50, 45)],
+  SETBYLAYER: ["COL red\nL 0,0 10,0 ;", "SETBYLAYER ALL ;", (e) => last(e).color === null],
+  DIMSPACE: ["DLI 0,0 20,0 10,10\nDLI 0,0 50,0 25,13\nDLI 0,0 80,0 40,31", "DIMSPACE 10,10 25,13 40,31 ; A", (e) => { const l = all(e, "dim").map((d) => d.at[1]); return near(l[0], 10) && near(l[1], 17) && near(l[2], 24); }],
+  DIMTEDIT: [W80, "DIMTEDIT 60,-10 20,-30", (e) => at(all(e, "dim")[0].txt!, 20, -30) && at(all(e, "dim")[0].at, 20, -30)],
+  DIMEDIT: [W80, "DED N\nabout <>\n60,-10 ;", (e) => all(e, "dim")[0].text === "about <>"],
+  SCALETEXT: ["DT 0,0 5 0\nHello", "SCALETEXT 2,2 ; 8", (e) => all(e, "text")[0].h === 8],
+  JUSTIFYTEXT: ["DT 0,0 5 0\nHello", "JUSTIFYTEXT 2,2 ; MC", (e) => { const t = all(e, "text")[0], b = G.bounds(t, {}); return t.just === "MC" && near(b[0], 0) && near(b[1], 0) && near(t.at[1], 2.5); }],
+  TEXTALIGN: ["DT 0,0 5 0\nOne\nDT 7,-20 5 0\nTwo\nDT 3,-9 5 0\nThree", "TA ALL ; U 1,2 10", (e) => { const l = all(e, "text"); return at(l[1].at, 0, -20) && at(l[2].at, 0, -10); }],
+  TXT2MTXT: ["DT 0,0 5 0\nOne\nDT 0,-9 5 0\nTwo", "TXT2MTXT ALL ;", (e) => all(e, "text").length === 1 && all(e, "text")[0].text === "One\nTwo"],
+  TCASE: ["DT 0,0 5 0\nfirst part", "TCASE ALL ; T", (e) => all(e, "text")[0].text === "First Part"],
+  TABLE: ["", "TB 3 2\nCuts\n0,0\nPart | Length | Many\nRail | 200 | 2", (e) => { const t = all(e, "table")[0]; return t.title === "Cuts" && t.rows[1][1] === "200" && t.rows[0].length === 3; }],
+  TABLEDIT: ["TB 2 2\nBits\n0,0\na | b\nc | d", "TABLEDIT 0,0\nb2\n7\n+row\n;", (e) => { const t = all(e, "table")[0]; return t.rows[1][1] === "7" && t.rows.length === 3; }],
+  LAYCUR: [`${W80}`, "LAYCUR 60,-10 ;", (e) => all(e, "dim")[0].layer === "0"],
+  COPYTOLAYER: [`${PLATE}\n${W80}`, "COPYTOLAYER 25,10 ; 60,-10", (e) => all(e, "circle").length === 2 && all(e, "circle")[1].layer === "Dimensions"],
+  LAYERSTATE: [`LA\nWalls\n${PLATE}\nLA\n0\nLAS S\nUsual\nLAYOFF 25,10`, "LAS R Usual", (e) => e.shown.length === 2],
+  UNDO: ["", "L 0,0 1,0 ;\nUNDO M\nL 0,1 1,1 ;\nL 0,2 1,2 ;\nUNDO B\nL 0,3 1,3 ;\nL 0,4 1,4 ;\nL 0,5 1,5 ;\nUNDO 2", (e) => all(e, "line").map((l) => l.a[1]).join() === "0,3"],
+  REGEN: [PLATE, "RE", () => true, "still"],
   EXPLODE: [PLATE, "X 0,10 ;", (e) => all(e, "line").length === 4],
   LENGTHEN: ["L 0,0 100,0 ;", "LEN T 150 90,0 ;", (e) => at(all(e, "line")[0].b, 150, 0)],
   ALIGN: ["L 0,0 10,0 ;", "AL L ; 0,0 50,50 10,0 50,60 N", (e) => at(all(e, "line")[0].b, 50, 60)],
@@ -173,7 +193,7 @@ for (const [name, [first, typed, good, still]] of Object.entries(CASES)) test(`$
   const talk = () => e.log.slice(log).map((l) => l.text).join(" | ");
   assert.equal(e.ask, null, `still asks: ${e.ask?.msg} (${talk()})`); assert.ok(!e.log.slice(log).some((l) => l.kind === "bad"), talk());
   const now = structuredClone(e.mark()); assert.ok(good(e, was), `${talk()}\n${JSON.stringify(e.doc.ents.slice(-3))}`); assert.deepEqual(held, was, "an old drawing was changed in place");
-  if (still) return void (name === "U" || name === "REDO" || assert.deepEqual(now, was));
+  if (name === "UNDO") return; if (still) return void (name === "U" || name === "REDO" || assert.deepEqual(now, was));
   assert.notDeepEqual(now, was); e.undo(); if (typed.includes("\nD C")) e.undo(); assert.deepEqual(e.doc, was); e.redo(); if (typed.includes("\nD C")) e.redo(); assert.deepEqual(e.doc, now);
 });
 
@@ -181,4 +201,7 @@ test("every command is tested here and has a place in the ribbon", () => {
   const there = RIBBON.flatMap((r) => [...r.buttons, ...r.more.flatMap(([, l]) => l)]);
   assert.deepEqual(Object.keys(COMMANDS).filter((n) => !CASES[n]), []); assert.deepEqual(Object.keys(COMMANDS).filter((n) => !there.includes(n)), []); assert.equal(new Set(there).size, there.length);
   assert.ok(Object.keys(LTYPES).length > 5);
+});
+test("what AutoCAD has and this does not says what to use instead", () => {
+  const e = new Engine(); for (const [n, w] of [["UCS", /ROTATE/], ["-XREF", /paste/], ["wipeout", /TRIM/]] as const) { e.start(n); const l = e.log.at(-1)!; assert.equal(l.kind, "bad"); assert.match(l.text, w); } e.start("NOSUCH"); assert.match(e.log.at(-1)!.text, /Unknown/);
 });

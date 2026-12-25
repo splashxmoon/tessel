@@ -109,5 +109,5 @@ test("the title block gives the scale on the paper, and a view says its own when
   assert.deepEqual([says(1), says(2)], ["SCALE 2:1", "SCALE 4:1"]);
   run(e, "LO N\nVPSCALE 1:2"); assert.deepEqual([says(1), says(2), title()], ["", "SCALE 2:1", "1:1"]);
   run(e, "VPSCALE 1:4"); assert.deepEqual([says(1), says(2), title()], ["", "SCALE 1:1", "1:2"]);
-  run(e, "UNDO\nUNDO\nUNDO"); assert.equal(says(1), "SCALE 2:1");
+  run(e, "U\nU\nU"); assert.equal(says(1), "SCALE 2:1");
 });

@@ -4,7 +4,8 @@ import * as G from "./geom.ts";
 import type { Ent, P, Shape } from "./geom.ts";
 import { relink, size, spot, tieAt } from "./links.ts";
 import { MORE } from "./more.ts";
-import { MAKE } from "./make.ts";
+import { EVERYDAY, instead } from "./everyday.ts";
+import { MAKE, unsized } from "./make.ts";
 import { greet, TEMPLATE, type Logo, type Store } from "./template.ts";
 import { goodMark, GUIDE, RELEASE, viewWords } from "./release.ts";
 import type { Sheet } from "./sheet.ts";
@@ -23,6 +24,8 @@ export type Doc = {
   std?: Std; parts?: PartRow[];
   /** The firm's picture for the title block, and what a template says of sheets to come. */
   logo?: Logo; firm?: { title: Record<string, string>; block: boolean; paper: string; own?: string };
+  /** How the layers were set, by the name they were kept under. */
+  states?: Record<string, Layer[]>;
   /** While a symbol is being edited: its name, and the drawing it belongs to. */
   edit?: { name: string; ents: Ent[] };
 };
@@ -97,10 +100,11 @@ export const COMMANDS: Record<string, [string, string, ...string[]]> = {
   OFFSET: ["Parallel copy", "Modify", "O"], TRIM: ["Cut back to edges", "Modify", "TR"], EXTEND: ["Lengthen to an edge", "Modify", "EX"], FILLET: ["Round a corner", "Modify", "F"], CHAMFER: ["Bevel a corner", "Modify", "CHA"],
   STRETCH: ["Stretch", "Modify", "S"], ARRAY: ["Rows, circle or path of copies", "Modify", "AR"], ARRAYRECT: ["Rows and columns", "Modify"], ARRAYPOLAR: ["Copies around a point", "Modify", "ARP"], ARRAYPATH: ["Copies along a path", "Modify"],
   BREAK: ["Break in two", "Modify", "BR"], BREAKATPOINT: ["Break at one point", "Modify"], JOIN: ["Join end to end", "Modify", "J"], PEDIT: ["Edit a polyline", "Modify", "PE"],
-  EXPLODE: ["Take apart", "Modify", "X"], LENGTHEN: ["Change length", "Modify", "LEN"], ALIGN: ["Move and turn to fit", "Modify", "AL"], ERASE: ["Delete", "Modify", "E", "DELETE"], OOPS: ["Bring back what was deleted last", "Modify"], OVERKILL: ["Remove doubles and overlaps", "Modify"],
+  MLINE: ["Two lines side by side, as for a wall", "Draw", "ML"], BLEND: ["Smooth curve between two ends", "Draw"], SOLID: ["Filled triangle or four-sided shape", "Draw", "SO"], NCOPY: ["Copy a line out of a symbol or view", "Modify"], SETBYLAYER: ["Colour, line type and weight from the layer again", "Modify"],
+  EXPLODE: ["Take apart", "Modify", "X", "XPLODE", "BURST"], LENGTHEN: ["Change length", "Modify", "LEN"], ALIGN: ["Move and turn to fit", "Modify", "AL"], ERASE: ["Delete", "Modify", "E", "DELETE"], OOPS: ["Bring back what was deleted last", "Modify"], OVERKILL: ["Remove doubles and overlaps", "Modify"],
   REVERSE: ["Reverse direction", "Modify"], MATCHPROP: ["Copy properties", "Modify", "MA"], CHPROP: ["Change a property", "Modify", "CH", "PR", "MO", "PROPERTIES"], HATCHEDIT: ["Change a hatch", "Modify", "HE"], DRAWORDER: ["Bring to front or send to back", "Modify", "DR"],
   GROUP: ["Keep objects together", "Modify", "G"], UNGROUP: ["Undo a group", "Modify"],
-  TEXT: ["Single line text", "Annotate", "DT"], MTEXT: ["Text in a box", "Annotate", "T", "MT"], TEXTEDIT: ["Edit text", "Annotate", "ED", "DDEDIT"], FIND: ["Find and replace words", "Annotate"], LEADER: ["Arrow with a note", "Annotate", "LE", "MLEADER", "MLD", "QLEADER"],
+  TEXT: ["Single line text", "Annotate", "DT"], MTEXT: ["Text in a box", "Annotate", "T", "MT"], TEXTEDIT: ["Edit text", "Annotate", "ED", "DDEDIT", "MLEADEREDIT", "MLE"], FIND: ["Find and replace words", "Annotate"], LEADER: ["Arrow with a note", "Annotate", "LE", "MLEADER", "MLD", "QLEADER"],
   DIM: ["Size of what you point at", "Annotate"], DIMLINEAR: ["Horizontal or vertical size", "Annotate", "DLI"], DIMALIGNED: ["Size along a slope", "Annotate", "DAL"], DIMRADIUS: ["Radius", "Annotate", "DRA"], DIMDIAMETER: ["Diameter", "Annotate", "DDI"], DIMANGULAR: ["Angle", "Annotate", "DAN"],
   DIMARC: ["Length along an arc", "Annotate", "DAR"], DIMORDINATE: ["Distance from the origin", "Annotate", "DOR"], DIMCONTINUE: ["Next size in a row", "Annotate", "DCO"], DIMBASELINE: ["Next size from the same start", "Annotate", "DBA"], QDIM: ["Sizes for several objects at once", "Annotate"],
   DIMSET: ["Chain, baseline or ordinate sizes over many points", "Annotate", "DSET"], DIMHOLE: ["Hole note: how many, how wide, how deep", "Annotate", "HOLE"], THREAD: ["Thread in a hole note", "Annotate"],
@@ -108,21 +112,22 @@ export const COMMANDS: Record<string, [string, string, ...string[]]> = {
   HOLETABLE: ["Table of holes with their places", "Tables"], PARTSLIST: ["Parts list with material and mass", "Tables", "BOM"], BALLOON: ["Item number on a part", "Tables"],
   MAKEDRAWING: ["Whole drawing from the 3D model: views, sizes, sheet", "Sheet", "MD", "DRAWING"], AUTODIM: ["Give every size that is missing", "Annotate", "AD"], DIMCHECK: ["What has no size yet, and what has two", "Annotate", "DCK"],
   VIEWBASE: ["Views drawn from the 3D model", "Model views", "VB"], VIEWPROJ: ["Another view beside one", "Model views", "VP"], VIEWSECTION: ["Section through a view", "Model views", "VS", "SECTION"], VIEWDETAIL: ["Enlarge part of a view", "Model views", "VD"], VIEWBREAK: ["Shorten a long view", "Model views"], VIEWEDIT: ["Lines, scale and parts of a view", "Model views"], VIEWUPDATE: ["Draw the views again from the model", "Model views", "VU"], DRAFTSTD: ["ASME or ISO, first or third angle", "Model views"],
-  CENTERMARK: ["Centre lines of a circle", "Annotate", "CM"], CENTERLINE: ["Centre line between two lines", "Annotate", "CL"], DIMSTYLE: ["Dimension styles", "Annotate", "D", "DST", "DDIM"], DIMUPDATE: ["Give dimensions the current style", "Annotate"],
+  DIMSPACE: ["Even space between sizes", "Annotate"], DIMTEDIT: ["Move the words of a size", "Annotate", "DIMTED"], DIMEDIT: ["Change or put back the words of sizes", "Annotate", "DED"], SCALETEXT: ["Change the height of text", "Annotate"], JUSTIFYTEXT: ["Hold text by another corner, without moving it", "Annotate"], TEXTALIGN: ["Line up pieces of text", "Annotate", "TA"], TXT2MTXT: ["Join lines of text into one box", "Annotate"], TCASE: ["Capitals or small letters", "Annotate"], TABLE: ["Table to type in", "Tables", "TB"], TABLEDIT: ["Change a cell, row or column of a table", "Tables"],
+  CENTERMARK: ["Centre lines of a circle", "Annotate", "CM", "DCE", "DIMCENTER"], CENTERLINE: ["Centre line between two lines", "Annotate", "CL"], DIMSTYLE: ["Dimension styles", "Annotate", "D", "DST", "DDIM"], DIMUPDATE: ["Give dimensions the current style", "Annotate"],
   BLOCK: ["Make a reusable symbol", "Block", "B"], INSERT: ["Place a symbol", "Block", "I"], BEDIT: ["Edit a symbol everywhere", "Block", "BE", "REFEDIT"], BCLOSE: ["Finish editing a symbol", "Block", "BC", "REFCLOSE"], ATTDEF: ["Text to fill in when a symbol is placed", "Block", "ATT"], ATTEDIT: ["Change a symbol's filled-in text", "Block", "ATE", "EATTEDIT"], RENAME: ["Rename a symbol, layer or style", "Block", "REN"], PURGE: ["Remove unused symbols and layers", "Block", "PU"],
   EXTRUDE: ["Give a closed outline height", "3D", "EXT"], REVOLVE: ["Spin an outline around an axis", "3D", "REV"],
   FLATSHOT: ["Bring in views of the 3D model", "3D", "VIEWS"],
-  DIST: ["Distance", "Inquiry", "DI"], AREA: ["Area and perimeter", "Inquiry", "AA"], LIST: ["Facts about objects", "Inquiry", "LI"], ID: ["Coordinates of a point", "Inquiry"],
-  LAYER: ["Make or switch layer", "Layers", "LA", "-LAYER"], LAYMCUR: ["Draw on an object's layer", "Layers"], LAYMCH: ["Move objects to another's layer", "Layers"], LAYISO: ["Show only these layers", "Layers"], LAYUNISO: ["End showing only some layers", "Layers"], LAYOFF: ["Hide a layer", "Layers"], LAYON: ["Show all layers", "Layers"], LAYFRZ: ["Freeze a layer", "Layers"], LAYTHW: ["Thaw all layers", "Layers"], LAYLCK: ["Lock a layer", "Layers"], LAYULK: ["Unlock a layer", "Layers"], LAYMRG: ["Merge one layer into another", "Layers"], LAYDEL: ["Delete a layer and what is on it", "Layers"],
+  DIST: ["Distance", "Inquiry", "DI", "MEA", "MEASUREGEOM"], AREA: ["Area and perimeter", "Inquiry", "AA"], LIST: ["Facts about objects", "Inquiry", "LI"], ID: ["Coordinates of a point", "Inquiry"],
+  LAYER: ["Make or switch layer", "Layers", "LA"], LAYMCUR: ["Draw on an object's layer", "Layers"], LAYMCH: ["Move objects to another's layer", "Layers"], LAYISO: ["Show only these layers", "Layers"], LAYUNISO: ["End showing only some layers", "Layers"], LAYOFF: ["Hide a layer", "Layers"], LAYON: ["Show all layers", "Layers"], LAYFRZ: ["Freeze a layer", "Layers"], LAYTHW: ["Thaw all layers", "Layers"], LAYLCK: ["Lock a layer", "Layers"], LAYULK: ["Unlock a layer", "Layers"], LAYCUR: ["Move objects to the current layer", "Layers"], COPYTOLAYER: ["Copy objects to another layer", "Layers"], LAYERSTATE: ["Keep and bring back how the layers are set", "Layers", "LAS", "LMAN"], LAYMRG: ["Merge one layer into another", "Layers"], LAYDEL: ["Delete a layer and what is on it", "Layers"],
   COLOR: ["Colour for new objects", "Layers", "COL", "COLOUR"], LINETYPE: ["Line type for new objects", "Layers", "LT"], LWEIGHT: ["Line weight for new objects", "Layers", "LW"], LTSCALE: ["Dash size", "Layers", "LTS"],
-  SELECTALL: ["Select everything", "Edit", "ALL"], SELECTSIMILAR: ["Select objects like these", "Edit"], QSELECT: ["Select by a property", "Edit"], U: ["Undo", "Edit", "UNDO"], REDO: ["Redo", "Edit"], COPYCLIP: ["Copy to clipboard", "Edit"], COPYBASE: ["Copy with a base point", "Edit"], CUTCLIP: ["Cut", "Edit"], PASTECLIP: ["Paste", "Edit"], PASTEORIG: ["Paste in the same place", "Edit"],
+  SELECTALL: ["Select everything", "Edit", "ALL"], SELECTSIMILAR: ["Select objects like these", "Edit"], QSELECT: ["Select by a property", "Edit"], U: ["Undo", "Edit"], UNDO: ["Undo several steps, or back to a mark", "Edit"], REDO: ["Redo", "Edit"], COPYCLIP: ["Copy to clipboard", "Edit"], COPYBASE: ["Copy with a base point", "Edit"], CUTCLIP: ["Cut", "Edit"], PASTECLIP: ["Paste", "Edit"], PASTEORIG: ["Paste in the same place", "Edit"],
   ISOLATE: ["Show only these objects", "Edit", "ISOLATEOBJECTS"], HIDEOBJECTS: ["Hide objects", "Edit"], UNISOLATE: ["Show hidden objects again", "Edit", "UNISOLATEOBJECTS"],
-  ZOOM: ["Zoom", "View", "Z"], PAN: ["Move the view", "View", "P"], PLOT: ["Print to PDF", "File", "PRINT"], DXFOUT: ["Save as DXF", "File", "SAVEAS"], DXFIN: ["Open a DXF", "File", "OPEN"], NEW: ["New drawing", "File"],
+  REGEN: ["Draw the screen again", "View", "RE", "REDRAW", "REGENALL", "R"], ZOOM: ["Zoom", "View", "Z"], PAN: ["Move the view", "View", "P"], PLOT: ["Print to PDF", "File", "PRINT"], DXFOUT: ["Save as DXF", "File", "SAVEAS", "QSAVE", "SAVE"], DXFIN: ["Open a DXF", "File", "OPEN"], NEW: ["New drawing", "File"],
   LAYOUT: ["Make, switch or remove a sheet", "Sheet", "LO", "SHEET"], PAGESETUP: ["Paper size and direction", "Sheet"], TITLEBLOCK: ["Fill in the title block, or use your own", "Sheet"], TEMPLATE: ["Keep a title block and logo for other drawings", "Sheet"], REVISION: ["Add to the revision table", "Sheet"], MVIEW: ["Add a view to the sheet", "Sheet", "MV"], VPSCALE: ["Scale of a view on the sheet", "Sheet"],
-  ORTHO: ["Right angles on or off", "Settings"], OSNAP: ["Object snap on or off", "Settings"], DSETTINGS: ["Choose the object snaps", "Settings", "DS", "OS", "SE"], GRID: ["Grid on or off", "Settings"], SNAP: ["Grid snap on or off", "Settings", "SN"], POLAR: ["Angle tracking on or off", "Settings"], POLARANG: ["Step of angle tracking", "Settings"], PICKSTYLE: ["Pick whole groups on or off", "Settings"], UNITS: ["Units and decimals", "Settings", "UN"], PTYPE: ["How points look", "Settings", "DDPTYPE"],
+  ORTHO: ["Right angles on or off", "Settings"], OSNAP: ["Object snap on or off", "Settings"], DSETTINGS: ["Choose the object snaps", "Settings", "DS", "OS", "SE"], GRID: ["Grid on or off", "Settings"], SNAP: ["Grid snap on or off", "Settings", "SN"], POLAR: ["Angle tracking on or off", "Settings"], POLARANG: ["Step of angle tracking", "Settings"], PICKSTYLE: ["Pick whole groups on or off", "Settings"], UNITS: ["Units and decimals", "Settings", "UN"], PTYPE: ["How points look", "Settings", "DDPTYPE", "PDMODE"],
 };
 const NAMES = new Map(Object.entries(COMMANDS).flatMap(([n, [, , ...a]]) => [n, ...a].map((x) => [x, n] as const)));
-export const resolve = (s: string) => NAMES.get(s.trim().toUpperCase().replace(/^['_]+/, "")) ?? null;
+export const resolve = (s: string) => NAMES.get(s.trim().toUpperCase().replace(/^['_-]+/, "")) ?? null;
 /** Commands that start with what has been typed, short names first. */
 export function suggest(s: string): { name: string; about: string; short?: string }[] {
   const q = s.trim().toUpperCase();
@@ -174,6 +179,8 @@ export class Engine {
   shell: Shell = {};
   /** Asks the 3D side for views, parts or the model's stamp. */
   model: ((job: Job) => unknown) | null = null;
+  /** What sheets made from the model have no size for, in words. */
+  unsized = () => unsized(this);
   private quiet: (() => void)[] = [];
   /** Hidden one by one, until UNISOLATE. */
   veiled = new Set<number>();
@@ -182,6 +189,8 @@ export class Engine {
   /** Shift turns right angles on or off while it is held. */
   shifted = false;
   hidden: string[] | null = null;
+  /** Where UNDO Back goes, and how far UNDO goes back once it is done: steps, or a drawing. */
+  marked: Doc | null = null; goBack: number | Doc = 0;
   lastDim: Extract<Ent, { t: "dim" }> | null = null;
   crossing: { box: G.Box; ring: P[] } | null = null;
   private run_: Run | null = null;
@@ -309,7 +318,7 @@ export class Engine {
 
   start(name: string) {
     const full = resolve(name);
-    if (!full) { this.print(`Unknown command "${name}". Type a few letters to see what there is.`, "bad"); this.changed(); return; }
+    if (!full) { this.print(instead(name) ?? `Unknown command "${name}". Type a few letters to see what there is.`, "bad"); this.changed(); return; }
     const group = COMMANDS[full][1];
     // View and settings commands work in the middle of another.
     if (this.run_ && this.ask && (group === "View" || group === "Settings" || (name.startsWith("'") && group === "Inquiry"))) { this.print(`'${full}`, "in"); return this.nest(this.command(full), full, false); }
@@ -367,6 +376,7 @@ export class Engine {
     this.run_ = null; this.ask = null; this.name = ""; this.taken = false; this.crossing = null; this.stack = []; this.steps = []; this.given = null; this.once = "";
     if (this.doc !== this.before) { this.tieUp(this.before); this.past.push(this.before); if (this.past.length > 200) this.past.shift(); this.future = []; }
     this.before = this.mark();
+    const far = this.goBack; this.goBack = 0; if (typeof far === "number") for (let i = 0; i < far && this.past.length; i++) this.undo(); else if (this.past.includes(far)) { while (this.doc !== far) this.undo(); } else if (this.doc !== far) this.print("The mark is too far back.", "bad");
     this.tidy();
     this.changed();
   }
@@ -642,7 +652,7 @@ export class Engine {
 
   // ---- The commands ----
 
-  command(name: string): Run { return MAKE[name] ? MAKE[name](this) : TEMPLATE[name] ? TEMPLATE[name](this) : RELEASE[name] ? RELEASE[name](this) : MORE[name] ? MORE[name](this) : this.basic(name); }
+  command(name: string): Run { return MAKE[name] ? MAKE[name](this) : TEMPLATE[name] ? TEMPLATE[name](this) : RELEASE[name] ? RELEASE[name](this) : EVERYDAY[name] ? EVERYDAY[name](this) : MORE[name] ? MORE[name](this) : this.basic(name); }
   private *basic(name: string): Run {
     const doc = () => this.doc, v = this.vars;
     switch (name) {
