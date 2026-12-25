@@ -53,7 +53,8 @@
 .lesson p:not(.note) { font-size: var(--t-4); line-height: 1.4; }
 .lesson > .link { align-self: flex-start; font-size: var(--t-2); }
 .lesson footer { display: flex; justify-content: flex-end; gap: var(--s-2); margin: var(--s-1) -6px -4px 0; }
-.lesson-ring { position: fixed; z-index: 5; pointer-events: none; border-radius: var(--r-3); box-shadow: 0 0 0 2px var(--accent), 0 0 0 6px color-mix(in srgb, var(--accent) 25%, transparent); }
+.lesson-ring { --ring: #c8431f; position: fixed; z-index: 5; pointer-events: none; border-radius: var(--r-3); box-shadow: 0 0 0 2px var(--ring), 0 0 0 6px color-mix(in srgb, var(--ring) 25%, transparent); }
+.dark .lesson-ring { --ring: var(--accent); }
 @media (prefers-reduced-motion: no-preference) { .lesson-ring { transition: left var(--calm) var(--ease), top var(--calm) var(--ease), width var(--calm) var(--ease), height var(--calm) var(--ease); } }
 
 .help-here { position: fixed; inset: auto; z-index: 60; margin: 0; padding: var(--s-5); border: 0; border-radius: var(--r-3); background: var(--aui-surface); color: var(--aui-ink); box-shadow: var(--lift-2); display: flex; flex-direction: column; gap: var(--s-3); }
@@ -80,3 +81,7 @@
 .palette li [data-off] > i { opacity: 0.6; }
 .palette-fix { flex: none; font-weight: 550; color: var(--aui-ink) !important; }
 .keys-top { display: grid; grid-template-columns: 1fr 1fr; align-items: end; gap: var(--s-4) var(--s-6); margin-bottom: var(--s-7); }
+
+.waiting { position: absolute; z-index: 4; left: calc(50% + (var(--left) - var(--right)) / 2); bottom: 84px; translate: -50% 0; display: flex; align-items: center; gap: var(--s-4); padding: var(--s-3) var(--s-3) var(--s-3) var(--s-6); border-radius: var(--r-3); background: var(--aui-surface); box-shadow: var(--lift); white-space: nowrap; }
+.starting[role="status"]:has(~ .waiting) { display: none; }
+.waiting time { color: var(--aui-muted); font-variant-numeric: tabular-nums; min-width: 34px; }

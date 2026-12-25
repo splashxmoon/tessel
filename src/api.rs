@@ -630,6 +630,7 @@ impl App {
                 )
             }
             "stress" => self.start_stress(a),
+            "build_stop" => Ok(json!(lock(&self.build_stop).store(true, Ordering::Relaxed))),
             "stress_stop" => Ok(json!(
                 lock(&self.stress_stop).store(true, Ordering::Relaxed)
             )),
@@ -2666,6 +2667,37 @@ mod tests {
         assert!(b.call("ask", &gone).unwrap_err().contains("b.txt is gone"));
     }
 
+    #[test]
+    fn many_parts_are_joined_into_the_same_solid() {
+        // 100 boxes of 8 mm, 12 mm apart, and then 7 mm apart in a row so that each overlaps the next by 1 mm.
+        let volume = |step: &str| {
+            let s = format!(
+                "for i in 0..100 {{ part(\"p\" + i, box(8, 8, 8).move(i * {step}, 0, 0)); }}"
+            );
+            script::build_simple(&s).unwrap().solid.volume()
+        };
+        assert!((volume("12.0") - 100.0 * 512.0).abs() < 1e-3);
+        assert!((volume("7.0") - (99.0 * 7.0 + 8.0) * 64.0).abs() < 1e-3);
+    }
+    #[test]
+    fn a_long_build_can_be_stopped_and_the_model_stays() {
+        let a = app();
+        a.call("build", &json!({"script": "box(9, 9, 9)"})).unwrap();
+        let parts = a.model().unwrap().parts.len();
+        let long = "for i in 0..100000 { part(\"p\" + i, sphere(5).cut(box(3, 3, 30)).move(i * 12.0, 0, 0)); }";
+        let told = std::thread::scope(|s| {
+            let run = s.spawn(|| a.call("build", &json!({"script": long})));
+            // Until it has begun, there is nothing to stop.
+            while !run.is_finished() {
+                a.call("build_stop", &json!({})).unwrap();
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            run.join().unwrap()
+        });
+        assert!(told.is_err());
+        assert_eq!(a.model().unwrap().parts.len(), parts);
+        assert!(a.call("build", &json!({"script": "box(9, 9, 9)"})).is_ok());
+    }
     #[test]
     fn stop_frees_the_chat_at_once_and_drops_what_the_run_says_after() {
         let a = app();

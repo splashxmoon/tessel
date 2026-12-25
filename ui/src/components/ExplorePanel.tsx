@@ -127,7 +127,7 @@ function SetupFields({ s, set, open, fixed, each, off }: { s: Setup; set: (v: Pa
   const aims = AIMS.map((w) => ({ value: w as string, label: WHAT[w].name }));
   return <>
     <Field label="Sizes that may change">
-      {!open.length && <p className="note small">This model has no sizes to change. Ask the agent to add some.</p>}
+      {!open.length && <p className="note small">This model has no sizes to change. Ask the agent to add some, or make a number a slider under History in Design.</p>}
       <div className="choices">{open.map((p) => (
         <Switch key={p.name} size="sm" placement="end" label={p.name} disabled={off || fixed.includes(p.name)} checked={!s.off.includes(p.name) && !fixed.includes(p.name)}
           description={fixed.includes(p.name) ? "Worked out in the script" : `${plain(p.min)} to ${plain(p.max)}, now ${plain(p.value)}${p.whole ? ", whole numbers" : ""}`}

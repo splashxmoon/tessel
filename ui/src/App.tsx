@@ -55,6 +55,8 @@ import { readDxf, toSolid, views, writeDxf } from "@/draft/files.ts";
 import { refresh } from "@/draft/views.ts";
 import { Sketching, type Session } from "@/sketch/Sketching";
 import { Guide, guideActions, HeldNote } from "@/guide/Guide";
+import { Waiting } from "@/guide/BuildWait";
+import { STOPPED, waiting } from "@/guide/waiting.ts";
 import { SimpleRibbon } from "@/guide/Simple";
 import { pressed, takeOver } from "@/guide/presets-store";
 import { guide, useGuide } from "@/guide/store";
@@ -207,6 +209,7 @@ export function App() {
     trying.current.next = null;
     const run = async () => {
       building.current.busy = true;
+      waiting.begin();
       try {
         const r = await call<{ rev: number; model: ModelInfo }>("build", { script: src, set: opts.set ?? {}, ...(upto !== null && { upto: bytes(src.slice(0, upto)) }) });
         const data = await bin("mesh");
@@ -244,12 +247,13 @@ export function App() {
           setTimeout(() => { if (live.current.rev === r.rev && view.current) { const thumb = view.current.snap(); setPast((p) => ({ ...p, list: p.list.map((x) => (x.at === v.at ? { ...x, thumb } : x)) })); } }, 750);
         }
       } catch (e) {
-        if (text(e) === "superseded") return;
+        if (text(e) === "superseded" && !waiting.told("")) return;
         // A change made by hand that cannot be built is taken back.
-        if (opts.back !== undefined && live.current.script === src) { want.current = null; view.current?.endTrial(); setScript(opts.back); setCut(opts.backCut ?? null); setTick((t) => t + 1); say(`That cannot be done here: ${text(e)}`, true); }
-        else setError(text(e));
+        if (opts.back !== undefined && live.current.script === src) { want.current = null; view.current?.endTrial(); setScript(opts.back); setCut(opts.backCut ?? null); setTick((t) => t + 1); say(waiting.told("") ? "Stopped. The change was taken back." : `That cannot be done here: ${text(e)}`, true); }
+        else setError(waiting.told(text(e)));
       } finally {
         building.current.busy = false;
+        waiting.end();
         const n = building.current.next;
         building.current.next = null;
         n?.();
@@ -334,6 +338,8 @@ export function App() {
     build(v.src, { cut: v.cut });
   };
   const travel = (d: number) => goTo(past.at + d);
+  /** The version on show, when the script no longer builds. */
+  const stood = past.list[past.at], goBack = stood && stood.src !== script ? () => { setScript(stood.src); build(stood.src, { cut: stood.cut }); } : null;
 
   // ---- Start ----
 
@@ -1243,7 +1249,8 @@ export function App() {
         <div className="starting"><EmptyState bare icon={Icons.warn} title="Tessel did not start" text={down} action={<Button variant="secondary" icon={Icons.refresh} onClick={() => location.reload()}>Try again</Button>} /></div>
       ) : !model && !error && !flat && <div className="starting" role="status"><Spinner size={18} /><p>{boot ? "Building the model" : "Starting"}</p></div>}
 
-      {error && !locked && !flat && <div className="toast toast-bad" role="alert"><span>{Icons.warn}</span><p><strong>The script does not build yet.</strong> {error}</p><span className="row"><Button size="sm" variant="ghost" onClick={() => { setTab("script"); setMode("design"); setPanels({ showRight: true }); }}>Show</Button>{account?.ready && <Button size="sm" variant="secondary" icon={Icons.spark} onClick={fix}>Fix it</Button>}</span></div>}
+      <Waiting />
+      {error && !locked && !flat && <div className="toast toast-bad" role="alert"><span>{Icons.warn}</span><p>{error === STOPPED ? error : <><strong>The script does not build yet.</strong> {error}</>}</p><span className="row">{goBack ? <Button size="sm" variant="ghost" onClick={goBack}>Go back</Button> : !model && <Button size="sm" variant="ghost" onClick={() => guide.set({ home: true })}>Start screen</Button>}<Button size="sm" variant="ghost" onClick={() => { setTab("script"); setMode("design"); setPanels({ showRight: true }); }}>Show</Button>{account?.ready && <Button size="sm" variant="secondary" icon={Icons.spark} onClick={fix}>Fix it</Button>}</span></div>}
       {toast && !(error && !locked && !flat) && (
         <div className={`toast ${toast.bad ? "toast-bad" : ""}`} role="status" key={toast.id}>
           <span>{toast.bad ? Icons.warn : Icons.check}</span><p>{toast.text}</p>
