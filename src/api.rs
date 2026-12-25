@@ -1497,7 +1497,7 @@ impl App {
             let now = (self.rev.load(Ordering::SeqCst), lock(&self.model).clone());
             self.lab.poll((now.0, now.1.as_ref()))
         };
-        json!({"slice": slice, "flow": flow, "stress": stress, "sims": sims, "chat": chat, "printer": self.printer_json(), "explore": self.explore.poll(&self.dir)})
+        json!({"slice": slice, "flow": flow, "stress": stress, "sims": sims, "goals": self.goals.poll(), "chat": chat, "printer": self.printer_json(), "explore": self.explore.poll(&self.dir)})
     }
 
     fn printer_json(&self) -> Value {
@@ -1824,6 +1824,19 @@ impl Workshop for Shop<'_> {
         let lab = &self.app.lab;
         self.share(lab.switch(kind)?);
         lab.run(kind, &m, &sim_ask(ask)?, &self.material, self.cancel)
+    }
+
+    fn making(&self, ask: &str) -> Result<String, String> {
+        let m = lock(&self.built)
+            .clone()
+            .map_or_else(|| self.app.model(), Ok)?;
+        shop_says(&m, ask)
+    }
+
+    fn explore(&self, script: &str, ask: &str) -> Result<String, String> {
+        let (app, rest) = (self.app, || self.app.at_rest());
+        app.explore
+            .ask(&app.dir, script, ask, &self.material, self.cancel, &rest)
     }
 
     fn goals(&self, ask: &str) -> Result<String, String> {
@@ -2174,6 +2187,10 @@ impl Workshop for Bench {
         self.1
             .run(kind, &m, &sim_ask(ask)?, MATERIALS[0].name, &stop)
     }
+    fn making(&self, ask: &str) -> Result<String, String> {
+        let m = lock(&self.0).clone().ok_or("Build a model first.")?;
+        shop_says(&m, ask)
+    }
     fn goals(&self, ask: &str) -> Result<String, String> {
         let m = lock(&self.0).clone().ok_or("Build a model first.")?;
         let stop = renew(&self.2.stop);
@@ -2184,6 +2201,15 @@ impl Workshop for Bench {
             (m.goals.clone(), self.2.list(m, MATERIALS[0].name))
         })
     }
+}
+
+/// What a shop would say, for an agent.
+fn shop_says(m: &Model, ask: &str) -> Result<String, String> {
+    let a = sim_ask(ask)?;
+    Ok(crate::making::told(
+        &crate::making::check(m),
+        a["process"].as_str(),
+    ))
 }
 
 /// What an agent asks of any other test, as it wrote it.
