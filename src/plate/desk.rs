@@ -461,8 +461,13 @@ pub fn call(app: &App, name: &str, a: &Value) -> Result<Value, String> {
             if size > 200_000_000 {
                 return Err("That file is too large to be settings.".into());
             }
-            let data = std::fs::read(&path)
-                .map_err(|e| format!("Could not open {}: {}", path.display(), crate::project::disk::why(&e)))?;
+            let data = std::fs::read(&path).map_err(|e| {
+                format!(
+                    "Could not open {}: {}",
+                    path.display(),
+                    crate::project::disk::why(&e)
+                )
+            })?;
             let name = path.file_name().unwrap_or_default().to_string_lossy();
             let found = import::read(&name, &data)?;
             let mut own = Own::load(dir);
