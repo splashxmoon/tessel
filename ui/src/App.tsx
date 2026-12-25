@@ -32,6 +32,8 @@ import { madeOf } from "@/lib/materials";
 import { PrintPanel } from "@/components/PrintPanel";
 import { MakeHead, MakePanel } from "@/components/MakePanel";
 import { Edge, Palette, Shortcuts, type Action } from "@/components/Shell";
+import { SheetPanel } from "@/components/SheetPanel";
+import { layOut } from "@/lib/flatdraw";
 import { ChosenBar, CommandLine, Ribbon, ToolBar, useTools, type Tools } from "@/components/Tools";
 import { TOOLS } from "@/lib/tools";
 import { Configs } from "@/components/Configs";
@@ -1193,10 +1195,13 @@ export function App() {
           sel={sel} hidden={hidden} onPick={(i, add) => setSelState((l) => (!(add || tools.tool?.need === "parts") ? (l.length === 1 && l[0] === i ? [] : [i]) : l.includes(i) ? l.filter((j) => j !== i) : [...l, i]))} onHidden={setHidden} onHover={(i) => view.current?.light(i)}
           partMenu={(list) => parts.menu(list)} onRename={(i) => parts.setAsk({ kind: "rename", list: [i] })} adds={parts.adds()} onRowMenu={(i, x, y) => live.current.menu(i, x, y)} unit={unit}
           versions={past.list} at={past.at} onVersion={goTo} live={locked ? poll?.chat.live ?? null : null} work={work} agent={live.current.name} tools={tools} row={row} onRow={(n) => { setRow(n); setTab("script"); }}
+          special={model && !error && !locked && <SheetPanel model={model} script={shown} rev={rev} sel={sel} locked={locked} unit={unit} tools={tools} say={say} trial={trial} restore={restore} onChange={(src, label) => shape(src, label)}
+            onDraw={(dxf) => { layOut(engine, dxf); setMode("draft"); requestAnimationFrame(() => engine.shell.zoom?.("extents")); say("The flat pattern is on the drawing. Undo takes it off."); }}
+            onShop={(i) => { setSelState([i]); setMaking(true); setMode("print"); }} />}
           onReset={() => void attempt(reset)} onFix={fix} onCopy={copy} onScript={edit} onCommit={commit}
           onLive={(p, v) => { cancelAnimationFrame(drag.current); drag.current = requestAnimationFrame(() => build(script, { set: { [p.name]: v }, cut })); }} />
       )}
-      {panels.showRight && mode === "print" && making && <MakePanel head={<MakeHead making onMaking={setMaking} />} rev={rev} view={view.current} locked={locked} say={say} onAsk={(t) => { setDraft(t); write(); }} />}
+      {panels.showRight && mode === "print" && making && <MakePanel head={<MakeHead making onMaking={setMaking} />} first={sel[0] ?? 0} unit={unit} rev={rev} view={view.current} locked={locked} say={say} onAsk={(t) => { setDraft(t); write(); }} />}
       {panels.showRight && mode === "print" && !making && boot && (
         <PrintPanel head={<MakeHead making={false} onMaking={setMaking} />} bed={bed} prefs={prefs} setPrefs={setPrefs} machines={boot.machines} materials={boot.materials} poll={poll} printer={poll?.printer ?? boot.printer}
           slicer={boot.slicer} layers={layers} locked={locked} light={(l) => view.current?.plate.light(l)} onSlice={slice} onStop={() => void call("slice_stop")} onExport={save} say={say}

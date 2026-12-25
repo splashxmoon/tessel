@@ -269,7 +269,7 @@ export function useTools(h: Host) {
   };
   const label = chosen ? chosen.mark.label : spots.length ? (spots.length > 1 ? `${spots.length} ${spots.every((s) => s.kind === spots[0].kind) ? `${spots[0].kind}s` : "things"}` : spots[0].kind) : h.sel.length === 1 ? names[h.sel[0]] : h.sel.length ? `${h.sel.length} parts` : null;
 
-  return { aim, setAim, tool, values, setValues, spots, at, setAt, state, missing, start, apply, close, typed, repeat, escape, onSpot, onBox, setSpots, onPiece, onHandle, cycle, carry, chosen, marks, placed, pickPiece, pick: (m: P.Mark | null) => { setBit(m && { id: m.id, nth: 0 }); if (m) { h.setSel([]); hits.current = []; } }, pieceItems, removePiece, write, setWanted, tell, label, names, stood,
+  return { aim, setAim, tool, values, setValues, spots, at, setAt, state, missing, start, apply, close, typed, repeat, escape, onSpot, onBox, setSpots, choose: (i: number) => h.setSel([i]), onPiece, onHandle, cycle, carry, chosen, marks, placed, pickPiece, pick: (m: P.Mark | null) => { setBit(m && { id: m.id, nth: 0 }); if (m) { h.setSel([]); hits.current = []; } }, pieceItems, removePiece, write, setWanted, tell, label, names, stood,
     /** Tools, pieces, faces and edges have handles of their own. */
     owns: !!tool || aim !== "part" || !!chosen };
 }

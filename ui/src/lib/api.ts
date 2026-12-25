@@ -66,6 +66,8 @@ export type Extra = {
   worked: [string, number][]; free: Free[];
   /** Why this is not the whole model, when it was rolled back. */
   rolled: string | null;
+  /** Parts that are sheet metal or a frame of bars (lib/sheet.ts). */
+  work?: import("./sheet.ts").Work[];
 };
 /** How two parts sit: how far apart at the closest, or what they share. */
 export type Pair = { a: number; b: number; gap: number; clash_mm3: number };

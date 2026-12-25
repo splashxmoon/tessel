@@ -636,6 +636,13 @@ impl App {
             "flat_pattern" => {
                 crate::making::flat_pattern(&*self.model()?, arg(a, "part")?).map(|s| json!(s))
             }
+            "making_flat" => Ok(json!(crate::making::flat(
+                &*self.model()?,
+                arg(a, "part")?
+            )?)),
+            "making_cost" => crate::making::cost::ask(a),
+            "cut_list" => crate::making::cuts(&*self.model()?, arg(a, "part")?, a),
+            "making_bars" => Ok(json!(crate::frame::profiles::all())),
             "stress_materials" => Ok(json!(stressdata::materials())),
             "sim_run" => {
                 let kind: String = arg(a, "kind")?;
@@ -2300,10 +2307,7 @@ impl Workshop for Bench {
 /// What a shop would say, for an agent.
 fn shop_says(m: &Model, ask: &str) -> Result<String, String> {
     let a = sim_ask(ask)?;
-    Ok(crate::making::told(
-        &crate::making::check(m),
-        a["process"].as_str(),
-    ))
+    crate::making::answer(m, &a)
 }
 
 /// What an agent asks of any other test, as it wrote it.

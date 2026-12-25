@@ -166,6 +166,56 @@ PARTS, CHECKS AND MESSAGES
                               to change that too), drop_part("leg", 2) takes it out,
                               rename_part("leg", 2, "back leg") names it. The number can be left out for the first
 
+SHEET METAL (one flat sheet, bent; the flat pattern is kept exact, holes across bends too)
+  sheet_metal(outline, thickness)       the base, lying on z = 0. sheet_metal(outline, thickness, #{ radius: 2, k: 0.4, relief: "square",
+                        corner: "closed", gap: 0.2 })   radius is inside, one thickness if left out. For the bends give one of k,
+                        rule: "DIN 6935", deductions: [[radius, angle, value], ...] or allowances: [...] from the shop's table;
+                        otherwise usual K factors. relief: square, round, tear. corner: closed, overlap, open
+  .flange([x, y, z], height)   bends up a wall along the straight edge nearest the point; height is measured outside. The outline is the
+                        outside size. .flange(p, height, angle)   angle < 0 goes down
+                        .flange(p, height, #{ angle: 90, radius: 2, at: "inside", inset: [5, 5], width: 30, outline: sketch })
+                        at: "outside" puts the wall outside the edge, "bend" starts the bend there; outline has x along the edge from
+                        its middle and y up from the outside of the bend
+  .hem([x, y, z], length)      folds an edge back on itself. .hem(p, length, "open", gap)   closed, open, teardrop or rolled
+  .fold([x, y, z], [x, y, z], angle)   bends a flat part along a line on it; #{ angle: 90, radius: 2, moves: [x, y, z] } says which side goes
+  .jog([x, y, z], [x, y, z], step)     a step up (or down, below 0) along a line; the same settings; as steep as fits, up to 90, if angle is left out
+  .tab([x, y, z], width, out)   .tabs([x, y, z], n, width, out)   tabs that stick out of an edge      .slots_for(other, gap)   slots where another part passes
+  - and .hole() cut the sheet and the flat pattern alike. + makes it an ordinary solid, so add nothing after bending
+  as_sheet(solid)              a solid of one thickness as sheet metal: sharp corners get a radius, closed ones are cut open. Takes the settings above
+  .unfolded()   laid flat       .folded(0.5)   half way         .flat_width   .flat_depth   size of the flat pattern
+  SHEET EXAMPLE: a bracket with a hole that runs across its bend
+  let t = 2.0;
+  let s = sheet_metal(rect(80, 50), t, #{ radius: 2, k: 0.4 });
+  s = s.flange([40, 0, 0], 40);
+  s = s.flange([0, 25, 0], 12, #{ width: 40 });
+  s = s.hem([-40, 0, 0], 8);
+  s = s - box(14, 12, 14).move(40, 0, -5);
+  part("bracket", s, "#9aa5b1");
+  made_of("bracket", "steel");
+
+FRAMES (standard bars along lines, cut to meet; the lines run through the middle of the bars)
+  frame("SHS 40x40x3", lines)           lines is a list of points, or a list of such lists. Bars join where lines meet, and where one ends on another
+                        #{ joint: "mitre", gap: 0, turn: 0 }   mitre, butt, cope (cut to the shape of the other) or none; gap is for the weld,
+                        turn in degrees about the bar
+  names                 SHS 40x40x3 and RHS 60x40x3 tube, CHS 48.3x3.2 pipe, L 50x50x5, UPE 100, IPE 100, HEA 100, T-slot 40x40, flat 40x5, rod 12.
+                        " in" at the end takes inches: "SHS 2x2x0.12 in"
+  .bars(name, lines)    more bars, of another profile too; same joints. .bars(name, lines, #{ turn: 90 })
+                        #{ between: "square" } takes a line's two points to the middles of the bars nearest them, square to the second; "points" as given
+  .joint([x, y, z], "butt")             another joint at one place. .joint(p, "butt", q)   the bar at q runs on, the others stop
+  .turned([x, y, z], degrees)           turns one bar about itself
+  .gusset([x, y, z], side, thickness)   a plate in each corner between bars there     .caps(thickness)   closes open tube ends
+  Holes come last. Its cut list, with bars to buy, is under the shop check
+  FRAME EXAMPLE: a workbench of square tube
+  let w = param("length", 1200.0, 600.0, 2400.0);
+  let d = param("depth", 600.0, 400.0, 900.0);
+  let h = 800.0;
+  let f = frame("SHS 40x40x3", [[0, 0, h], [w, 0, h], [w, d, h], [0, d, h], [0, 0, h]]);
+  for x in [0.0, w] { for y in [0.0, d] { f = f.bars("SHS 40x40x3", [[x, y, 0], [x, y, h]]); } }
+  f = f.bars("SHS 40x40x3", [[[0, 0, 200], [0, d, 200]], [[w, 0, 200], [w, d, 200]], [[0, d / 2, 200], [w, d / 2, 200]]]);
+  f = f.caps(3);
+  part("bench", f, "#5b6b7a");
+  made_of("bench", "steel");
+
 MOTION (parts by name, places as built; the Simulate tab and the agent's motion run play it. Without any of this nothing moves)
   Joints: name, the part it hangs on, the part that moves, a point, an axis. "ground" is the world; fix("base") holds a part still.
   hinge("crank", "base", "wheel", [x, y, z], [0, 0, 1])   slider("bore", "base", "piston", [x, y, z], [1, 0, 0])

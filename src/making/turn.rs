@@ -344,6 +344,13 @@ pub fn check(s: &Shape, stuff: Stuff) -> Way {
                 * 100.0
         ),
     );
+    w.basis = Some(cost::Basis {
+        process: "turn".into(),
+        setups: 2,
+        chips_cm3: (std::f64::consts::PI * most * most / 4.0 * long - s.volume).max(0.0) / 1000.0,
+        skin_cm2: s.total / 100.0,
+        ..cost::Basis::default()
+    });
     if milled > 0.0 && out.0.iter().any(|f| f.0 == "milled") {
         w.fact(
             "Left to mill",

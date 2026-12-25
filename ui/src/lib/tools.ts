@@ -7,6 +7,7 @@ import * as P from "./pieces.ts";
 import { steps } from "./history.ts";
 import { lineOf, unit } from "./measure.ts";
 import { dot, strung, type Spot, type V3 } from "./spots.ts";
+import { SHEET_TOOLS } from "./sheet.ts";
 
 export type Values = Record<string, number | string>;
 export type Field =
@@ -48,7 +49,9 @@ export type Tool = {
   more?: boolean;
   run: (c: Ctx, v: Values) => Did;
 };
-export type Group = "Create" | "Shape" | "Combine" | "Arrange";
+export type Group = "Create" | "Shape" | "Combine" | "Arrange"
+  /** Bends and bars: offered beside a part that has them, and by name. */
+  | "Sheet";
 
 const n = (v: Values, k: string) => Number(v[k]);
 const pt = (p: V3) => `[${E.list3(p)}]`;
@@ -354,6 +357,7 @@ export const TOOLS: Tool[] = [
     } },
   { id: "DROP", short: ["BED"], label: "Set on the bed", icon: "bed", about: "Lower or lift parts until they stand on the bed", group: "Arrange", need: "part", fields: [],
     run: (c) => ({ src: each(c, chosen(c), (e, i) => E.moved(e, way(c, i, [0, 0, -c.boxOf(i)!.lo[2]]))), label: `Set ${what(c)} on the bed`, pick: keep(c) }) },
+  ...SHEET_TOOLS,
 ];
 /** A named plane or axis, written before the shapes so that they can use it. */
 function refer(c: Ctx, kind: "plane" | "axis", given: string, p: V3, d: V3): Did {

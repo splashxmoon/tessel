@@ -1,10 +1,13 @@
 import { useEffect, useMemo, useState } from "react";
+import { keep, recall } from "@/lib/api";
+import type { Unit } from "@/lib/viewport";
+import { CutListView, FlatPattern, Num } from "./SheetPanel";
 import { Badge, type BadgeTone } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { SegmentedControl } from "@/components/ui/segmented-control";
 import { Select } from "@/components/ui/select";
 import { Spinner } from "@/components/ui/spinner";
-import { call, openUrl, pickSave } from "@/lib/api";
+import { call, openUrl } from "@/lib/api";
 import * as M from "@/lib/making";
 import type { Viewport } from "@/lib/viewport";
 import { cap } from "./DesignPanel";
@@ -22,16 +25,16 @@ export const MakeHead = ({ making, onMaking }: { making: boolean; onMaking: (on:
 const TONES: Record<M.Verdict, BadgeTone> = { suits: "success", extra: "warning", changes: "danger", no: "neutral", unknown: "neutral" };
 
 type Props = {
-  head: React.ReactNode; rev: number; view: Viewport | null;
+  head: React.ReactNode; rev: number; unit: Unit; /** The part to begin with. */ first?: number; view: Viewport | null;
   /** The agent is changing the model. */
   locked: boolean;
   say: (text: string, bad?: boolean, at?: string) => void; onAsk: (text: string) => void;
 };
 
 /** Can a shop make it? Each part, each way to make it, and what is in the way. */
-export function MakePanel({ head, rev, view, locked, say, onAsk }: Props) {
+export function MakePanel({ head, first = 0, unit, rev, view, locked, say, onAsk }: Props) {
   const [got, setGot] = useState<{ rev: number; making: M.Making } | null>(null), [error, setError] = useState<string | null>(null);
-  const [part, setPart] = useState(0), [chosen, setChosen] = useState<M.Process | null>(null), [held, setHeld] = useState<string | null>(null);
+  const [part, setPart] = useState(first), [chosen, setChosen] = useState<M.Process | null>(null), [held, setHeld] = useState<string | null>(null);
   useEffect(() => {
     if (!rev || locked) return;
     let on = true;
@@ -53,15 +56,6 @@ export function MakePanel({ head, rev, view, locked, say, onAsk }: Props) {
     const c = view.getCamera(), at = M.stand(c.at, c.to, M.facing(f));
     if (at) view.goTo({ ...c, at });
   };
-  const flat = async () => {
-    try {
-      const to = await pickSave(`${piece!.name} flat.dxf`);
-      if (!to) return;
-      await call("save", { path: to, kind: "text", text: await call<string>("flat_pattern", { part: piece!.part }) });
-      say("Saved the flat pattern.", false, to);
-    } catch (e) { say((e as Error).message, true); }
-  };
-
   const problem = (f: M.Finding) => {
     const k = key(f), on = held === k, shows = !!spots.get(k)?.length, sum = M.figures(f);
     return (
@@ -104,19 +98,60 @@ export function MakePanel({ head, rev, view, locked, say, onAsk }: Props) {
             {way.findings.length > 1 && way.process !== "print" && <Button size="sm" variant="secondary" disabled={locked} onClick={() => onAsk(M.request(piece, way, way.findings))}>Ask the agent to fix them all</Button>}
           </Section>}
 
-          {(way.facts.length > 0 || way.flat) && <Section id="make-facts" title="Measured">
+          {way.basis && <Cost key={`${piece.part}${way.process}`} basis={way.basis} rev={got.rev} />}
+          {way.process === "frame" && <Section id="make-cuts" title="Cut list"><CutListView part={piece.part} name={piece.name} rev={got.rev} unit={unit} say={say} /></Section>}
+
+          {way.facts.length > 0 && <Section id="make-facts" title="Measured">
             <dl className="facts make-facts">{way.facts.map(([a, b]) => <div key={a}><dt>{a}</dt><dd>{b}</dd></div>)}</dl>
-            {way.flat && <Button size="sm" variant="secondary" onClick={() => void flat()}>Save the flat pattern (DXF)</Button>}
           </Section>}
+          {way.flat && <Section id="make-flat" title="Flat pattern"><FlatPattern part={piece.part} name={piece.name} rev={got.rev} unit={unit} say={say} /></Section>}
 
           <Section id="make-unknown" title="Not checked">
             <ul className="make-unknown">{way.unknown.map((t) => <li key={t}>{t}</li>)}
-              <li>Limits are the general advice of published guides. Ask your shop for its own. There are no prices here.</li>
+              <li>Limits are the general advice of published guides. Ask your shop for its own.</li>
               {got.making.skipped.length > 0 && <li>Left out as bought or only there to check a fit: {got.making.skipped.join(", ")}.</li>}
             </ul>
           </Section>
         </>}
       </div>
     </section>
+  );
+}
+
+/** Roughly what it costs and how long it takes: always a range, with every number it leans on open to change. */
+function Cost({ basis, rev }: { basis: M.Basis; rev: number }) {
+  const [quantity, setQuantity] = useState(() => recall("cost:quantity", 1)), [own, setOwnState] = useState<M.Own>(() => recall("cost:own", {})), [open, setOpen] = useState(false);
+  const [got, setGot] = useState<M.Estimate | null>(null), [error, setError] = useState<string | null>(null);
+  const set = M.setFor(own, basis, M.KEYS), asked = JSON.stringify([basis, quantity, set, rev]);
+  useEffect(() => {
+    let on = true;
+    call<M.Estimate>("making_cost", { basis, quantity, set }).then((e) => { if (on) { setGot(e); setError(null); } }).catch((e) => { if (on) { setGot(null); setError((e as Error).message); } });
+    return () => { on = false; };
+  }, [asked]); // eslint-disable-line
+  const setOwn = (to: M.Own) => { setOwnState(to); keep("cost:own", to); }, put = (a: M.Assume, to: M.Range | null) => setOwn(M.withOwn(own, basis, a.key, to));
+  const time = (h: M.Range) => M.time([h[0] * 60, h[1] * 60]);
+  return (
+    <Section id="make-cost" title="Rough cost" summary={got ? `${M.money(got.each)} each` : undefined}>
+      <dl className="facts"><div><dt>How many</dt><dd><Num label="How many parts" value={quantity} min={1} max={1e6} onKeep={(v) => { const n = Math.round(v); setQuantity(n); keep("cost:quantity", n); }} /></dd></div></dl>
+      {error ? <p className="note" data-bad role="alert">{error}</p> : !got ? <p className="looking" role="status"><Spinner />Adding it up</p> : <>
+        <p className="cost-sum" role="status">{M.money(got.each)}{got.quantity > 1 ? " each" : ""}</p>
+        <p className="note">A guess in US dollars, not a quote. Ask a shop for a price.</p>
+        <dl className="facts">
+          {got.quantity > 1 && <div><dt>All {got.quantity.toLocaleString("en-US")}</dt><dd>{M.money(got.total)}</dd></div>}
+          <div><dt>Work in the shop</dt><dd>{time(got.hours)}</dd></div>
+          {got.lines.map((l) => <div key={l.label}><dt>{l.label}</dt><dd title={l.minutes ? M.time(l.minutes) : undefined}>{M.money(l.money)}</dd></div>)}
+        </dl>
+        <button className="link quiet cost-more" aria-expanded={open} onClick={() => setOpen(!open)}>{open ? "Hide what this assumes" : `What this assumes (${got.assumes.length})`}</button>
+        {open && <>
+          <ul className="assumes">{got.assumes.map((a) => (
+            <li key={a.key}><span>{a.label}</span>
+              <span className="num-with"><Num label={`${a.label}, lowest`} value={a.lo} onKeep={(v) => put(a, [v, Math.max(v, a.hi)])} /><i>to</i><Num label={`${a.label}, highest`} value={a.hi} onKeep={(v) => put(a, [Math.min(v, a.lo), v])} /></span>
+              <small><span>{a.key === "rate" || a.key === "price" ? "US dollars " : ""}{a.unit}</span>{a.own ? <button className="link quiet" onClick={() => put(a, null)}>Yours. Undo</button> : a.source ? <button className="link quiet" title={a.source} onClick={() => void openUrl(a.source)}>{M.sourceName(a.source)}</button> : <span>our guess</span>}</small></li>
+          ))}</ul>
+          <p className="note">Put in the numbers of your own shop. They are kept for next time.</p>
+        </>}
+        <p className="note">Left out: {got.left_out.map((t) => t.charAt(0).toLowerCase() + t.slice(1)).join("; ")}.</p>
+      </>}
+    </Section>
   );
 }

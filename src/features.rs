@@ -48,6 +48,8 @@ pub struct Extra {
     /// How often the person's own materials had been changed when it was made.
     #[serde(skip)]
     pub stuff: usize,
+    /// Which parts are sheet metal, and which are frames.
+    pub work: crate::sheet::Work,
     #[serde(skip)]
     pub(super) mates: Vec<Mate>,
 }
