@@ -2,7 +2,8 @@
 //!
 //! How it works:
 //! - D3Q19 lattice, regularised collision, force on the body by momentum
-//!   exchange.
+//!   exchange. The grids around the body's own keep the third-order terms of
+//!   the collision, or the wind in them grows uneven by itself (`third`).
 //! - Turbulence above Reynolds number 500: Smagorinsky's eddy viscosity in
 //!   the open flow, and in the cells that touch the body the WALE model with
 //!   a quarter of Smagorinsky's left on (see `WALE`).
@@ -47,40 +48,41 @@
 //! How far to trust it, measured with this code by the ignored tests in
 //! `tests/cfd.rs` and `tests/cfd_validation.rs` (air; coefficients on the
 //! frontal area unless said; "before" is with the wall model as it was before
-//! the wall slid freely, and without it where passages have patches):
+//! the wall slid freely, without it where passages have patches, and in a wind
+//! that grew uneven by itself):
 //!
 //! | Case | Cells | Before | Here | Reference |
 //! |------|-------|--------|------|-----------|
 //! | Sphere, Re 10, drag | 24 | 4.36 | 4.36 | 4.15 |
 //! | Sphere, Re 100, drag | 24 | 1.11 | 1.11 | 1.09 |
 //! | Sphere, Re 1000, drag | 32 | 0.56 | 0.56 | 0.47 |
-//! | Sphere, Re 10,000, drag | 40 | 0.45 | 0.45 | 0.41 |
-//! | Sphere, Re 100,000, drag | 40 | 0.46 | 0.46 | 0.47 |
-//! | Sphere, Re 300,000, drag | 40 | 0.46 | 0.45 | 0.1 to 0.4 |
+//! | Sphere, Re 10,000, drag | 40 | 0.45 | 0.46 | 0.41 |
+//! | Sphere, Re 100,000, drag | 40 | 0.46 | 0.45 | 0.47 |
+//! | Sphere, Re 300,000, drag | 40 | 0.46 | 0.44 | 0.1 to 0.4 |
 //! | Sphere, Re 500,000, drag | 40 | 0.33 | 0.09 | about 0.1 |
-//! | Sphere, Re 1,000,000, drag | 40 | 0.37 | 0.09 | about 0.13 |
-//! | Cube, face on, drag | 30 | 0.97 | 1.03 | 1.05 |
-//! | Cube on the floor, drag | 40 | 1.22 | 1.07 | 1.05 |
-//! | Square plate, face on, drag | 30 | 1.05 | 1.04 | 1.17 |
+//! | Sphere, Re 1,000,000, drag | 40 | 0.37 | 0.10 | about 0.13 |
+//! | Cube, face on, drag | 30 | 0.97 | 1.00 | 1.05 |
+//! | Cube on the floor, drag | 40 | 1.22 | 1.09 | 1.05 |
+//! | Square plate, face on, drag | 30 | 1.05 | 1.02 | 1.17 |
 //! | Cylinder 5 diameters long, Re 88,000, drag | 100 | 0.75 | 0.78 | 0.74 |
 //! | Cylinder 8 diameters long, Re 150, Strouhal | 80 | 0.12 | 0.12 | 0.13 to 0.18 |
-//! | Spheroid 4 to 1, nose on, drag | 96 | 0.11 | 0.08 | about 0.1 |
+//! | Spheroid 4 to 1, nose on, drag | 96 | 0.11 | 0.06 | about 0.1 |
 //! | Flat plate, Re 660,000, friction (planform) | 100 | 0.0044 | 0.0039 | 0.0045 |
 //! | Ahmed body, 25 degree slant, drag | 96 | 0.40 | 0.32 | 0.285 to 0.30 |
-//! | Ahmed body, 35 degree slant, drag | 96 | 0.40 | 0.36 | 0.26 |
-//! | Ahmed body, square back, drag | 96 | 0.41 | 0.35 | 0.25 |
-//! | NACA 0012, 80 x 120 mm, 0, 4, 8 deg, lift (planform) | 120 | 0.03, 0.15, 0.28 | 0.04, 0.18, 0.38 | 0, 0.15, 0.29 |
-//! | The same, drag | 120 | 0.026, 0.033, 0.058 | 0.002, 0.014, 0.037 | 0.015, 0.020, 0.035 |
-//! | NACA 2412, the same, lift | 120 | 0.06, 0.15, 0.33 | 0.15, 0.31, 0.47 | 0.08, 0.22, 0.37 |
-//! | The same, drag | 120 | 0.030, 0.036, 0.074 | 0.016, 0.022, 0.048 | 0.016, 0.027, 0.047 |
-//! | Wing 22% thick, Re 490,000, 0, 8 deg, lift (planform) | 128 | 0.12, 0.38 | 0.48, 0.93 | 0.54, 0.95 |
-//! | The same, drag | 128 | 0.089, 0.175 | 0.053, 0.153 | 0.065, 0.145 |
-//! | The same 0.33 and 0.17 chords off the road, 4 deg, lift | 128 | 0.39, 0.53 | 0.86, 0.95 | 0.82, 0.92 |
-//! | The same, drag | 128 | 0.165, 0.143 | 0.098, 0.089 | 0.093, 0.087 |
-//! | Body with a diffuser 50 mm off the road, lift | 60 | -0.87 | -0.69 | -0.73 |
+//! | Ahmed body, 35 degree slant, drag | 96 | 0.40 | 0.35 | 0.26 |
+//! | Ahmed body, square back, drag | 96 | 0.41 | 0.33 | 0.25 |
+//! | NACA 0012, 80 x 120 mm, 0, 4, 8 deg, lift (planform) | 120 | 0.03, 0.15, 0.28 | 0.00, 0.15, 0.34 | 0, 0.15, 0.29 |
+//! | The same, drag | 120 | 0.026, 0.033, 0.058 | 0.003, 0.014, 0.035 | 0.015, 0.020, 0.035 |
+//! | NACA 2412, the same, lift | 120 | 0.06, 0.15, 0.33 | 0.10, 0.27, 0.43 | 0.08, 0.22, 0.37 |
+//! | The same, drag | 120 | 0.030, 0.036, 0.074 | 0.017, 0.022, 0.047 | 0.016, 0.027, 0.047 |
+//! | Wing 22% thick, Re 490,000, 0, 8 deg, lift (planform) | 128 | 0.12, 0.38 | 0.47, 0.91 | 0.54, 0.95 |
+//! | The same, drag | 128 | 0.089, 0.175 | 0.052, 0.152 | 0.065, 0.145 |
+//! | The same 0.33 and 0.17 chords off the road, 4 deg, lift | 128 | 0.39, 0.53 | 0.83, 0.94 | 0.82, 0.92 |
+//! | The same, drag | 128 | 0.165, 0.143 | 0.094, 0.087 | 0.093, 0.087 |
+//! | Body with a diffuser 50 mm off the road, lift | 60 | -0.87 | -0.64 | -0.73 |
 //! | The same, drag | 60 | 0.27 | 0.26 | 0.30 |
-//! | The same 20 mm off the road, lift | 60 | -1.06 | -1.20 | about -1.18 |
-//! | The same, drag | 60 | 0.28 | 0.31 | about 0.35 |
+//! | The same 20 mm off the road, lift | 60 | -1.06 | -1.17 | about -1.18 |
+//! | The same, drag | 60 | 0.28 | 0.29 | about 0.35 |
 //!
 //! Turning parts, without the wall model:
 //!
@@ -103,17 +105,17 @@
 //! - Blunt and sharp-edged bodies: drag within about 15%, and a sphere within
 //!   about 20% at any Reynolds number below its drag crisis.
 //! - Round bodies past the crisis (above 400,000 or so): a sphere's drag
-//!   within the spread of the experiments, 0.08 to 0.2. In the crisis itself
-//!   (250,000 to 400,000) it is 80% too high: the model lets go too early.
-//! - Car shapes: drag 13 to 38% too high. The rounded nose is right now; what
+//!   0.09 to 0.10, where experiments give 0.08 to 0.2. In the crisis itself
+//!   (250,000 to 400,000) it is 80% too high: the model lets go too late.
+//! - Car shapes: drag 12 to 33% too high. The rounded nose is right now; what
 //!   is left is that the pressure behind the body is too low.
-//! - Thin wings: lift about right at no lift, but at an angle about a quarter
-//!   above Helmbold's formula, more than before. Drag at 8 degrees within
-//!   10%, but at no lift nearly nothing instead of 0.015 of the planform: the
-//!   cells push the square tips of a short wing forward by 0.007. Where the
-//!   pressure's part of the drag comes out below nothing it is withheld.
-//! - Thick wings (22%): lift within 10%, drag within 20%, free and near the
-//!   ground.
+//! - Thin wings: lift at 4 and 8 degrees 10% below to 22% above Helmbold's
+//!   formula, most often 15 to 20% above. Drag at 8 degrees within 20%, but
+//!   at no lift 0.003 instead of 0.015 of the planform: the cells push a
+//!   short wing forward by 0.005. Where the pressure's part of the drag
+//!   comes out below nothing it is withheld.
+//! - Thick wings (22%): lift within 13% and drag within 21%, and near the
+//!   ground both within 3%.
 //!
 //! What the error is made of, by changing one thing at a time (Ahmed's body
 //! at 40 to 96 cells, a sphere and a wing):
@@ -124,9 +126,15 @@
 //!   three times as long. The air is hardly slowed by the friction asked for
 //!   (see `wallmodel.rs`), so wakes of slender bodies are too fresh.
 //! - Averaging for four passes instead of one and a half: 4%.
-//! - Collision: third-order terms (Malaspinas 2015) take 5 to 10% off
-//!   slender bodies but put a sphere at 100,000 16% too low, so they are left
-//!   out. Smagorinsky's constant halved or half as much again: 2%, but 13% on
+//! - Collision: without its third-order terms waves some twenty cells long
+//!   grow in perfectly even wind. Lift on a wing at no angle then wandered
+//!   by 0.1 of the planform for as long as a run lasted, and that was half of
+//!   what thin wings lifted too much. With the terms at the body as well,
+//!   thin wings at 160,000 are within 12% of the formula and Ahmed's bodies
+//!   up to 0.01 closer,
+//!   but a sphere at 100,000 is 15% too low and the body with a diffuser 24%
+//!   too low in drag: the wall model's thresholds were picked without them.
+//! - Smagorinsky's constant halved or half as much again: 2%, but 13% on
 //!   the sphere. The lattice speed halved: under 1%.
 //! - The tunnel's walls: half the width changes drag by under 1%.
 //!
@@ -142,7 +150,7 @@
 //! - A gap to the floor of fewer than four cells chokes, and the body is
 //!   lifted by it. Where the budget for finer cells does not reach, the
 //!   report says so and withholds the lift.
-//! - Downforce near the road is within about 10% on the body with a diffuser.
+//! - Downforce near the road is within about 13% on the body with a diffuser.
 //!   A floor with two venturi tunnels gives 2.9 with 60 cells, where it was
 //!   1.97 without the wall model; nobody has measured that shape.
 //! - Fast air: the run is of air that cannot be squeezed. From Mach 0.3 to
@@ -572,9 +580,18 @@ struct Level {
 
 /// Collide B cells: regularised, so only density, momentum and stress survive.
 /// Volume viscosity is set so that the stress's trace relaxes at once, which
-/// damps sound waves and keeps thin fluids stable.
+/// damps sound waves and keeps thin fluids stable. `cubic` is the share of
+/// the third-order terms that go with them (Malaspinas 2015), see
+/// `Level::third`.
 #[inline(always)]
-fn collide(f: &mut [[f32; B]; Q], tau: &[f32; B], u: &mut [[f32; B]; 3], les: &[f32; B]) {
+fn collide(
+    f: &mut [[f32; B]; Q],
+    tau: &[f32; B],
+    u: &mut [[f32; B]; 3],
+    les: &[f32; B],
+    cubic: f32,
+) {
+    let share = 9.0 * cubic;
     for k in 0..B {
         let s = |i: usize| f[i][k] + f[i + 1][k];
         let d = |i: usize| f[i][k] - f[i + 1][k];
@@ -614,21 +631,29 @@ fn collide(f: &mut [[f32; B]; Q], tau: &[f32; B], u: &mut [[f32; B]; 3], les: &[
         let axz = 9.0 * (exz + keep * nxz);
         let ayz = 9.0 * (eyz + keep * nyz);
         let base = dr - (axx + ayy + azz) * (1.0 / 3.0);
+        // Third order, for one speed: xyy and xzz along x, and so on.
+        let (ux, uy, uz) = (jx * inv, jy * inv, jz * inv);
+        let xyy = share * (ux * eyy + keep * (2.0 * uy * nxy + ux * nyy));
+        let xzz = share * (ux * ezz + keep * (2.0 * uz * nxz + ux * nzz));
+        let xxy = share * (uy * exx + keep * (2.0 * ux * nxy + uy * nxx));
+        let yzz = share * (uy * ezz + keep * (2.0 * uz * nyz + uy * nzz));
+        let xxz = share * (uz * exx + keep * (2.0 * ux * nxz + uz * nxx));
+        let yyz = share * (uz * eyy + keep * (2.0 * uy * nyz + uz * nyy));
         let (jx, jy, jz) = (3.0 * jx, 3.0 * jy, 3.0 * jz);
         f[0][k] = W[0] * base;
         let mut put = |i: usize, w: f32, even: f32, odd: f32| {
             f[i][k] = w * (base + even + odd);
             f[i + 1][k] = w * (base + even - odd);
         };
-        put(1, A, axx, jx);
-        put(3, A, ayy, jy);
-        put(5, A, azz, jz);
-        put(7, D, axx + ayy + axy, jx + jy);
-        put(9, D, axx + ayy - axy, jx - jy);
-        put(11, D, axx + azz + axz, jx + jz);
-        put(13, D, axx + azz - axz, jx - jz);
-        put(15, D, ayy + azz + ayz, jy + jz);
-        put(17, D, ayy + azz - ayz, jy - jz);
+        put(1, A, axx, jx - (xyy + xzz));
+        put(3, A, ayy, jy - (xxy + yzz));
+        put(5, A, azz, jz - (xxz + yyz));
+        put(7, D, axx + ayy + axy, (jx + xyy) + (jy + xxy));
+        put(9, D, axx + ayy - axy, (jx + xyy) - (jy + xxy));
+        put(11, D, axx + azz + axz, (jx + xzz) + (jz + xxz));
+        put(13, D, axx + azz - axz, (jx + xzz) - (jz + xxz));
+        put(15, D, ayy + azz + ayz, (jy + yzz) + (jz + yyz));
+        put(17, D, ayy + azz - ayz, (jy + yzz) - (jz + yyz));
     }
 }
 
@@ -651,6 +676,12 @@ fn populations(dr: f32, u: [f32; 3], s: [f32; 6], tau: f32) -> [f32; Q] {
     let axz = 9.0 * (j[0] * u[2] + k * s[4]);
     let ayz = 9.0 * (j[1] * u[2] + k * s[5]);
     let base = dr - (axx + ayy + azz) * (1.0 / 3.0);
+    let third = |a: usize, b: usize, ab: usize| {
+        9.0 * (j[a] * u[b] * u[b] + k * (2.0 * u[b] * s[ab] + u[a] * s[b]))
+    };
+    let (xyy, xzz) = (third(0, 1, 3), third(0, 2, 4));
+    let (xxy, yzz) = (third(1, 0, 3), third(1, 2, 5));
+    let (xxz, yyz) = (third(2, 0, 4), third(2, 1, 5));
     let (jx, jy, jz) = (3.0 * j[0], 3.0 * j[1], 3.0 * j[2]);
     let mut f = [0.0; Q];
     f[0] = W[0] * base;
@@ -658,15 +689,15 @@ fn populations(dr: f32, u: [f32; 3], s: [f32; 6], tau: f32) -> [f32; Q] {
         f[i] = w * (base + even + odd);
         f[i + 1] = w * (base + even - odd);
     };
-    put(1, A, axx, jx);
-    put(3, A, ayy, jy);
-    put(5, A, azz, jz);
-    put(7, D, axx + ayy + axy, jx + jy);
-    put(9, D, axx + ayy - axy, jx - jy);
-    put(11, D, axx + azz + axz, jx + jz);
-    put(13, D, axx + azz - axz, jx - jz);
-    put(15, D, ayy + azz + ayz, jy + jz);
-    put(17, D, ayy + azz - ayz, jy - jz);
+    put(1, A, axx, jx - (xyy + xzz));
+    put(3, A, ayy, jy - (xxy + yzz));
+    put(5, A, azz, jz - (xxz + yyz));
+    put(7, D, axx + ayy + axy, (jx + xyy) + (jy + xxy));
+    put(9, D, axx + ayy - axy, (jx + xyy) - (jy + xxy));
+    put(11, D, axx + azz + axz, (jx + xzz) + (jz + xxz));
+    put(13, D, axx + azz - axz, (jx + xzz) - (jz + xxz));
+    put(15, D, ayy + azz + ayz, (jy + yzz) + (jz + yyz));
+    put(17, D, ayy + azz - ayz, (jy + yzz) - (jz + yyz));
     f
 }
 
@@ -1068,7 +1099,7 @@ impl Level {
                         }
                     }
                 }
-                collide(&mut f, &tau, &mut u, &les);
+                collide(&mut f, &tau, &mut u, &les, self.third());
                 for i in 0..Q {
                     let at = (i * ny + y) * nx + x;
                     out[at..at + B].copy_from_slice(&f[i]);
@@ -1200,6 +1231,18 @@ impl Level {
                 0.0
             };
         }
+    }
+
+    /// Whether collisions here keep their third-order terms: on every grid but
+    /// those that hold the body. Without them waves some twenty cells long
+    /// grow in perfectly even wind, by up to 0.7% a step. On the outer grids,
+    /// where the wind spends thousands of steps, that made it a quarter uneven
+    /// after six passes, and it came at a wing five degrees askew. The grids
+    /// at the body it reaches the body on within a few hundred, and there the
+    /// terms take 15% off a sphere at 100,000 and a tenth off the drag and
+    /// downforce of a body with a diffuser, which were right without.
+    fn third(&self) -> f32 {
+        self.solid.is_empty() as u8 as f32
     }
 
     /// Velocity and change of density of one cell, in lattice units.
@@ -1702,9 +1745,9 @@ fn trust(slender: bool, ground: bool, reynolds: f64, narrow: f64, walled: bool) 
     } else if slender && ground && !walled {
         "How far to trust this: on car shapes near the road, drag came out 60 to 75% higher than experiments, and downforce within about 20%. Use it to compare shapes with care, not as the real figure."
     } else if slender && ground {
-        "How far to trust this: on car shapes near the road, drag came out up to 40% higher than experiments, because the pressure behind the body is too low, and downforce within about 10%. Use it to compare shapes, not as the real figure."
+        "How far to trust this: on car shapes near the road, drag came out 10 to 35% higher than experiments, because the pressure behind the body is too low, and downforce within about 13%. Use it to compare shapes, not as the real figure."
     } else if slender {
-        "How far to trust this: on a wing 22% thick, lift came out within 10% of experiments and drag within 20%. On thin wings lift came out a quarter to 40% above the reference at an angle, and drag within 10% at 8 degrees but up to 0.013 (on the planform area) too low at small angles."
+        "How far to trust this: on a wing 22% thick, lift came out within about 12% of experiments and drag within about 20%. On thin wings lift came out most often 15 to 20% above the reference at an angle, and drag within 20% at 8 degrees but up to 0.012 (on the planform area) too low at small angles."
     } else if narrow > 250_000.0 && !walled {
         "How far to trust this: on sharp-edged blunt bodies drag came out within about 15% of experiments, but on a round body this fast it was about four times too high, because the real air clings on further round the back."
     } else if narrow > 400_000.0 {

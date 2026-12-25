@@ -354,6 +354,47 @@ fn check(name: &str, o: Outcome, drag: f64, loss: f64) {
     assert!(o.loss.abs() < loss, "{name}: loss {}", o.loss);
 }
 
+/// Even wind with a trace of unevenness in it, in a column of cells that
+/// closes on itself: it has to die away. Without the third-order terms of
+/// `collide` it grew two hundredfold here, and in the tunnel until the wind
+/// came at the body five degrees askew.
+#[test]
+fn unevenness_in_the_wind_dies_away() {
+    const TALL: usize = 20;
+    let tau = [0.5 + 3.0 * MIN_VISCOSITY as f32; B];
+    // As askew as the tunnel starts.
+    let wind = [1.0, 0.03, 0.02].map(|v| v * SPEED as f32);
+    let mut now: Vec<[[f32; B]; Q]> = (0..TALL)
+        .map(|z| {
+            let turn = std::f32::consts::TAU * z as f32 / TALL as f32;
+            let trace = 1e-4 * SPEED as f32 * turn.sin();
+            let u = [wind[0] + trace, wind[1] - trace, wind[2]];
+            populations(0.0, u, [0.0; 6], 1.0).map(|v| [v; B])
+        })
+        .collect();
+    let mut u = vec![[[0.0f32; B]; 3]; TALL];
+    for _ in 0..1500 {
+        for (f, u) in now.iter_mut().zip(&mut u) {
+            collide(f, &tau, u, &[0.0; B], 1.0);
+        }
+        let old = now.clone();
+        for (z, f) in now.iter_mut().enumerate() {
+            for (i, v) in f.iter_mut().enumerate() {
+                let from = (z + TALL).wrapping_add_signed(-C[i][2] as isize) % TALL;
+                *v = old[from][i];
+            }
+        }
+    }
+    let off = u
+        .iter()
+        .flat_map(|u| (0..3).map(|a| (u[a][0] - wind[a]).abs() / wind[0]))
+        // What is no longer a number counts as the most.
+        .map(|v| if v.is_finite() { v } else { f32::INFINITY })
+        .fold(0.0f32, f32::max);
+    println!("off by {off:.2e} of the wind");
+    assert!(off < 2e-4, "{off}");
+}
+
 /// The bounds in these tests are where the wall stands, a little widened. The
 /// wall before it, which took steps for friction, gave the plane a loss of
 /// 0.72, the ball a drag of 0.26 and the sharp section one of 0.060.
