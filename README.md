@@ -24,10 +24,12 @@ A 3D model that looks right can still snap, overheat or shake itself apart. Tess
 ## What it does
 
 **Design**
-- Draw and edit parts by hand, or ask an agent. Both work on the same model, and every model is a short script you can read and change.
+- Draw and edit parts by hand, or ask an agent. The agent suggests a change, and you keep all of it, part of it or none. Every model is a short script you can read and change.
 - Sketches held by rules, press and pull, fillets, holes, shells, assemblies with mates, sizes as sliders, and a history you can roll back.
-- 2D drawings with sections, tolerances, GD&T frames and tolerance stack-ups, out to DXF and PDF.
-- Opens STEP, STL and 3MF. Saves STEP, STL and 3MF.
+- A catalogue of screws, nuts, bearings and other bought parts, with a bill of materials.
+- Sheet metal with a flat pattern, and frames with a cut list.
+- A whole workshop drawing from a model in one step, with sections, tolerances, GD&T frames and tolerance stack-ups, out to DXF and PDF.
+- Opens STEP, STL, 3MF, OBJ, DXF, SVG and glTF. Saves STEP, STL and 3MF. A project is one file that keeps every version.
 
 **Test**
 
@@ -40,9 +42,14 @@ A 3D model that looks right can still snap, overheat or shake itself apart. Tess
 | Airflow | How air pushes on it, with propellers and wheels turning |
 | Fast air | Nozzles, ducts and shock waves |
 | Engine | Thrust and fuel estimates for jet engines and ducted fans |
+| Goals | Whether it meets limits you set, such as "holds 50 kg and weighs under 200 g" |
+| Explore | The best of many versions, by weight, strength, cost and more |
+| Shop check | Whether it can be milled, turned, bent or cut, with a rough cost range |
+
+One button puts the results in a report, as a PDF or a web page.
 
 **Print**
-- Built-in slicer with a printability check, and a direct link to Bambu Lab printers.
+- Built-in slicer with tree supports, painted supports and test prints, and a direct link to Bambu Lab printers.
 
 **Agents**
 - Uses the [Claude Code](https://claude.com/claude-code) or Codex you already have installed and signed in to. The agent models the part, runs the tests above and reads the results. Everything else works without one.
@@ -68,13 +75,17 @@ Here is how the wind tunnel compares with published results today, including whe
 
 | Case | Tessel | Published |
 | --- | --- | --- |
-| Cube, face on, drag | 0.97 | 1.05 |
-| Sphere at Reynolds 100,000, drag | 0.46 | 0.47 |
-| Body with a diffuser, 50 mm off the road, downforce | 0.87 | 0.73 |
-| **Car shape (Ahmed body, 25° slant), drag** | **0.45** | **0.285** |
-| **Sphere at Reynolds 1,000,000, drag** | **0.37** | **0.13** |
+| Cube, face on, drag | 1.00 | 1.05 |
+| Sphere at Reynolds 100,000, drag | 0.45 | 0.47 |
+| Sphere at Reynolds 1,000,000, drag | 0.10 | 0.13 |
+| Wing 22% thick at 8°, lift | 0.91 | 0.95 |
+| Body with a diffuser, 50 mm off the road, downforce | 0.64 | 0.73 |
+| Car shape (Ahmed body, 25° slant), drag | 0.32 | 0.285 |
+| **Car shape (Ahmed body, 35° slant), drag** | **0.35** | **0.26** |
+| **Thin wing (NACA 0012) at 8°, lift** | **0.34** | **0.29** |
+| **Thin wing (NACA 0012) at 0°, drag** | **0.003** | **0.015** |
 
-Car shapes, thick wings and smooth round bodies at high speed are the weak spots, and the next thing being worked on. The full table is at the top of [`src/cfd/mod.rs`](src/cfd/mod.rs).
+Thin wings and the air behind car shapes are the weak spots. Lift on a thin wing at an angle mostly reads 15 to 20% high. The full table is at the top of [`src/cfd/mod.rs`](src/cfd/mod.rs).
 
 Other limits worth knowing:
 - The stress check treats a part as solid unless you say how it is printed. Then it gives a range, because how well layers stick differs from print to print.
@@ -143,11 +154,10 @@ Each `param` becomes a slider. The whole language is in [`src/language.md`](src/
 
 ## What comes next
 
-- Requirements that pass or fail, such as "holds 50 kg and weighs under 200 g"
-- Agents that try many versions and show the best trade-offs
-- Checks for milled, turned and sheet metal parts
-- A more accurate wind tunnel
 - Signed downloads for Mac and Windows
+- Better lift on thin wings, and better drag on car shapes
+- Checking the strength figures against real printed parts
+- More than one model open at a time
 
 ## Licence
 
