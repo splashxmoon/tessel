@@ -421,6 +421,16 @@ fn two_filaments_change_over_a_block_and_the_waste_is_told() {
             tool = path.tool;
         }
     }
+    // Without a changer someone does every change, back to the first one too.
+    let one = slice_job(
+        &job,
+        &Settings::default(),
+        machine("Prusa MK4"),
+        &AtomicBool::new(false),
+    )
+    .unwrap();
+    assert_eq!(one.gcode.matches("M600\n").count(), one.summary.changes);
+    assert!(!one.gcode.contains("\nT0\n") && !one.gcode.contains("\nT1\n"));
     // By height, only the layers up to the change need the block.
     let job = Job {
         items: vec![

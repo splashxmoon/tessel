@@ -33,7 +33,7 @@ export async function bin(name: string): Promise<ArrayBuffer> {
 }
 /** Ask where to save or what to open. Null when the person cancels. */
 export const pickSave = (name: string) => shell<string | null>("pick_save", { name });
-export const pickOpen = (kind: "rhai" | "dxf" | "cad" = "rhai") => shell<string | null>("pick_open", { kind });
+export const pickOpen = (kind: "rhai" | "dxf" | "cad" | "settings" = "rhai") => shell<string | null>("pick_open", { kind });
 export const openUrl = (url: string) => shell<null>("open_url", { url });
 /** Show a file in Finder, or open it in the program that owns it. */
 export const reveal = (path: string) => shell<null>("reveal", { path });
@@ -89,8 +89,8 @@ export type Facts = {
   clashes: { a: number; b: number; volume_mm3: number }[]; gaps: [number, number, number][];
   volume_mm3: number; centre: Vec3;
 };
-export type Machine = { name: string; bed: Vec3; bambu: boolean; avoid: [number, number]; closed: boolean; bed_heat: number };
-export type Material = { name: string; density: number; nozzle: number; bed: number };
+export type Machine = { name: string; bed: Vec3; bambu: boolean; avoid: [number, number]; closed: boolean; bed_heat: number; nozzle: number; nozzle_heat: number; speed: number; tools: number; own: boolean };
+export type Material = { name: string; density: number; nozzle: number; bed: number; kind: string; range: [number, number]; own: boolean };
 export type Fix = { label: string; act: "lay" | "spin" | "supports" | "brim" | "scale" | "copies" | "apart" | "petg" | "ask"; value: number };
 export type Issue = { level: "stop" | "warn" | "info" | "ok"; title: string; detail: string; piece: number | null; mark: "overhang" | "thin" | null; fixes: Fix[] };
 export type Check = {
@@ -125,6 +125,8 @@ export type PrinterStatus = {
   online: boolean; state: string; percent: number; minutes_left: number; layer: number; layers: number;
   nozzle: number; nozzle_target: number; bed: number; bed_target: number; file: string; error: string;
   ams: { slot: number; material: string; color: string }[];
+  /** The spool holder's filament, the nozzle in mm (0 unsaid), and seconds since it was heard. */
+  spool: string; nozzle_size: number; heard: number;
 };
 export type PrinterState = {
   printer: { name: string; ip: string; serial: string; model: string; has_code: boolean } | null;
@@ -133,7 +135,9 @@ export type PrinterState = {
   made: [number, number] | null;
 };
 /** `kinds` has minutes and grams per kind of line, in the order of PATH_NAMES. */
-export type SliceSummary = { layers: number; height: number; minutes: number; grams: number; metres: number; kinds: [number, number][] };
+export type SliceSummary = { layers: number; height: number; minutes: number; grams: number; metres: number; kinds: [number, number][];
+  /** Grams of each filament, how often it changes, and the grams that throws away. */
+  tools: number[]; changes: number; waste: number; notes: string[] };
 export type Poll = {
   slice: { running: boolean; error: string | null; summary: SliceSummary | null };
   flow: { running: boolean; progress: number; history: [number, number][]; field: number; report: FlowReport | null; error: string | null; direction: string; /** The parts that turned in the run, and "gpu" when it was a fast preview. */ spinners: Spinner[]; device: string };
@@ -155,7 +159,11 @@ export type Start = {
   version: string; script: string | null; drawing: unknown; prefs: Prefs | null; examples: { name: string; script: string }[];
   language: string; machines: Machine[]; materials: Material[]; slicer: string | null; printer: PrinterState;
 };
-export type SliceSettings = { layer: number; walls: number; infill: number; shells: number; supports: boolean; brim: boolean; speed: number };
+export type SliceSettings = { layer: number; walls: number; infill: number; shells: number; supports: boolean; brim: boolean;
+  /** mm/s, or 0 for the printer's own pace. */
+  speed: number;
+  top: number | null; bottom: number | null; pattern: string; adaptive: boolean; first: number; seam: string; ironing: boolean; thin: boolean;
+  support_style: string; support_angle: number; support_bed_only: boolean; bridge: number; brim_width: number; raft: number; foot: number; xy: number; flow: number };
 export type FlowSettings = { direction: string; speed: number; fluid: string; cells: number; ground: boolean; passes: number };
 export type Prefs = {
   machine: string; material: string; slice: SliceSettings; flow: FlowSettings;
@@ -169,7 +177,9 @@ export type Prefs = {
 };
 export const DEFAULTS: Prefs = {
   machine: "Bambu Lab A1", material: "PLA",
-  slice: { layer: 0.2, walls: 3, infill: 15, shells: 4, supports: false, brim: false, speed: 100 },
+  slice: { layer: 0.2, walls: 3, infill: 15, shells: 4, supports: false, brim: false, speed: 0,
+    top: null, bottom: null, pattern: "lines", adaptive: false, first: 0, seam: "aligned", ironing: false, thin: true,
+    support_style: "normal", support_angle: 50, support_bed_only: false, bridge: 10, brim_width: 5, raft: 0, foot: 0.1, xy: 0, flow: 1 },
   flow: { direction: "+x", speed: 20, fluid: "air", cells: 32, ground: false, passes: 2 },
   account: "", model: "", effort: "high", review: true, web: true, skillsOff: [], price: {},
 };

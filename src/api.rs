@@ -516,6 +516,7 @@ impl App {
                 let c = Arc::new(c);
                 let mut v = plate_json(&p, &c);
                 v["dabs"] = desk::shown(&p, &desk::extras(a)?);
+                v["sheets"] = desk::shared(self, &p, a)?;
                 *lock(&self.plate) = Some((p, c));
                 Ok(v)
             }
@@ -1753,6 +1754,7 @@ fn plate_json(p: &Plate, c: &Check) -> Value {
             json!({
                 "key": b.key, "name": b.name, "colors": b.parts.iter().map(|q| q.1).collect::<Vec<_>>(),
                 "size": on.map(|k| p.pieces[k].size),
+                "parts": b.parts.iter().map(|q| &q.0).collect::<Vec<_>>(),
                 "left": on.map_or(0, |k| p.left[k]),
             })
         })

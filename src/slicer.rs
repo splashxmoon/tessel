@@ -637,7 +637,10 @@ pub fn slice_job(
             }
         });
     }
-    if held.on_model > 0 {
+    let any = [&held.body, &held.tree]
+        .iter()
+        .any(|l| l.iter().flatten().any(|c| !c.is_empty()));
+    if held.on_model > 0 && (any || s.support_bed_only) {
         notes.push(if s.support_bed_only {
             "Some overhangs cannot be reached from the bed, so nothing holds them. Allow supports on the model, or turn the piece.".into()
         } else {

@@ -248,7 +248,12 @@ pub fn sparse(
                 }
             }
         }
-        _ => hatch(step, if layer.is_multiple_of(2) { 45.0 } else { -45.0 }, 0.0, out),
+        _ => hatch(
+            step,
+            if layer.is_multiple_of(2) { 45.0 } else { -45.0 },
+            0.0,
+            out,
+        ),
     }
 }
 

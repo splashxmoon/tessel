@@ -37,8 +37,8 @@ export type Unit = "mm" | "in";
 type Inner = { _rotateLeft(a: number): void; _rotateUp(a: number): void; _pan(x: number, y: number): void; _dollyIn(s: number): void; _updateZoomParameters(x: number, y: number): void };
 type Piece = { mesh: THREE.Mesh<THREE.BufferGeometry, THREE.MeshStandardMaterial>; line: THREE.LineSegments<THREE.BufferGeometry, THREE.LineBasicMaterial>; name: number; print: string; faces: Uint32Array; chains: Uint32Array; snaps?: ReturnType<typeof catches>; tree?: Tree; ink: THREE.Color; grow: { from: { value: number }; to: { value: number } } };
 const ACCENT = new THREE.Color("#ff7a50");
-export const PATH_COLORS = ["#ff8a5c", "#ffc48a", "#6d8dff", "#8fd6c4", "#c9b8f5", "#b9bcc4"];
-export const PATH_NAMES = ["Outer wall", "Inner wall", "Solid fill", "Infill", "Support", "Skirt or brim"];
+export const PATH_COLORS = ["#ff8a5c", "#ffc48a", "#6d8dff", "#8fd6c4", "#c9b8f5", "#b9bcc4", "#ffd400", "#e0559a", "#4c6fff", "#9fb4ff", "#a58df0", "#9a8f86", "#6f747d"];
+export const PATH_NAMES = ["Outer wall", "Inner wall", "Solid fill", "Infill", "Support", "Skirt or brim", "Bridge", "Thin wall", "Top", "Ironing", "Support roof", "Raft", "Purge"];
 
 /** The 3D view. It draws only when something changes, or while air is moving. */
 export class Viewport {
@@ -1297,6 +1297,8 @@ export class Viewport {
 
   // ---- Printing ----
 
+  /** Where each sliced layer ends, mm above the bed. */
+  heights: number[] = [];
   /** Returns the number of layers. */
   setPaths(data: ArrayBuffer | null): number {
     if (this.paths) {
@@ -1314,8 +1316,9 @@ export class Viewport {
     this.pathEnds = new Uint32Array(data.slice(12, 12 + layers * 4));
     const z = new Float32Array(data, 12 + layers * 4, layers);
     const seg = new Float32Array(data, 12 + layers * 8, segs * 5);
-    const tops = new Float32Array(segs * 2);
-    for (let l = 0, i = 0; l < layers; l++) for (; i < this.pathEnds[l]; i++) { tops[i * 2] = z[l]; tops[i * 2 + 1] = l; }
+    this.heights = [...z];
+    const tops = new Float32Array(segs * 3);
+    for (let l = 0, i = 0; l < layers; l++) for (; i < this.pathEnds[l]; i++) { tops[i * 3] = z[l]; tops[i * 3 + 1] = l; tops[i * 3 + 2] = l ? z[l] - z[l - 1] : z[0]; }
     const box = new THREE.BoxGeometry(1, 1, 1);
     const g = new THREE.InstancedBufferGeometry();
     g.index = box.index;
@@ -1324,21 +1327,21 @@ export class Viewport {
     const ib = new THREE.InstancedInterleavedBuffer(seg, 5);
     g.setAttribute("ends", new THREE.InterleavedBufferAttribute(ib, 4, 0));
     g.setAttribute("kind", new THREE.InterleavedBufferAttribute(ib, 1, 4));
-    g.setAttribute("top", new THREE.InstancedBufferAttribute(tops, 2));
+    g.setAttribute("top", new THREE.InstancedBufferAttribute(tops, 3));
     g.instanceCount = segs;
     const mat = new THREE.ShaderMaterial({
       uniforms: {
-        width: { value: width }, thick: { value: layers > 1 ? z[1] - z[0] : z[0] }, last: { value: layers - 1 },
+        width: { value: width }, last: { value: layers - 1 },
         colors: { value: PATH_COLORS.map((c) => new THREE.Color(c).convertLinearToSRGB()) },
       },
-      vertexShader: `attribute vec4 ends; attribute float kind; attribute vec2 top; uniform float width; uniform float thick; uniform float last; uniform vec3 colors[6];
+      vertexShader: `attribute vec4 ends; attribute float kind; attribute vec3 top; uniform float width; uniform float last; uniform vec3 colors[13];
         varying vec3 c; varying vec3 n;
         void main() {
           vec2 d = ends.zw - ends.xy; float l = max(length(d), 1e-4); d /= l; vec2 s = vec2(-d.y, d.x);
           vec2 p = mix(ends.xy, ends.zw, position.x + 0.5) + d * position.x * width * 0.9 + s * position.y * width * 0.94;
           n = normalize(vec3(d * normal.x + s * normal.y, normal.z));
-          c = colors[int(kind + 0.5)] * (top.y > last - 0.5 ? 1.0 : 0.82);
-          gl_Position = projectionMatrix * modelViewMatrix * vec4(p, top.x + (position.z - 0.5) * thick, 1.0);
+          c = colors[int(mod(kind, 16.0) + 0.5)] * (top.y > last - 0.5 ? 1.0 : 0.82);
+          gl_Position = projectionMatrix * modelViewMatrix * vec4(p, top.x + (position.z - 0.5) * top.z, 1.0);
         }`,
       fragmentShader: `varying vec3 c; varying vec3 n; void main() { float l = 0.52 + 0.5 * max(dot(normalize(n), normalize(vec3(-0.45, -0.55, 0.9))), 0.0); gl_FragColor = vec4(c * l, 1.0); }`,
     });

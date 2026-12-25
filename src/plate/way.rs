@@ -190,10 +190,10 @@ fn reasons(w: &Way, steady: bool, short: f64, firm: f64, smooth: f64) -> Vec<Str
     y.push(if w.under < 0.05 {
         "No supports.".into()
     } else {
-        format!("Props under about {:.1} cm³ of air.", w.under)
+        format!("Supports would fill about {:.1} cm³.", w.under)
     });
     y.push(if w.rough < 30.0 {
-        "Smooth: no shallow slopes and no marks from props.".into()
+        "Smooth: no shallow slopes and no marks from supports.".into()
     } else if w.rough < smooth * 1.15 + 20.0 {
         format!(
             "As clean as it gets: {:.1} cm² will show steps or marks.",

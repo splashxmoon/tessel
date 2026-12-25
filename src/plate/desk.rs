@@ -410,6 +410,15 @@ pub fn used(p: &Plate, e: &Extras) -> Vec<usize> {
     u
 }
 
+/// The copies on each plate, for a window that shows one of them; `p` is the
+/// one on show.
+pub fn shared(app: &App, p: &Plate, a: &Value) -> Result<Value, String> {
+    if a["sheet"].as_u64().unwrap_or(0) == 0 {
+        return Ok(json!(sheets(p)));
+    }
+    call(app, "print_sheets", a)
+}
+
 pub fn call(app: &App, name: &str, a: &Value) -> Result<Value, String> {
     let dir = app.dir();
     match name {
@@ -498,7 +507,7 @@ pub fn call(app: &App, name: &str, a: &Value) -> Result<Value, String> {
         "print_spot" => {
             let p = app.plate(a)?;
             let i: usize = arg(a, "piece")?;
-            let q = p.pieces.get(i).ok_or("That piece is gone.")?;
+            let q = (p.pieces.iter().find(|q| q.body == i)).ok_or("That piece is gone.")?;
             let at = q.unplaced(arg(a, "at")?, p.plan.scale);
             Ok(json!({"body": p.bodies[q.body].key, "at": at}))
         }
@@ -534,9 +543,9 @@ pub fn call(app: &App, name: &str, a: &Value) -> Result<Value, String> {
 pub fn shown(p: &Plate, e: &Extras) -> Value {
     let mut out = Vec::new();
     for (i, d) in e.dabs.iter().enumerate() {
-        for (k, q) in p.pieces.iter().enumerate() {
+        for q in &p.pieces {
             if p.bodies[q.body].key == d.body {
-                out.push(json!({"dab": i, "piece": k, "at": q.placed(d.at, p.plan.scale), "r": d.r, "what": d.what}));
+                out.push(json!({"dab": i, "piece": q.body, "at": q.placed(d.at, p.plan.scale), "r": d.r, "what": d.what}));
             }
         }
     }

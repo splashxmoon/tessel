@@ -37,6 +37,7 @@ import { heard, load as loadKeys } from "@/lib/keys";
 import { carryCut } from "@/lib/history";
 import { curves, isCad } from "@/lib/cad";
 import { usePlate } from "@/lib/plate";
+import { older } from "@/lib/printing";
 import type { Folded, HeatReport, Shaken } from "@/components/StressMore";
 import type { Goal } from "@/lib/goals";
 import { askOf, atWork, heatAsk, heldBack, isTest, missing, shakeAsk, SIMS, TESTS, type SimId, type TestId } from "@/lib/sim";
@@ -378,7 +379,7 @@ export function App() {
       });
       // "opus" and "sonnet" still mean 5.5 to Claude Code; a choice saved by those names moves to 5.6.
       const newer: Record<string, string> = { opus: "claude-opus-5-6", sonnet: "claude-sonnet-5-6" };
-      if (s.prefs) setPrefsState({ ...DEFAULTS, ...s.prefs, model: newer[s.prefs.model ?? ""] ?? s.prefs.model ?? DEFAULTS.model, slice: { ...DEFAULTS.slice, ...s.prefs.slice }, flow: { ...DEFAULTS.flow, ...s.prefs.flow } });
+      if (s.prefs) setPrefsState({ ...DEFAULTS, ...s.prefs, model: newer[s.prefs.model ?? ""] ?? s.prefs.model ?? DEFAULTS.model, slice: { ...DEFAULTS.slice, ...older(s.prefs.slice) }, flow: { ...DEFAULTS.flow, ...s.prefs.flow } });
       load(s.script ?? s.examples[0].script, s.script ? "Where you left off" : s.examples[0].name);
       void findAccounts();
       if (s.printer.printer?.has_code) void call("printer_connect", { printer: null }).catch(() => {});
@@ -678,7 +679,7 @@ export function App() {
     const name = path?.split("/").pop()?.replace(/\.\w+$/, "") ?? "model";
     const to = kind === "script" && path && !as ? path : await pickSave(`${name}.${ext}`);
     if (!to) return;
-    await call("save", { path: to, kind, script, ...(mode === "print" && { plan: bed.plan, machine: prefs.machine }) });
+    await call("save", { path: to, kind, script, ...(mode === "print" && bed.ask) });
     if (kind === "script") { setPath(to); setSaved(script); remember(to); }
     // The script is always saved whole; everything else holds what is on show.
     if (cut !== null && kind !== "script" && kind !== "png") return say(`Saved ${to.split("/").pop()}, without the steps that are rolled back. Roll forward to save the whole model.`, true, to);
@@ -732,7 +733,7 @@ export function App() {
   const example = (x: { name: string; script: string }) => { setPath(null); setSaved(null); load(x.script, x.name); };
   const copy = (t: string, what: string) => void navigator.clipboard.writeText(t).then(() => say(`${what} copied`), () => say("Could not copy that.", true));
   const slice = () => attempt(async () => {
-    await call("slice", bed.ask);
+    await call("slice", bed.job);
     live.current.slicing = true;
     bed.began();
     await look();
@@ -1162,7 +1163,7 @@ export function App() {
       {panels.showRight && mode === "print" && making && <MakePanel head={<MakeHead making onMaking={setMaking} />} rev={rev} view={view.current} locked={locked} say={say} onAsk={(t) => { setDraft(t); write(); }} />}
       {panels.showRight && mode === "print" && !making && boot && (
         <PrintPanel head={<MakeHead making={false} onMaking={setMaking} />} bed={bed} prefs={prefs} setPrefs={setPrefs} machines={boot.machines} materials={boot.materials} poll={poll} printer={poll?.printer ?? boot.printer}
-          slicer={boot.slicer} layers={layers} locked={locked} light={(l) => view.current?.plate.light(l)} onSlice={slice} onStop={() => void call("slice_stop")} onExport={save} say={say}
+          slicer={boot.slicer} layers={layers} layer={layer} height={view.current?.heights[layer - 1] ?? 0} unit={unit} locked={locked} light={(l) => view.current?.plate.light(l)} onSlice={slice} onStop={() => void call("slice_stop")} onExport={save} say={say}
           onAsk={(t) => { setDraft(t); write(); }} onOpenInSlicer={() => attempt(() => call("handoff", bed.ask))} />
       )}
       {panels.showRight && mode === "flow" && swift && (
@@ -1209,7 +1210,7 @@ export function App() {
       <div className="tools" data-flat={flat || undefined}>
         {cut !== null && !locked && <div className="float rolled" role="status"><i>{Icons.undo}</i><p><b>Rolled back.</b> {model?.extra.rolled ? `${model.extra.rolled.replace(/^Rolled back: t/, "T").replace(/ out of this model$/, " out")}${mode === "design" ? "" : ", here too"}.` : "The steps below the bar are left out."}</p><Button size="sm" variant="secondary" onClick={() => roll(null)}>Roll forward</Button></div>}
         {locked && poll && <LiveBar poll={poll} name={live.current.name} items={poll.chat.work?.id === poll.chat.id ? items : []} onStop={stop} />}
-        {mode === "print" && !making && layers > 0 && !locked && <LayerBar pieces={bed.solid} setPieces={bed.setSolid} layers={layers} layer={layer} height={poll?.slice.summary?.height ?? prefs.slice.layer} each={each[layer - 1]} setLayer={(n) => { setLayerState(n); view.current?.setLayer(n); }} />}
+        {mode === "print" && !making && layers > 0 && !locked && <LayerBar pieces={bed.solid} setPieces={bed.setSolid} layers={layers} layer={layer} height={view.current?.heights[layer - 1] ?? 0} each={each[layer - 1]} setLayer={(n) => { setLayerState(n); view.current?.setLayer(n); }} />}
         {mode === "design" && !locked && model && (tools.tool ? <ToolBar key={tools.tool.id} t={tools} unit={unit} /> : (tools.chosen || tools.spots.length > 0) && <ChosenBar t={tools} unit={unit} handle={handle} setHandle={setHandle} drag={grab} onAsk={write} view={view.current} onCut={cutAt} />)}
         {mode === "design" && sel.length > 0 && !tools.owns && !locked && model && <PartBar parts={parts} sel={sel} handle={handle} setHandle={setHandle} snap={snap} setSnap={setSnap} unit={unit} drag={grab} view={view.current} locked={locked} color={sel.length === 1 ? model.parts[sel[0]]?.color ?? null : null} />}
         {!flat && <ViewBar eyes={eyes} set={setEyes} onView={(v) => view.current?.view(v, false, v === "iso" && mode === "design" && sel.length === 1 ? sel[0] : -1)} views={viewItems()} adds={null} refs={model?.extra.refs ?? []} across={view.current?.across ?? 100} unit={unit} design={mode === "design"} frame={mode === "design" ? (bar) => <CommandLine t={tools} locked={locked || !model}>{bar}</CommandLine> : undefined} />}

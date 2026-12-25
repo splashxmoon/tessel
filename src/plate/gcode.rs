@@ -258,7 +258,9 @@ pub fn write(
         let _ = writeln!(g, "T{first}");
     }
 
-    let by_itself = |t: usize| t < m.tools as usize;
+    // A printer with one filament needs a person for every change, back to the
+    // first one too; so does a spool beyond those a changer holds.
+    let by_itself = |from: usize, to: usize| m.tools > 1 && from.max(to) < m.tools as usize;
     let mut stops: Vec<Pause> = pauses.to_vec();
     stops.sort_by(|a, b| a.z.total_cmp(&b.z));
     let mut stops = stops.into_iter().peekable();
@@ -354,7 +356,7 @@ pub fn write(
             if p.tool != tool {
                 changes += 1;
                 pull(&mut g, m, &mut pulled, &mut seconds);
-                if by_itself(p.tool) {
+                if by_itself(tool, p.tool) {
                     let _ = writeln!(g, "T{}", p.tool);
                 } else {
                     by_hand += 1;
