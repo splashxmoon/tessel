@@ -8,7 +8,7 @@ use serde::Serialize;
 
 #[path = "mates.rs"]
 pub mod mates;
-use mates::{Free, Hold, Mate};
+use mates::{Free, Hold, Mate, Rest, drag::Tied};
 #[path = "carry.rs"]
 mod carry;
 #[path = "holes.rs"]
@@ -61,8 +61,15 @@ pub struct Extra {
     /// Every thread the script made, whether or not it is still there.
     #[serde(skip)]
     pub(super) marks: Vec<holes::Thread>,
+    /// What is bought, noted, grouped, and in which order it goes together.
+    pub kept: words::Kept,
     #[serde(skip)]
     pub(super) mates: Vec<Mate>,
+    #[serde(skip)]
+    pub(super) rests: Vec<Rest>,
+    /// The mates as solved, to drag parts within them.
+    #[serde(skip)]
+    pub tied: Option<Arc<Tied>>,
 }
 
 /// The mark on the name of something that is still being made.
@@ -171,8 +178,11 @@ pub(super) fn finish(st: &mut State, scope: &Scope, src: &str) -> Result<(), Str
     } else {
         mates
     };
-    st.extra.free = mates::place(&mut st.parts, &mates, st.motion.as_ref())?;
+    let rests = std::mem::take(&mut st.extra.rests);
+    (st.extra.free, st.extra.tied) =
+        mates::place(&mut st.parts, &mates, &rests, st.motion.as_ref())?;
     st.extra.threads = holes::standing(st);
+    words::finish(st);
     st.log.extend(st.extra.rolled.clone());
     st.log.extend(NOTES.take());
     Ok(())
@@ -522,9 +532,25 @@ pub(super) fn add(e: &mut Engine, state: &Arc<Mutex<State>>) {
                     [p, n]: [Array; 2],
                     b: &str,
                     [q, m]: [Array; 2],
-                    v: Option<Dynamic>|
+                    v: Option<Dynamic>,
+                    flip: Option<&str>|
           -> Res<()> {
         let hold = Hold::named(kind)?;
+        // The word may stand where a value would.
+        let (v, flip) = match (&v, flip) {
+            (Some(w), None) if w.is_string() => (None, v.as_ref().map(ToString::to_string)),
+            _ => (v, flip.map(String::from)),
+        };
+        if flip.as_ref().is_some_and(|w| w != "flipped") {
+            return err(
+                "the word after a mate is \"flipped\", to put the part in the other way round",
+            );
+        }
+        if flip.is_some() && !hold.flips() {
+            return err(format!(
+                "a {kind} mate cannot be flipped. Coincident and flush are each other's other way round"
+            ));
+        }
         let value = v.as_ref().map(num).transpose()?;
         match (hold, value) {
             (Hold::Distance | Hold::Angle, None) => {
@@ -543,6 +569,7 @@ pub(super) fn add(e: &mut Engine, state: &Arc<Mutex<State>>) {
             b: b.into(),
             at_b: [point(&q)?, direction(&m, "the way a face looks")?],
             value,
+            flipped: flip.is_some(),
             place: c.call_position(),
         });
         Ok(())
@@ -557,7 +584,20 @@ pub(super) fn add(e: &mut Engine, state: &Arc<Mutex<State>>) {
               n: Array,
               b: &str,
               q: Array,
-              m: Array| { one(&c, kind, a, [p, n], b, [q, m], None) },
+              m: Array| { one(&c, kind, a, [p, n], b, [q, m], None, None) },
+    );
+    let two = put.clone();
+    e.register_fn(
+        "mate",
+        move |c: NativeCallContext,
+              kind: &str,
+              a: &str,
+              p: Array,
+              n: Array,
+              b: &str,
+              q: Array,
+              m: Array,
+              v: Dynamic| { two(&c, kind, a, [p, n], b, [q, m], Some(v), None) },
     );
     e.register_fn(
         "mate",
@@ -569,7 +609,24 @@ pub(super) fn add(e: &mut Engine, state: &Arc<Mutex<State>>) {
               b: &str,
               q: Array,
               m: Array,
-              v: Dynamic| { put(&c, kind, a, [p, n], b, [q, m], Some(v)) },
+              v: Dynamic,
+              flip: &str| { put(&c, kind, a, [p, n], b, [q, m], Some(v), Some(flip)) },
+    );
+    let st = state.clone();
+    e.register_fn(
+        "rests_at",
+        move |part: &str, at: Array, turn: Array| -> Res<()> {
+            let (at, t) = (point(&at)?, point(&turn)?);
+            let l = &mut st.lock().unwrap().extra.rests;
+            // The last word counts.
+            l.retain(|r| r.part != part);
+            l.push(Rest {
+                part: part.into(),
+                at,
+                turn: turning(t.x, t.y, t.z),
+            });
+            Ok(())
+        },
     );
 
     // ---- Faces ----

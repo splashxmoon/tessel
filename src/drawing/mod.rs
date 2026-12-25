@@ -6,7 +6,7 @@ mod cut;
 pub(crate) mod fit;
 mod hide;
 mod pins;
-mod table;
+pub mod table;
 mod vec;
 
 pub use cut::{Cut, area};

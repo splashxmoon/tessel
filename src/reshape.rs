@@ -23,7 +23,10 @@ pub enum Form {
 
 /// The face nearest `p` that looks to `n`, and what it is.
 pub fn form(m: &Manifold, p: Vec3, n: Vec3) -> Result<Form, String> {
-    let s = Skin::of(m);
+    form_on(&Skin::of(m), p, n)
+}
+/// The same on a surface that is sorted already.
+pub fn form_on(s: &Skin, p: Vec3, n: Vec3) -> Result<Form, String> {
     let face = s.face_at(p, unit(n))?;
     let tris: Vec<usize> = (0..s.tris.len()).filter(|i| s.face[*i] == face).collect();
     if s.flat[face as usize] {

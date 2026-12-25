@@ -3,11 +3,14 @@
 pub mod agent;
 pub mod api;
 pub mod arrange;
+#[path = "kit/assembly.rs"]
+pub mod assembly;
 pub mod attach;
 pub mod bambu;
 #[cfg(feature = "exact")]
 pub mod brep;
 pub mod calc;
+pub mod catalogue;
 pub mod cfd;
 pub mod chats;
 pub mod compare;

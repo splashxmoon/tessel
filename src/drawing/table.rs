@@ -179,39 +179,25 @@ pub struct Row {
     pub aid: bool,
 }
 
-/// Parts of the same shape and material count together.
+/// One row for what the bill of materials counts as one: parts of the same
+/// shape and material, and bought parts of one kind and size.
 pub fn parts(m: &Model) -> Vec<Row> {
-    let mut rows: Vec<(Row, f64)> = Vec::new();
-    for (i, p) in m.parts.iter().enumerate() {
-        let volume = p.mesh.volume();
-        let area: f64 = (0..p.mesh.tris.len())
-            .map(|t| f64::from(crate::mesh::len(p.mesh.face_normal(t))) / 2.0)
-            .sum();
-        let made = crate::engineering::material(&p.material);
-        let material = made.map_or(p.material.clone(), |m| m.name.to_string());
-        let same = |a: f64, b: f64| (a - b).abs() <= 2e-4 * a.abs().max(b.abs());
-        if let Some((r, _)) = rows
-            .iter_mut()
-            .find(|(r, a)| r.material == material && same(r.volume_mm3, volume) && same(*a, area))
-        {
-            r.quantity += 1;
-            r.parts.push(i);
-            r.names.push(p.name.clone());
-            continue;
-        }
-        rows.push((
-            Row {
-                name: p.name.clone(),
-                parts: vec![i],
-                names: vec![p.name.clone()],
-                quantity: 1,
-                grams: made.map(|m| m.density * volume / 1000.0),
-                material,
-                volume_mm3: volume,
-                aid: p.aid,
+    let row = |r: crate::assembly::Row| {
+        let names: Vec<String> = r.parts.iter().map(|i| m.parts[*i].name.clone()).collect();
+        Row {
+            name: match r.code.as_str() {
+                "" => names[0].clone(),
+                code if r.name.contains(code) => r.name.clone(),
+                code => format!("{}, {code}", r.name),
             },
-            area,
-        ));
-    }
-    rows.into_iter().map(|r| r.0).collect()
+            quantity: r.count,
+            material: r.material,
+            grams: r.grams,
+            volume_mm3: m.parts[r.parts[0]].mesh.volume(),
+            aid: r.kind != "made",
+            parts: r.parts,
+            names,
+        }
+    };
+    crate::assembly::bill(m).into_iter().map(row).collect()
 }

@@ -41,9 +41,14 @@ import { layOut } from "@/lib/flatdraw";
 import { rings } from "@/lib/sizes";
 import { ChosenBar, CommandLine, Ribbon, ToolBar, useTools, type Tools } from "@/components/Tools";
 import { TOOLS } from "@/lib/tools";
+import { Bill } from "@/components/Bill";
+import { Catalogue } from "@/components/Catalogue";
+import { StepsBar } from "@/components/Assembly";
+import { again, from as linkFrom, group, ordered } from "@/lib/assemble";
+import { useAssembly } from "@/lib/useAssembly";
 import { Configs } from "@/components/Configs";
 import { LayerBar, LiveBar, LOOKS, PaintKey, PAINTS, ViewBar, type Eyes } from "@/components/ViewBar";
-import { beside, pivot, UNDONE } from "@/lib/edits";
+import { beside, fresh, pivot, UNDONE } from "@/lib/edits";
 import * as C from "@/lib/configs";
 import { insert } from "@/lib/insert";
 import { heard, load as loadKeys } from "@/lib/keys";
@@ -87,6 +92,8 @@ let body = rounded_box(width, depth, height, 4);
 if hole > 0.0 { body -= cylinder(hole / 2, height + 2).move(0, 0, -1); }
 body
 `;
+/** A way of looking: the camera, and in Design how far the parts were apart and which were hidden, by name. */
+type SavedView = { name: string; cam: Camera; apart?: number; hidden?: string[] };
 const PANELS = { left: 346, right: 326, wide: 460, showLeft: true, showRight: true };
 const EYES: Eyes = { look: "edges", flat: false, sizes: false, measure: false, cut: 1, axis: "y", cutting: false, by: null, paint: "none" };
 const plain = (p: string | null) => p?.split("/").pop()?.replace(/\.(rhai|dxf|step|stp|stl|3mf)$/i, "");
@@ -148,7 +155,7 @@ export function App() {
   const [handle, setHandle] = useState<Handle>("move");
   const [snap, setSnapState] = useState(() => recall("snap", true));
   const [unit, setUnitState] = useState<Unit>(() => recall("unit", "mm"));
-  const [cams, setCams] = useState<{ name: string; cam: Camera }[]>(() => recall("views", []));
+  const [cams, setCams] = useState<SavedView[]>(() => recall("views", []));
   const [menu, setMenu] = useState<{ x: number; y: number; items: DropdownMenuItem[]; label: string } | null>(null);
   /** How far the parts are pulled apart, for looking. */
   const [apart, setApart] = useState(0);
@@ -300,13 +307,13 @@ export function App() {
   const shown = cut === null ? script : script.slice(0, cut), rest = cut === null ? "" : script.slice(cut);
   /** What a tool in hand would make, on screen only. */
   const trying = useRef<{ id: number; busy: boolean; next: (() => void) | null }>({ id: 0, busy: false, next: null });
-  const trial = (made: string, done: (error: string | null) => void) => {
+  const trial = (made: string, done: (error: string | null, made?: ModelInfo) => void) => {
     const id = ++trying.current.id, src = made + rest;
     const run = async () => {
       trying.current.busy = true;
       try {
         const m = await call<ModelInfo>("try", { script: src, ...(rest && { upto: bytes(made) }) }), data = await bin("try");
-        if (id === trying.current.id) { view.current?.setModel(data, m.parts.map((p) => p.color), m.min, m.max, false, true); done(null); }
+        if (id === trying.current.id) { view.current?.setModel(data, m.parts.map((p) => p.color), m.min, m.max, false, true); done(null, m); }
       } catch (e) {
         if (id === trying.current.id && text(e) !== "superseded") { view.current?.endTrial(); done(text(e)); }
       } finally {
@@ -353,12 +360,12 @@ export function App() {
     for (const p of model?.params ?? []) if (base[p.name] !== undefined && base[p.name] !== p.value) if (table && typeof C.valueOf(table, table.active, p.name) === "number") table = C.set(table, table.active, p.name, base[p.name]); else src = (await call<string | null>("bake", { script: src, name: p.name, value: base[p.name], whole: p.whole })) ?? src;
     if (table) src = C.write(src, table);
     // Something else came in meanwhile: that stays, and its sizes go back.
-    if (live.current.script !== from) return void again.current();
+    if (live.current.script !== from) return void relook.current();
     setScript(src);
     build(src, { keep: "Sizes reset", cut: carryCut(from, src, cut) });
   };
-  const again = useRef(reset);
-  again.current = reset;
+  const relook = useRef(reset);
+  relook.current = reset;
   /** A control's change: into the script, built, and kept as a version. */
   const change = (src: string, label: string, pick?: string[], at = carryCut(script, src, cut)) => {
     if (src === script) return;
@@ -789,15 +796,15 @@ export function App() {
   const insertAt = (p: string) => attempt(async () => {
     if (isCad(p)) return setCad({ path: p, into: true });
     if (!/\.rhai$/i.test(p)) throw new Error("Only Tessel models (.rhai) and STEP, STL or 3MF files can be inserted.");
-    await insertScript(await call<string>("open", { path: p }), plain(p) ?? "part");
+    await insertScript(await call<string>("open", { path: p }), plain(p) ?? "part", p);
   });
-  const insertScript = async (other: string, name: string) => {
+  const insertScript = async (other: string, name: string, at = "") => {
     const m = await call<ModelInfo>("try", { script: other }).catch((e) => { throw new Error(`That model does not build, so it was not inserted: ${text(e)}`); });
     const to = beside(model?.min ?? null, model?.max ?? null, m.max[1] - m.min[1]), move = [to[0] - (m.min[0] + m.max[0]) / 2, to[1] - (m.min[1] + m.max[1]) / 2, -m.min[2]].map((v) => Math.round(v)) as [number, number, number];
     // The script may have changed while the other one was built.
     const src = live.current.script, upto = cut === null ? src : shown;
     if (cut !== null && src !== script) throw new Error("The model changed meanwhile. Insert it again.");
-    const r = insert(upto, model?.parts.map((x) => x.name) ?? [], other, name, move);
+    const r = insert(upto, model?.parts.map((x) => x.name) ?? [], other, name, move, at && linkFrom(at, other, move));
     if ("why" in r) throw new Error(r.why);
     if (cut === null) change(r.src, `Inserted ${name}`, r.parts); else shape(r.src, `Inserted ${name}`, r.parts);
     if (r.left.length) say(`Inserted ${name}, without ${r.left.join(" and ")}.`);
@@ -900,23 +907,36 @@ export function App() {
 
   // ---- Changing parts by hand ----
 
-  const edited = useRef(false);
-  const parts = useParts({ script: shown, model, sel, hidden, locked, view: view.current, unit, say, setSel, setHidden: (l) => setHidden(l), setHandle, start: (id) => live.current.tools?.start(id),
+  const edited = useRef(false), catalogue = useRef(false), forParts = useRef((_l: number[]): DropdownMenuItem[] => []);
+  const parts = useParts({ more: (l) => forParts.current(l), moved: (l, d) => asm.moved(l, d), script: shown, model, sel, hidden, locked, view: view.current, unit, say, setSel, setHidden: (l) => setHidden(l), setHandle, start: (id) => live.current.tools?.start(id),
     change: (src, label, pick) => { edited.current = true; shape(src, label, pick); } });
   const tools = useTools({ script: shown, rest, model, rev, sel, hidden, locked, on: mode === "design", view: view.current, unit, snap, handle, change: shape, trial, restore, setSel, say, act: (id) => acts[id]?.(), apart: apart > 0, together: () => setApart(0) });
   live.current.tools = tools;
   const setSnap = (on: boolean) => setSnapState(on);
+  const asm = useAssembly({ model, script: shown, rev, tick, error, on: mode === "design", locked, view: view.current, hidden, path, busy: !!tools.tool || cut !== null || catalogue.current, change: shape, say, together: () => setApart(0) });
+  catalogue.current = asm.shop;
+  // The catalogue takes the clicks while it is open.
+  useEffect(() => { if (asm.shop) { tools.close(); tools.setAim("face"); setSel([]); setApart(0); asm.setDrag(false); setPanels({ showRight: true }); } else if (tools.aim === "face") tools.setAim("part"); }, [asm.shop]); // eslint-disable-line
+  useEffect(() => { if (asm.shop && (tools.tool || locked || mode !== "design" || !panels.showRight)) asm.setShop(false); }, [tools.tool, locked, mode, panels.showRight]); // eslint-disable-line
+  const [grouping, setGrouping] = useState<{ list: number[]; name: string } | null>(null);
+  forParts.current = (list) => {
+    const names = model?.parts.map((p) => p.name) ?? [], one = list.length === 1, groups = model?.extra.kept?.groups ?? [], free = list.every((i) => !groups.some((g) => g.parts.includes(names[i])));
+    return [
+      ...(one ? [{ label: "Use it again", description: "Follows this one when it changes", icon: Icons.layers, disabled: locked, onSelect: () => { const b = view.current?.boxOf(list[0]), r = again(shown, names, list[0], [Math.ceil((b ? b.hi[0] - b.lo[0] : 20) + 5), 0, 0]); if ("why" in r) say(r.why, true); else shape(r.src, `Used ${names[list[0]]} again`, r.parts); } }] : []),
+      ...(!one && names.length > 1 ? [{ label: "Make an assembly", icon: Icons.layers, disabled: locked || !free, description: free ? undefined : "One of them is in one already", onSelect: () => setGrouping({ list, name: fresh("assembly", [...names, ...groups.map((g) => g.name)]) }) }] : []),
+    ];
+  };
   // The handles stand on the chosen parts; a part turns and scales about where it was last moved to.
   useEffect(() => {
     const v = view.current;
     // A tool, a piece, or a face has handles of its own.
     if (!v || (mode === "design" && tools.owns)) return;
-    const ok = mode === "design" && !locked && !apart && sel.length > 0 && sel.every((i) => !hidden.includes(i) && parts.target(i));
+    const ok = mode === "design" && !locked && !apart && !asm.play && !asm.drag && sel.length > 0 && sel.every((i) => !hidden.includes(i) && parts.target(i));
     if (!ok) return v.setHandles(null, null, snap);
     const kind: Handle = sel.length === 1 ? handle : "move", boxes = sel.map((i) => v.boxOf(i)!).filter(Boolean);
     const mid = [0, 1, 2].map((k) => (Math.min(...boxes.map((b) => b.lo[k])) + Math.max(...boxes.map((b) => b.hi[k]))) / 2) as [number, number, number];
     v.setHandles(kind, kind === "move" ? mid : pivot(parts.target(sel[0])!, mid), snap);
-  }, [sel, handle, snap, mode, locked, rev, script, hidden, tick, tools.owns, apart]); // eslint-disable-line
+  }, [sel, handle, snap, mode, locked, rev, script, hidden, tick, tools.owns, apart, !!asm.play, asm.drag]); // eslint-disable-line
   // While a cut waits for its face, the next flat one clicked is it.
   const face = tools.spots.findLast((s) => s.kind === "face" && s.flat);
   const cutAt = () => {
@@ -932,6 +952,7 @@ export function App() {
     if (tools.onHandle(kind, v, done) || !done) return;
     const still = kind === "scale" ? v.every((n) => Math.abs(n - 1) < 1e-4) : v.every((n) => Math.abs(n) < 1e-4);
     edited.current = false;
+    if (!still && kind === "move" && asm.moved(sel, v)) return;
     if (!still) {
       if (kind === "move") parts.move(sel, v);
       else if (kind === "turn") parts.turn(sel[0], v);
@@ -939,6 +960,10 @@ export function App() {
     }
     // Nothing was written: the part goes back where it was.
     if (!edited.current) setTick((t) => t + 1);
+  };
+  const goView = (c: SavedView) => {
+    if (mode === "design") { if (c.apart !== undefined) setApart(c.apart); if (c.hidden) setHidden((model?.parts ?? []).flatMap((p, i) => (c.hidden!.includes(p.name) ? [i] : []))); }
+    view.current?.goTo(c.cam);
   };
   const saveView = () => {
     const cam = view.current?.getCamera();
@@ -948,13 +973,13 @@ export function App() {
     const v = naming, name = v?.name.trim();
     if (!v || !name) return;
     if (v.at === null && cams.length >= 9) say("There is room for nine views, so the oldest is gone.");
-    const n = v.at === null ? [...cams, { name, cam: v.cam }].slice(-9) : cams.map((c, i) => (i === v.at ? { ...c, name } : c));
+    const n = v.at === null ? [...cams, { name, cam: v.cam, ...(mode === "design" && { apart, hidden: hidden.map((i) => model?.parts[i]?.name ?? "") }) }].slice(-9) : cams.map((c, i) => (i === v.at ? { ...c, name } : c));
     setCams(n); keep("views", n); setNaming(null);
   };
   const viewItems = (): DropdownMenuItem[] => [
     ...([["back", "Back", "4"], ["left", "Left", "5"], ["bottom", "From below", "6"]] as const).map(([from, label, shortcut]) => ({ label, shortcut, onSelect: side(from) })),
     { label: "Save this view", icon: Icons.camera, divider: true, onSelect: saveView },
-    ...cams.map((c, i) => ({ label: c.name, shortcut: `⌥${i + 1}`, divider: i === 0, onSelect: () => view.current?.goTo(c.cam) })),
+    ...cams.map((c, i) => ({ label: c.name, shortcut: `⌥${i + 1}`, divider: i === 0, onSelect: () => goView(c) })),
     ...(cams.length ? [{ label: "Change saved views", divider: true, submenu: cams.flatMap((c, i) => [{ label: `Rename ${c.name}`, divider: i > 0, onSelect: () => setNaming({ ...c, at: i }) }, { label: `Forget ${c.name}`, onSelect: () => { const n = cams.filter((_, j) => j !== i); setCams(n); keep("views", n); } }]) }] : []),
   ];
   const spaceItems = (): DropdownMenuItem[] => [
@@ -990,6 +1015,7 @@ export function App() {
     DIST: () => setEyes({ measure: true }), SECTION: () => setEyes({ cutting: !eyes.cutting }), SIZES: () => setEyes({ sizes: !eyes.sizes }),
     ZOOM: () => view.current?.fit(), TOP: side("top"), BOTTOM: side("bottom"), FRONT: side("front"), BACK: side("back"), LEFT: side("left"), RIGHT: side("right"), PERSPECTIVE: () => setEyes({ flat: !eyes.flat }),
     FACES: () => tools.setAim("face"), EDGES: () => tools.setAim("edge"), PIECES: () => tools.setAim("piece"), PARTS: () => tools.setAim("part"), CORNERS: () => tools.setAim("corner"),
+    CATALOGUE: () => model && !locked && asm.setShop(true), BOM: () => model && asm.setBill(true), STEPS: () => ((model?.parts.length ?? 0) > 1 ? void asm.start() : say("There is only one part, so there is nothing to build up.", true)), DRAG: () => (asm.loose ? asm.setDrag(!asm.drag) : say("No mated part here can move.", true)),
     INSERT: insertModel, TABLE: () => setTable(true), KEYS: () => setKeys(true), CLEARANCE: () => openSection("assembly", "There is only one part here."), EXPLODE: () => ((model?.parts.length ?? 0) > 1 ? setApart(apart ? 0 : 0.5) : say("There is only one part, so there is nothing to pull apart.", true)),
     THICKNESS: () => setEyes({ paint: "thickness" }), DRAFTCHECK: () => setEyes({ paint: "draft" }), CURVATURE: () => setEyes({ paint: "curve" }),
     SAVE: () => void save("script"), OPEN: () => void open(), NEW: newPart, EXPORT: () => void save("3mf"), STL: () => void save("stl"), STEP: () => void save("step"), PRINT: () => setMode("print"),
@@ -1105,7 +1131,7 @@ export function App() {
       }
       // ⌥1 to ⌥9: back to a saved view.
       const n = e.altKey && !box && !typing && !board ? +(e.code.match(/^Digit([1-9])$/)?.[1] ?? 0) : 0;
-      if (n && cams[n - 1]) return go(() => view.current?.goTo(cams[n - 1].cam));
+      if (n && cams[n - 1]) return go(() => goView(cams[n - 1]));
       if (box || typing || board) return;
       // Keys of the program a person comes from go before our own.
       const from = pressed(e, mode === "design");
@@ -1135,8 +1161,9 @@ export function App() {
       }
       if (e.altKey) return;
       if (k === "?") return go(() => setKeys(true));
-      if (k === "escape") { if (picking) stressStore.pick(null); else if (eyes.measure) setEyes({ measure: false }); else if (eyes.by === "pick") setEyes({ by: null }); else if (mode !== "design" || !tools.escape()) setPart(-1); return; }
+      if (k === "escape") { if (asm.drag) asm.setDrag(false); else if (picking) stressStore.pick(null); else if (eyes.measure) setEyes({ measure: false }); else if (eyes.by === "pick") setEyes({ by: null }); else if (mode !== "design" || !tools.escape()) setPart(-1); return; }
       const v = view.current, solo: Record<string, () => void> = {
+        ...(mode === "design" && model && !locked && { b: () => asm.setShop(!asm.shop) }),
         f: () => v?.fit(mode === "design" ? part : -1), 1: () => v?.view("front"), 2: () => v?.view("right"), 3: () => v?.view("top"), 4: () => v?.view("back"), 5: () => v?.view("left"), 6: () => v?.view("bottom"),
         m: () => setEyes({ measure: !eyes.measure }), d: () => setEyes({ sizes: !eyes.sizes }), x: () => setEyes({ cutting: !eyes.cutting }), o: () => setEyes({ flat: !eyes.flat }),
         h: () => { if (e.shiftKey) setHidden([]); else if (sel.length) { setHidden([...new Set([...hidden, ...sel])]); setPart(-1); } },
@@ -1178,11 +1205,15 @@ export function App() {
     ] : []),
     { group: "Design tools", label: "Insert a model", icon: Icons.insert, words: "import part assembly place file", off: !model || locked, run: () => { setMode("design"); insertModel(); } },
     { group: "Design tools", label: "Pull the parts apart", icon: Icons.explode, words: "explode exploded view assembly", off: (model?.parts.length ?? 0) < 2, run: () => { setMode("design"); setApart(apart ? 0 : 0.5); } },
+    { group: "Design tools", label: "Catalogue of standard parts", icon: Icons.catalogue, keys: "B", words: "screw bolt nut washer insert bearing motor gear belt spring o-ring extrusion rail hardware library", off: !model || locked, run: () => { setMode("design"); asm.setShop(true); } },
+    { group: "Design tools", label: "Bill of materials", icon: Icons.table, words: "bom parts list order buy csv count weight", off: !model, run: () => { setMode("design"); asm.setBill(true); } },
+    { group: "Design tools", label: "Play the building steps", icon: Icons.play, words: "assembly order instructions animation", off: (model?.parts.length ?? 0) < 2, run: () => { setMode("design"); void asm.start(); } },
+    { group: "Design tools", label: "Drag parts within their mates", icon: Icons.move, words: "move assembly freedom", off: !asm.loose || locked, run: () => { setMode("design"); setApart(0); asm.setDrag(true); } },
     { group: "Design tools", label: "Check clearance", icon: Icons.mate, words: "interference collision clash gap", off: (model?.parts.length ?? 0) < 2, run: () => { setMode("design"); acts.CLEARANCE(); } },
     { group: "Design tools", label: "Configurations", icon: Icons.table, words: "table variants sets sizes equations family", off: !model || locked, run: () => { setMode("design"); setTable(true); } },
     ...PAINTS.map(([p, label]) => ({ group: "View", label: `Colour by: ${label.toLowerCase()}`, icon: Icons.drop, words: "analysis check mould radius wall thin", off: !model, run: () => { setMode("design"); setEyes({ paint: p }); } })),
     { group: "View", label: "Save this view", icon: Icons.camera, words: "camera bookmark", off: mode === "draft", run: saveView },
-    ...cams.map((c, i) => ({ group: "View", label: `Go to ${c.name}`, icon: Icons.camera, keys: `⌥${i + 1}`, run: () => view.current?.goTo(c.cam) })),
+    ...cams.map((c, i) => ({ group: "View", label: `Go to ${c.name}`, icon: Icons.camera, keys: `⌥${i + 1}`, run: () => goView(c) })),
     { group: "View", label: unit === "mm" ? "Show sizes in inches" : "Show sizes in millimetres", icon: Icons.sizes, words: "units imperial metric", run: () => setUnitState(unit === "mm" ? "in" : "mm") },
     { group: "Go to", label: "Draft", icon: Icons.pen, keys: "⌘1", words: "drawing 2d", run: () => setMode("draft") },
     { group: "Go to", label: "Design", icon: Icons.cube, keys: "⌘2", words: "model 3d", run: () => setMode("design") },
@@ -1310,8 +1341,12 @@ export function App() {
         <Edge side="left" width={left} min={290} max={Math.min(560, vw - space.right - 460)} usual={PANELS.left} onWidth={(left, done) => { setSizing(!done); setPanels({ left }, done); }} /></>}
       {panels.showRight && <Edge side="right" width={right} min={wide ? 340 : 298} max={Math.min(760, vw - space.left - 460)} usual={wide ? PANELS.wide : PANELS.right} onWidth={(w, done) => { setSizing(!done); setPanels(wide ? { wide: w } : { right: w }, done); }} />}
 
-      {panels.showRight && mode === "design" && (model || error) && (
-        <DesignPanel tab={tab} setTab={setTab} model={model} check={check} material={prefs.material} density={boot?.materials.find((m) => m.name === prefs.material)?.density ?? 1.24} script={script} shown={shown} cut={cut} onRoll={roll} onHistory={change} onShape={(src, label) => shape(src, label)} apart={apart} setApart={setApart} onInsert={insertModel} onChoose={(l) => { tools.setAim("part"); setSel(l); }} onTable={() => setTable(true)}
+      {panels.showRight && mode === "design" && asm.shop && <Catalogue model={model} script={shown} rev={rev} locked={locked} spot={tools.spots.at(-1) ?? null} onSpot={(s) => tools.setSpots(s ? [s] : [])} beside={beside(model?.min ?? null, model?.max ?? null, 40)} spotAt={(x, y) => view.current?.faceUnder(x, y) ?? null} trial={trial} restore={restore} change={shape} say={say} onClose={() => asm.setShop(false)} />}
+      <Bill open={asm.bill} onClose={() => asm.setBill(false)} model={model} script={shown} rev={rev} name={plain(path) ?? "Model"} locked={locked} onChange={shape} onPick={(l) => { tools.setAim("part"); setSel(l); }} say={say} />
+      {grouping && <Dialog open onOpenChange={(o) => !o && setGrouping(null)} title="Make an assembly" description="It moves and is built as one, and has its own place in the parts list." size="sm" footer={<><Button variant="secondary" onClick={() => setGrouping(null)}>Cancel</Button><Button disabled={!grouping.name.trim() || !!model?.parts.some((p) => p.name === grouping.name.trim())} onClick={() => { shape(group(shown, grouping.name.trim(), grouping.list.map((i) => model!.parts[i].name)), `Made the ${grouping.name.trim()} assembly`); setGrouping(null); }}>Make it</Button></>}>
+        <TextField label="Name" autoFocus value={grouping.name} onChange={(e) => setGrouping({ ...grouping, name: e.target.value })} /></Dialog>}
+      {panels.showRight && mode === "design" && !asm.shop && (model || error) && (
+        <DesignPanel asm={asm} view={view.current} tab={tab} setTab={setTab} model={model} check={check} material={prefs.material} density={boot?.materials.find((m) => m.name === prefs.material)?.density ?? 1.24} script={script} shown={shown} cut={cut} onRoll={roll} onHistory={change} onShape={(src, label) => shape(src, label)} apart={apart} setApart={setApart} onInsert={insertModel} onChoose={(l) => { tools.setAim("part"); setSel(l); }} onTable={() => setTable(true)}
           onUse={(set) => { const t = C.read(script); if (t.ok && t.table) change(C.write(script, { ...t.table, active: set }), `Configuration: ${set}`); else if (!t.ok) say(t.why, true); }} say={say} error={error} locked={locked} language={boot?.language ?? ""} base={base}
           sel={sel} hidden={hidden} onPick={(i, add) => setSelState((l) => (!(add || tools.tool?.need === "parts") ? (l.length === 1 && l[0] === i ? [] : [i]) : l.includes(i) ? l.filter((j) => j !== i) : [...l, i]))} onHidden={setHidden} onHover={(i) => view.current?.light(i)}
           partMenu={(list) => parts.menu(list)} onRename={(i) => parts.setAsk({ kind: "rename", list: [i] })} adds={parts.adds()} onRowMenu={(i, x, y) => live.current.menu(i, x, y)} unit={unit}
@@ -1378,8 +1413,9 @@ export function App() {
         {working && poll && <LiveBar watching={companion.watching} onWatch={flat ? null : (on) => { companion.setWatch(on); if (on && mode !== "design") setMode("design"); }} poll={poll} name={live.current.name} items={poll.chat.work?.id === poll.chat.id ? items : []} onStop={stop} />}
         {mode === "design" && !sketchOn && <SuggestBar s={companion} chat={panels.showLeft} onChat={() => setPanels({ showLeft: true })} />}
         {mode === "print" && !making && layers > 0 && !locked && <LayerBar pieces={bed.solid} setPieces={bed.setSolid} layers={layers} layer={layer} height={poll?.slice.summary?.height ?? prefs.slice.layer} each={each[layer - 1]} setLayer={(n) => { setLayerState(n); view.current?.setLayer(n); }} />}
-        {mode === "design" && !locked && model && (tools.tool ? <ToolBar key={tools.tool.id} t={tools} unit={unit} /> : (tools.chosen || tools.spots.length > 0) && <ChosenBar t={tools} unit={unit} model={model} handle={handle} setHandle={setHandle} drag={grab} onAsk={write} view={view.current} onCut={cutAt} />)}
-        {mode === "design" && sel.length > 0 && !tools.owns && !locked && model && <PartBar parts={parts} sel={sel} handle={handle} setHandle={setHandle} snap={snap} setSnap={setSnap} unit={unit} drag={grab} view={view.current} locked={locked} color={sel.length === 1 ? model.parts[sel[0]]?.color ?? null : null} />}
+        {mode === "design" && asm.play && <StepsBar asm={asm} locked={locked} onKeep={() => shape(ordered(shown, model?.parts.map((p) => p.name) ?? [], asm.play!.plan.steps), "Wrote down the building order")} />}
+        {mode === "design" && !locked && model && !asm.shop && !asm.play && (tools.tool ? <ToolBar key={tools.tool.id} t={tools} unit={unit} /> : (tools.chosen || tools.spots.length > 0) && <ChosenBar t={tools} unit={unit} model={model} handle={handle} setHandle={setHandle} drag={grab} onAsk={write} view={view.current} onCut={cutAt} />)}
+        {mode === "design" && sel.length > 0 && !tools.owns && !locked && model && !asm.play && !asm.drag && <PartBar parts={parts} sel={sel} handle={handle} setHandle={setHandle} snap={snap} setSnap={setSnap} unit={unit} drag={grab} view={view.current} locked={locked} color={sel.length === 1 ? model.parts[sel[0]]?.color ?? null : null} />}
         {!flat && <ViewBar eyes={eyes} set={setEyes} onView={(v) => view.current?.view(v, false, v === "iso" && mode === "design" && sel.length === 1 ? sel[0] : -1)} views={viewItems()} adds={null} refs={model?.extra.refs ?? []} across={view.current?.across ?? 100} unit={unit} design={mode === "design"} frame={mode === "design" ? (bar) => <CommandLine t={tools} locked={locked || !model}>{bar}</CommandLine> : undefined} />}
       </div>
 

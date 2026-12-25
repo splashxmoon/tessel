@@ -32,6 +32,8 @@ mod kit;
 #[path = "sheet/lang.rs"]
 mod sheeted;
 use crate::sheet::kept;
+#[path = "kit/words.rs"]
+pub mod words;
 
 thread_local! {
     /// What a script should hear about without being stopped for it.
@@ -60,6 +62,8 @@ pub struct Solid(
     Option<Arc<Curves>>,
     /// How to make it with true curves, or the step that can't be followed.
     Body,
+    /// The catalogue item it still is, if it was only moved or turned.
+    Option<Arc<words::Stock>>,
 );
 
 /// One marked piece of a script where it ended up in the model.
@@ -102,13 +106,14 @@ impl Solid {
             Arc::new(pieces.collect()),
             curves,
             self.3.placed(lin, [d.x, d.y, d.z]),
+            self.4.as_ref().and_then(|s| s.placed(lin, d)),
         );
         kept::placed(&self.0, &out.0, lin, [d.x, d.y, d.z]);
         Ok(out)
     }
     /// A solid made from this one, its pieces still where they were.
     fn keeps(&self, m: Manifold) -> Res<Solid> {
-        let out = Solid(solid(m)?.0, self.1.clone(), None, Body::default());
+        let out = Solid(solid(m)?.0, self.1.clone(), None, Body::default(), None);
         kept::changed(&self.0, &out.0);
         Ok(out)
     }
@@ -133,7 +138,7 @@ impl Solid {
             ..p.clone()
         });
         let all = self.1.iter().cloned().chain(theirs).take(MOST_PIECES);
-        Ok(Solid(out.0, Arc::new(all.collect()), None, out.3))
+        Ok(Solid(out.0, Arc::new(all.collect()), None, out.3, None))
     }
     /// The same solid with the recipe for its exact shape.
     fn known(mut self, b: Body) -> Solid {
@@ -142,7 +147,7 @@ impl Solid {
     }
     /// A solid of the app's own making, whose mesh can't fail.
     fn made(m: Manifold, b: Body) -> Solid {
-        Solid(Arc::new(m), Arc::default(), None, b)
+        Solid(Arc::new(m), Arc::default(), None, b, None)
     }
     /// The same solid, its exact shape lost at this step.
     fn lost(self, why: &str) -> Solid {
@@ -272,7 +277,13 @@ fn solid(m: Manifold) -> Res<Solid> {
             m.status()
         ));
     }
-    Ok(Solid(Arc::new(m), Arc::default(), None, Body::default()))
+    Ok(Solid(
+        Arc::new(m),
+        Arc::default(),
+        None,
+        Body::default(),
+        None,
+    ))
 }
 fn sketch(c: CrossSection) -> Sketch {
     Sketch(
@@ -363,6 +374,7 @@ fn gather(list: Array, f: impl Fn(&[Manifold]) -> Manifold) -> Res<Solid> {
         Arc::new(pieces.take(MOST_PIECES).collect()),
         None,
         body,
+        None,
     ))
 }
 /// Copies of a solid, each put somewhere else, joined into one.
@@ -1401,6 +1413,7 @@ fn engine(state: Arc<Mutex<State>>, set: HashMap<String, f64>, cancel: Arc<Atomi
     features::add(&mut e, &state);
     sheeted::add(&mut e);
     framed::add(&mut e);
+    words::add(&mut e, &state);
     moving(&mut e, &state);
     must(&mut e, &state);
     crate::calc::add(&mut e);
@@ -1421,7 +1434,7 @@ fn engine(state: Arc<Mutex<State>>, set: HashMap<String, f64>, cancel: Arc<Atomi
             lin: STILL,
             at: [0.0; 3],
         });
-        Dynamic::from(Solid(s.0, Arc::new(all), s.2, s.3))
+        Dynamic::from(Solid(s.0, Arc::new(all), s.2, s.3, s.4))
     });
     e.on_print(move |s| {
         let mut st = state.lock().unwrap();
@@ -1784,6 +1797,15 @@ fn engine(state: Arc<Mutex<State>>, set: HashMap<String, f64>, cancel: Arc<Atomi
         spin(&s, num(&a)?.clamp(1.0, 360.0))
     });
     e
+}
+
+/// Outlines the catalogue makes its parts from.
+pub(crate) fn gear_flat(module: f64, teeth: i64) -> Result<CrossSection, String> {
+    let s = gear(module, teeth).map_err(|e| e.to_string())?;
+    Ok((*s.0).clone())
+}
+pub(crate) fn rounded_flat(w: f64, h: f64, r: f64) -> CrossSection {
+    rounded_mesh(w, h, r)
 }
 
 /// Rounds every corner of a sketch, outside and in.
@@ -2588,24 +2610,6 @@ pub fn build(
     build_upto(src, None, set, cancel)
 }
 
-/// All parts as one solid. Many of them are joined in groups, so that a person can stop it.
-fn joined(all: Vec<Manifold>, stop: &AtomicBool) -> Result<Manifold, String> {
-    if all.len() <= 64 {
-        return Ok(Manifold::batch_boolean(&all, OpType::Add));
-    }
-    let mut left = all;
-    while left.len() > 1 {
-        let mut next = Vec::new();
-        for l in left.chunks(16) {
-            if stop.load(Ordering::Relaxed) {
-                return Err("Script terminated".into());
-            }
-            next.push(Manifold::batch_boolean(l, OpType::Add));
-        }
-        left = next;
-    }
-    Ok(left.remove(0))
-}
 /// The same, rolled back: only the script's first `upto` bytes are built.
 pub fn build_upto(
     src: &str,
@@ -2623,7 +2627,11 @@ pub fn build_upto(
         st.parts[0].2.0.clone()
     } else {
         let all: Vec<_> = st.parts.iter().map(|p| (*p.2.0).clone()).collect();
-        Arc::new(joined(all, &cancel)?)
+        let whole = crate::assembly::whole::together(&all, &cancel);
+        if cancel.load(Ordering::Relaxed) {
+            return Err("Script terminated".into());
+        }
+        Arc::new(whole)
     };
     let solids = st.parts.iter().map(|p| p.2.0.clone()).collect();
     let curves = st.parts.iter().map(|p| p.2.2.clone()).collect();
@@ -2676,7 +2684,10 @@ impl Model {
         }
         let solids: Vec<_> = keep.iter().map(|i| self.solids[*i].clone()).collect();
         let all: Vec<_> = solids.iter().map(|s| (**s).clone()).collect();
-        let whole = Arc::new(Manifold::batch_boolean(&all, OpType::Add));
+        let whole = Arc::new(crate::assembly::whole::together(
+            &all,
+            &AtomicBool::new(false),
+        ));
         Cow::Owned(Model {
             parts: keep.iter().map(|i| self.parts[*i].clone()).collect(),
             solids,

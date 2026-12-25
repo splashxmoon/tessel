@@ -59,13 +59,16 @@ export const bytes = (s: string) => new TextEncoder().encode(s).length;
 export type Vec3 = [number, number, number];
 export type Param = { name: string; value: number; min: number; max: number; whole: boolean };
 /** What the mates leave a part free to do, and where they took it from: turned by `lin`, then moved by `at`. */
-export type Free = { part: string; still: boolean; left: number; ways: string[]; lin: [Vec3, Vec3, Vec3]; at: Vec3 };
+export type Free = { part: string; still: boolean; left: number; ways: string[]; lin: [Vec3, Vec3, Vec3]; at: Vec3; /** The same as motions about `mid`: a shift in mm and a turn in radians. */ moves?: number[][]; mid?: Vec3 };
+/** What the script says about parts beyond their shape: catalogue items by part number, notes, groups and the order of building. */
+export type Kept = { stock: [number, { family: string; size: string; code: string }][]; bought: [string, string][]; remarks: [string, string][]; groups: { name: string; parts: string[] }[]; order: { parts: string[]; say: string }[] };
 export type Reference = { name: string; plane: boolean; p: Vec3; n: Vec3 };
 import type { Thread } from "./sizes";
 export type Extra = {
   refs: Reference[]; table: { active: string; sets: string[] } | null;
   /** Numbers the script works out at its top level, by variable. */
   worked: [string, number][]; free: Free[];
+  kept?: Kept;
   /** Why this is not the whole model, when it was rolled back. */
   rolled: string | null;
   /** Parts that are sheet metal or a frame of bars (lib/sheet.ts). */

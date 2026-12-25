@@ -5,6 +5,7 @@
 import * as E from "./edits.ts";
 import * as P from "./pieces.ts";
 import { steps } from "./history.ts";
+import * as A from "./assemble.ts";
 import { lineOf, unit } from "./measure.ts";
 import { dot, strung, type Spot, type V3 } from "./spots.ts";
 import { SHEET_TOOLS } from "./sheet.ts";
@@ -29,6 +30,8 @@ export type Ctx = {
   all: Box | null; boxOf: (i: number) => Box | null;
   /** The way each chosen face looks in the model as it stands. */
   looks?: V3[];
+  /** Where each chosen edge looks, away from its part. */
+  outs?: V3[];
   /** For a part that mates placed: its box where it was made, and how to tell a way or the part itself there. Faces and edges come told so already. */
   made?: (i: number) => { box: Box; in: P.Within } | null;
 };
@@ -43,6 +46,8 @@ export type Tool = {
   show?: (v: Values) => string[];
   /** Something to pick on top of the part, with these values. */
   also?: (v: Values) => "face" | "edge" | null;
+  /** What a click picks with these values, where that can be chosen. */
+  aim?: (v: Values) => "face" | "edge";
   /** What is still to be picked, in words, for tools that take more than one thing. */
   ask?: (c: Ctx, v: Values) => string | null;
   /** The most faces, edges or corners it takes; one more lets the first go. */
@@ -373,17 +378,21 @@ export const TOOLS: Tool[] = [
   { id: "INTERSECT", short: ["IN"], label: "Overlap", icon: "overlap", about: "Keep only where they overlap", group: "Combine", need: "parts", fields: [], run: (c) => both(c, "overlap", "Overlapped") },
 
   { id: "MATE", short: ["J", "CONSTRAIN", "3DMATE"], label: "Mate", icon: "mate", about: "Put a face of one part to a face of another, and keep it there", group: "Combine", need: "face", most: 2,
-    fields: [{ key: "kind", label: "How", kind: "choice", def: "auto", options: [["auto", "What fits the faces"], ["coincident", "Face to face"], ["flush", "In one plane, same way"], ["concentric", "On one axis"], ["distance", "A distance apart"], ["angle", "At an angle"], ["tangent", "Touching a round face"], ["parallel", "Parallel"], ["perpendicular", "Square to each other"]] }, { key: "d", label: "Apart", kind: "len", def: 5, min: 0 }, { key: "a", label: "Angle", kind: "angle", def: 90, min: 0 }],
-    show: (v) => ["kind", ...(v.kind === "distance" ? ["d"] : v.kind === "angle" ? ["a"] : [])],
-    ask: (c) => (c.names.length < 2 ? "A mate needs two parts, and this model has one" : !c.spots.length ? "Click a face of the part to bring over" : c.spots.length < 2 ? "Click the face it goes to, on another part" : c.spots[0].part === c.spots[1].part ? "Both faces are on one part. Click a face of another part" : null),
+    fields: [{ key: "by", label: "Click", kind: "choice", def: "face", options: [["face", "Faces"], ["edge", "Edges and rims"]] }, { key: "kind", label: "How", kind: "choice", def: "auto", options: [["auto", "What fits the faces"], ["coincident", "Face to face"], ["flush", "In one plane, same way"], ["concentric", "On one axis"], ["distance", "A distance apart"], ["angle", "At an angle"], ["tangent", "Touching a round face"], ["parallel", "Parallel"], ["perpendicular", "Square to each other"], ["seated", "Centred in a mouth"], ["inline", "Along one line"]] }, { key: "d", label: "Apart", kind: "len", def: 5, min: 0 }, { key: "a", label: "Angle", kind: "angle", def: 90, min: 0 }, { key: "way", label: "Way", kind: "choice", def: "", options: [["", "This way"], ["flipped", "Turned round"]] }],
+    show: (v) => ["by", ...(v.kind === "distance" ? ["d"] : v.kind === "angle" ? ["a"] : []), ...(["coincident", "flush", "angle"].includes(String(v.kind)) ? [] : ["way"])],
+    aim: (v) => (v.by === "edge" ? "edge" : "face"),
+    ask: (c, v) => { const it = v.by === "edge" ? "edge or rim" : "face"; return c.names.length < 2 ? "A mate needs two parts, and this model has one" : !c.spots.length ? `Click ${it === "face" ? "a face" : "an edge or rim"} of the part to bring over` : c.spots.length < 2 ? `Click the ${it} it goes to, on another part` : c.spots[0].part === c.spots[1].part ? "Both are on one part. Click another part" : null; },
     run: (c, v) => {
       // A part that is mated already stands the right way round, so faces that look the same way go in one plane.
-      const [a, b] = c.spots, set = c.looks && dot(c.looks[0], c.looks[1]) > 0.99 && new RegExp(`mate\\s*\\(\\s*"\\w+"\\s*,\\s*${JSON.stringify(c.names[a.part] ?? "").replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}`).test(c.src);
-      const kind = v.kind === "auto" ? (a.flat && b.flat ? (set ? "flush" : "coincident") : !a.flat && !b.flat ? "concentric" : "tangent") : String(v.kind);
+      const [a, b] = c.spots, set = !!c.looks && dot(c.looks[0], c.looks[1]) > 0.99 && A.mated(c.src, c.names[a.part] ?? "");
       if (a.part < 0) stop("A plane or an axis cannot be brought over. Click the part's face first, then the plane.");
-      const name = (s: Spot) => (s.part < 0 ? "ground" : c.names[s.part]), q = (x: string) => JSON.stringify(x), value = kind === "distance" ? `, ${E.num(n(v, "d"))}` : kind === "angle" ? `, ${E.num(n(v, "a"))}` : "";
+      const kind = v.kind === "auto" ? A.offers(a, b, set)[0]?.kind ?? stop("These two do not go together. Try two rims, two straight edges, or two faces.") : String(v.kind);
+      const name = (s: Spot) => (s.part < 0 ? "ground" : c.names[s.part]), value = kind === "distance" ? n(v, "d") : kind === "angle" ? n(v, "a") : undefined;
       if ([a, b].some((s) => s.part >= 0 && c.names.filter((x) => x === c.names[s.part]).length > 1)) stop(`Two parts are called "${c.names[a.part]}" or "${name(b)}". Rename one first, so that the mate knows which it means.`);
-      return { src: E.append(c.src, `mate(${q(kind)}, ${q(name(a))}, ${pt(a.p)}, ${dir(a.n)}, ${q(name(b))}, ${pt(b.p)}, ${dir(b.n)}${value});`), label: `Mated ${name(a)} and ${b.part < 0 ? b.key.slice(1) : name(b)}`, pick: [name(a)] };
+      const [p, na] = A.place(a, c.outs?.[0]), to = A.place(b, c.outs?.[1]);
+      // Two mouths look at each other, as a peg looks into its hole.
+      const at: [V3, V3] = [p, kind === "seated" ? (na.map((x) => -x) as V3) : na], flips = !["coincident", "flush", "angle"].includes(kind);
+      return { src: E.append(c.src, A.mate(kind, name(a), at, name(b), to, value, flips && v.way === "flipped")), label: `Mated ${name(a)} and ${b.part < 0 ? b.key.slice(1) : name(b)}`, pick: [name(a)] };
     } },
 
   { id: "MOVE", short: ["M"], label: "Move", icon: "move", about: "Move by exact distances", group: "Arrange", need: "part", fields: [len("x", "X", 10), len("y", "Y", 0), len("z", "Z", 0)],
@@ -524,6 +533,7 @@ export const LOOKS: { id: string; short: string[]; label: string; about: string 
   { id: "UNDO", short: ["U"], label: "Undo", about: "Take the last change back" }, { id: "REDO", short: [], label: "Redo", about: "Put it back" },
   { id: "ERASE", short: ["E", "DEL"], label: "Delete", about: "Delete what is chosen" }, { id: "RENAME", short: ["REN"], label: "Rename", about: "Rename the chosen part" }, { id: "COLOR", short: ["COL"], label: "Colour", about: "Colour the chosen parts" },
   { id: "ALL", short: ["AI_SELALL"], label: "Choose all", about: "Choose every part on show" }, { id: "HIDE", short: ["HIDEOBJECTS"], label: "Hide", about: "Hide the chosen parts" }, { id: "ISOLATE", short: ["ISO"], label: "Show only these", about: "Hide everything else" }, { id: "SHOW", short: ["UNISOLATE"], label: "Show all", about: "Show every part again" },
+  { id: "CATALOGUE", short: ["CAT", "BOLT", "LIBRARY"], label: "Catalogue", about: "Screws, bearings, motors and other standard parts" }, { id: "BOM", short: ["BILL"], label: "Bill of materials", about: "Count what the model is made of" }, { id: "STEPS", short: ["PLAY"], label: "Building steps", about: "Play how it goes together" }, { id: "DRAG", short: ["DR"], label: "Drag parts", about: "Move parts as far as their mates let them" },
   { id: "INSERT", short: ["I", "PLACE"], label: "Insert a model", about: "Bring another Tessel model in as parts of this one" }, { id: "EXPLODE", short: ["X", "3DEXPLODE"], label: "Pull apart", about: "Show the parts away from each other" }, { id: "CLEARANCE", short: ["INTERFERE"], label: "Check clearance", about: "Where parts run into each other or come too close" },
   { id: "TABLE", short: ["CONFIG"], label: "Configurations", about: "Sets of sizes for one model" }, { id: "THICKNESS", short: ["WALL"], label: "Wall thickness", about: "Colour the model by how thick it is" }, { id: "DRAFTCHECK", short: ["DRAFTANGLE"], label: "Draft check", about: "Colour the faces that would stick in a mould" }, { id: "CURVATURE", short: ["CURVE"], label: "Curvature", about: "Colour the model by how tightly it bends" },
   { id: "CORNERS", short: ["CORNER"], label: "Choose corners", about: "Clicks choose corners, middles and centres" }, { id: "KEYS", short: ["SHORTCUTS"], label: "Keyboard shortcuts", about: "See them, or change them" },
