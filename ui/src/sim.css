@@ -38,3 +38,24 @@
 .stations li::before { content: counter(st); width: 14px; color: var(--aui-muted); font-variant-numeric: tabular-nums; }
 .stations span { flex: 1; min-width: 0; }
 .stations small { color: var(--aui-muted); font-variant-numeric: tabular-nums; white-space: nowrap; }
+/* Goals: each with its state in a word, the figure, and how close it is. */
+.goals-sum b { font-size: 22px; font-weight: 600; letter-spacing: -0.02em; line-height: 1.25; }
+.goals-sum b[data-level="bad"] { color: var(--bad); }
+.goals-sum b[data-level="warn"] { color: var(--warn); }
+.goals-sum b[data-level="good"] { color: var(--good); }
+.goals-sum p { color: var(--aui-muted); }
+.goals { margin: 0; padding: 0; list-style: none; }
+.goals > li { display: flex; flex-direction: column; gap: var(--s-2); padding: var(--s-5) 0; border-top: 1px solid var(--aui-border); }
+.goals > li:last-child { padding-bottom: 0; }
+.goals header { display: flex; align-items: flex-start; justify-content: space-between; gap: var(--s-4); }
+.goals header b { min-width: 0; font-weight: 600; overflow-wrap: anywhere; }
+.goals p { color: var(--aui-muted); overflow-wrap: anywhere; }
+.goals .goal-figure { color: var(--aui-ink); font-size: var(--t-4); font-weight: 600; font-variant-numeric: tabular-nums; }
+.goal-mark { flex: none; display: inline-flex; align-items: center; gap: 3px; padding: 1px 7px; border-radius: var(--r-full); background: var(--soft); color: var(--aui-muted); font-size: var(--t-2); font-weight: 600; white-space: nowrap; }
+.goal-mark svg { width: 12px; height: 12px; }
+.goal-mark[data-level="good"] { background: var(--good-soft); color: var(--good); }
+.goal-mark[data-level="warn"] { background: var(--warn-soft); color: var(--warn); }
+.goal-mark[data-level="bad"] { background: var(--bad-soft); color: var(--bad); }
+.goals summary { width: fit-content; color: var(--aui-muted); font-size: var(--t-2); cursor: default; border-radius: var(--r-1, 4px); }
+.goals summary:focus-visible { outline: 2px solid var(--aui-focus); outline-offset: 2px; }
+.goals details ul { margin: var(--s-3) 0 0; padding-left: 16px; list-style: disc; color: var(--aui-muted); font-size: var(--t-2); display: flex; flex-direction: column; gap: var(--s-3); }

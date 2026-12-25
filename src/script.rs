@@ -2,6 +2,7 @@
 //! Scripts are sandboxed (no files, no network) and limited in run time.
 use crate::faces::{self, cross, dot, size, unit};
 use crate::files::{self, Curves};
+use crate::goals::{self, Goal};
 use crate::live;
 use crate::mesh::{Mesh, facets};
 use crate::motion::{self, Drive, Kind, Start};
@@ -10,7 +11,7 @@ use manifold_rust::linalg::{Mat3x4, Vec2, Vec3};
 use manifold_rust::manifold::Manifold;
 use manifold_rust::polygon::triangulate;
 use manifold_rust::types::{Box as Bounds, Error, MeshGL, OpType};
-use rhai::{Array, Dynamic, Engine, EvalAltResult, Position, Scope};
+use rhai::{Array, Dynamic, Engine, EvalAltResult, Map, Position, Scope};
 use std::borrow::Cow;
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -170,6 +171,8 @@ pub struct Model {
     pub log: Vec<String>,
     /// How the parts move, when the script says so.
     pub motion: Option<motion::Setup>,
+    /// What the design must do, from goal().
+    pub goals: Vec<Goal>,
     /// References, configurations, mates, and whether it was rolled back.
     pub extra: features::Extra,
 }
@@ -1086,6 +1089,7 @@ struct State {
     /// Parts named with what they are made of.
     made: Vec<(String, String)>,
     motion: Option<motion::Setup>,
+    goals: Vec<Goal>,
     extra: features::Extra,
 }
 
@@ -1251,6 +1255,16 @@ fn engine(state: Arc<Mutex<State>>, set: HashMap<String, f64>, cancel: Arc<Atomi
             {
                 m.rename(name, to);
             }
+            if !st.parts.iter().any(|p| p.0 == name) {
+                let old = name.to_lowercase();
+                for g in st
+                    .goals
+                    .iter_mut()
+                    .filter(|g| g.part().to_lowercase() == old)
+                {
+                    g.ask["part"] = to.into();
+                }
+            }
             Ok(())
         },
     );
@@ -1276,6 +1290,7 @@ fn engine(state: Arc<Mutex<State>>, set: HashMap<String, f64>, cancel: Arc<Atomi
     });
     features::add(&mut e, &state);
     moving(&mut e, &state);
+    must(&mut e, &state);
     // A mark the app puts around a piece to find it in the model again.
     e.register_fn("keep__", |id: i64, d: Dynamic| -> Dynamic {
         let Some(s) = d.clone().try_cast::<Solid>() else {
@@ -1829,6 +1844,48 @@ fn shaping(e: &mut Engine) {
     });
 }
 
+/// What the design must do. The words are read at once, so that a wrong unit
+/// or setting is an error on its own line.
+fn must(e: &mut Engine, state: &Arc<Mutex<State>>) {
+    let st = state.clone();
+    let add = move |title: &str, text: &str, ask: Option<Map>| -> Res<()> {
+        let ask = ask.map(|m| plain(&Dynamic::from_map(m))).transpose()?;
+        let g = Goal::read(title, text, ask.unwrap_or_default()).or_else(err)?;
+        st.lock().unwrap().goals.push(g);
+        Ok(())
+    };
+    let f = add.clone();
+    e.register_fn("goal", move |text: &str| f("", text, None));
+    let f = add.clone();
+    e.register_fn("goal", move |text: &str, ask: Map| f("", text, Some(ask)));
+    let f = add.clone();
+    e.register_fn("goal", move |title: &str, text: &str| f(title, text, None));
+    e.register_fn("goal", move |title: &str, text: &str, ask: Map| {
+        add(title, text, Some(ask))
+    });
+}
+
+/// A value of the script as JSON.
+fn plain(d: &Dynamic) -> Res<serde_json::Value> {
+    if let Some(m) = d.read_lock::<Map>() {
+        let all = m.iter().map(|(k, v)| Ok((k.to_string(), plain(v)?)));
+        return Ok(serde_json::Value::Object(all.collect::<Res<_>>()?));
+    }
+    if let Some(l) = d.read_lock::<Array>() {
+        return Ok(l.iter().map(plain).collect::<Res<Vec<_>>>()?.into());
+    }
+    if let Ok(b) = d.as_bool() {
+        return Ok(b.into());
+    }
+    if let Ok(i) = d.as_int() {
+        return Ok(i.into());
+    }
+    if let Some(s) = d.read_lock::<rhai::ImmutableString>() {
+        return Ok(s.as_str().into());
+    }
+    num(d).map(Into::into)
+}
+
 /// How parts move: joints, motors, springs, loads and contact, by part name.
 fn moving(e: &mut Engine, state: &Arc<Mutex<State>>) {
     type Say = Arc<dyn Fn(&dyn Fn(&mut motion::Setup)) + Send + Sync>;
@@ -2309,6 +2366,10 @@ fn run(
         let names: Vec<&str> = st.parts.iter().map(|p| p.0.as_str()).collect();
         m.check(&names)?;
     }
+    if st.extra.rolled.is_none() {
+        let names: Vec<&str> = st.parts.iter().map(|p| p.0.as_str()).collect();
+        goals::settle(&mut st.goals, &names, st.motion.is_some())?;
+    }
     Ok(st)
 }
 
@@ -2353,8 +2414,9 @@ pub fn build_upto(
 ) -> Result<Model, String> {
     let mut st = run(src, upto, set, cancel)?;
     if st.extra.rolled.is_some() {
-        // Joints may speak of parts that are not made yet.
+        // Joints and goals may speak of parts that are not made yet.
         st.motion = None;
+        st.goals.clear();
     }
     let whole = if st.parts.len() == 1 {
         st.parts[0].2.0.clone()
@@ -2391,6 +2453,7 @@ pub fn build_upto(
         params: st.params,
         log: st.log,
         motion: st.motion,
+        goals: st.goals,
         extra: st.extra,
     })
 }
@@ -2418,6 +2481,7 @@ impl Model {
             log: self.log.clone(),
             // It may speak of parts that are left out here.
             motion: None,
+            goals: Vec::new(),
             extra: self.extra.clone(),
         })
     }

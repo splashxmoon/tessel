@@ -78,6 +78,19 @@ test("vibration, folding and heat speak plainly and hold back", async () => {
   never(h, "86.4");
 });
 
+test("goals tell their state in words, and an old or unknown one shows no figure", async () => {
+  const goal = { n: 1, title: "Holds 50 kg", limit: "Safety factor 2 or more", part: "arm", test: "stress", state: "pass", close: false, figure: "4.86", why: "2.86 to spare.", notes: ["Held at the back."] };
+  const check = { running: false, progress: 0, doing: "", error: null, rev: 1 }, all = { ...off, goals: [goal], check };
+  says(await draw("GoalsPanel", "GoalsPanel", all), "The goal is met", "Holds 50 kg", "Pass", "Safety factor 2 or more, arm", "4.86", "2.86 to spare.", "About this check", "Check all goals");
+  const h = await draw("GoalsPanel", "GoalsPanel", { ...all, goals: [{ ...goal, state: "stale" }, { ...goal, n: 2, state: "unknown", figure: "", why: "Nobody can tell." }] });
+  says(h, "0 of 2 met", "Out of date", "Unknown", "Ask the agent to meet them");
+  never(h, "4.86", "Pass");
+  const run = await draw("GoalsPanel", "GoalsPanel", { ...all, check: { ...check, running: true, progress: 0.4, doing: "shake" } });
+  says(run, "Finding how it rings", "40%", "Stop");
+  never(run, "Check all goals");
+  says(await draw("GoalsPanel", "GoalsPanel", { ...all, goals: [] }), "Ask the agent to write goals");
+});
+
 test("sample data stays in the tests", () => {
   for (const f of readdirSync(`${root}/src`, { recursive: true }) as string[]) if (/\.tsx?$/.test(f) && !/\.test/.test(f)) assert.ok(!readFileSync(`${root}/src/${f}`, "utf8").includes("samples.test-data"), f);
 });

@@ -17,6 +17,7 @@ pub mod faces;
 pub mod files;
 pub mod flowdata;
 pub mod gas;
+pub mod goals;
 pub mod heat;
 pub mod import;
 pub mod inspect;
