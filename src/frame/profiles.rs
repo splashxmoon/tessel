@@ -116,13 +116,64 @@ const ROUND: [[f64; 3]; 6] = [
     [48.3, 3.2, 3.56],
     [60.3, 3.2, 4.51],
 ];
-/// Height, width, slot opening, slot depth, lip, inner width of the slot, core
-/// bore, corner radius, kg/m.
-const SLOTS: [[f64; 9]; 4] = [
-    [20.0, 20.0, 6.0, 5.5, 1.5, 12.0, 5.5, 1.5, 0.4],
-    [30.0, 30.0, 8.0, 9.0, 2.2, 16.5, 7.3, 2.0, 0.9],
-    [40.0, 40.0, 10.0, 12.5, 6.0, 20.1, 10.0, 3.0, 1.5],
-    [80.0, 40.0, 10.0, 12.5, 6.0, 20.1, 10.0, 3.0, 2.7],
+/// A slotted bar, read off the drawings on pages 2-10 to 2-29 of the catalogue.
+struct Slotted {
+    h: f64,
+    w: f64,
+    r: f64,
+    /// Opening of a slot, and the small step beside it: how wide, how deep.
+    open: f64,
+    step: [f64; 2],
+    lip: f64,
+    /// The slot inside, and its floor.
+    wide: f64,
+    floor: f64,
+    deep: f64,
+    kg_m: f64,
+}
+const SLOT_40: Slotted = Slotted {
+    h: 40.0,
+    w: 40.0,
+    r: 3.0,
+    open: 10.0,
+    step: [0.83, 1.5],
+    lip: 6.0,
+    wide: 20.1,
+    floor: 12.26,
+    deep: 12.5,
+    kg_m: 1.5,
+};
+const SLOTS: [Slotted; 4] = [
+    Slotted {
+        h: 20.0,
+        w: 20.0,
+        r: 1.5,
+        open: 6.0,
+        step: [0.5, 0.5],
+        lip: 1.5,
+        wide: 12.0,
+        floor: 6.94,
+        deep: 5.5,
+        kg_m: 0.4,
+    },
+    Slotted {
+        h: 30.0,
+        w: 30.0,
+        r: 2.0,
+        open: 8.0,
+        step: [0.5, 0.5],
+        lip: 2.2,
+        wide: 16.5,
+        floor: 8.42,
+        deep: 9.0,
+        kg_m: 0.9,
+    },
+    SLOT_40,
+    Slotted {
+        h: 80.0,
+        kg_m: 2.7,
+        ..SLOT_40
+    },
 ];
 
 /// Every size in the tables, for a list to choose from: name, kg/m.
@@ -150,7 +201,7 @@ pub fn all() -> Vec<(String, Family, f64)> {
         l.extend(t.iter().map(|b| (format!("{n} {}", b.0), f, b.1[5])));
     }
     for s in SLOTS {
-        l.push((sized("T-slot", &s[..2]), Family::Slot, s[8]));
+        l.push((sized("T-slot", &[s.h, s.w]), Family::Slot, s.kg_m));
     }
     l
 }
@@ -246,37 +297,84 @@ fn angle(h: f64, w: f64, t: f64, r1: f64, r2: f64) -> CrossSection {
         [-x, y, 0.0],
     ])
 }
-fn slotted([h, w, open, deep, lip, wide, bore, r, _]: [f64; 9]) -> CrossSection {
-    let cell = w;
-    let n = (h / cell).round() as i32;
-    let mut out = block(w, h, r);
+fn slotted(b: &Slotted) -> CrossSection {
+    let (w, h, half) = (b.w, b.h, b.w / 2.0);
+    let n = (h / w).round() as i32;
+    let at = |s: &CrossSection, x: f64, y: f64| s.translate(Vec2::new(x, y));
+    // A slot, its mouth at y = 0, with flanks of 45 degrees down to the floor.
     let slot = {
-        // From the face inwards, narrowing with 45 degree flanks at the foot.
-        let foot = (wide / 2.0 - (deep - lip) / 2.0).max(bore / 2.0);
+        let (o, i, f) = (b.open / 2.0, b.wide / 2.0, b.floor / 2.0);
         let l = [
-            [open / 2.0, 1.0],
-            [open / 2.0, -lip],
-            [wide / 2.0, -lip],
-            [wide / 2.0, -(lip + deep) / 2.0],
-            [foot, -deep],
+            [o + b.step[0], 1.0],
+            [o + b.step[0], -b.step[1]],
+            [o, -b.step[1]],
+            [o, -b.lip],
+            [i, -b.lip],
+            [i, -(b.deep - (i - f))],
+            [f, -b.deep],
         ];
         let mut p: Vec<Vec2> = l.iter().map(|p| Vec2::new(-p[0], p[1])).collect();
         p.extend(l.iter().rev().map(|p| Vec2::new(p[0], p[1])));
         CrossSection::new(vec![p])
     };
+    // The hollow in the core: a bore for a thread, with pockets at its corners.
+    let pockets = |bore: f64, wide: f64, out: f64| {
+        let bar = block(2.0 * out, wide, 0.0);
+        round(bore)
+            .union(&bar.rotate(45.0))
+            .union(&bar.rotate(-45.0))
+    };
+    let core = match w {
+        20.0 => pockets(5.5, 1.46, 3.5),
+        30.0 => pockets(7.3, 2.05, 5.4),
+        _ => {
+            let pads = block(4.0, 20.0, 0.0).union(&block(20.0, 4.0, 0.0));
+            (block(10.96, 10.96, 1.0).difference(&pads)).union(&round(10.0))
+        }
+    };
+    // The hollow in the corner at the top right, from the middle of its cell.
+    let corner = match w {
+        20.0 => None,
+        30.0 => Some(at(&block(4.18, 4.18, 1.0), 11.62, 11.62)),
+        _ => {
+            let arm = at(&block(6.5, 3.0, 1.45), 11.25, 17.0);
+            let end = at(&block(2.0, 3.0, 0.0), 13.5, 17.0);
+            let arm = arm.union(&end);
+            let other = arm.rotate(-90.0).mirror(Vec2::new(0.0, 1.0));
+            Some(at(&round(5.5), 14.5, 14.5).union(&arm).union(&other))
+        }
+    };
+    let mut out = block(w, h, b.r);
     for k in 0..n {
-        let y = (f64::from(k) - f64::from(n - 1) / 2.0) * cell;
-        out = out.difference(&round(bore).translate(Vec2::new(0.0, y)));
+        let y = (f64::from(k) - f64::from(n - 1) / 2.0) * w;
+        out = out.difference(&at(&core, 0.0, y));
         for side in [90.0, -90.0] {
-            let s = slot
-                .translate(Vec2::new(0.0, w / 2.0))
-                .rotate(side)
-                .translate(Vec2::new(0.0, y));
-            out = out.difference(&s);
+            let s = at(&slot, 0.0, half).rotate(side);
+            out = out.difference(&at(&s, 0.0, y));
         }
     }
-    let end = slot.translate(Vec2::new(0.0, h / 2.0));
-    out.difference(&end).difference(&end.rotate(180.0))
+    let up = (h - w) / 2.0;
+    for turn in [0.0, 180.0] {
+        out = out.difference(&at(&slot, 0.0, h / 2.0).rotate(turn));
+        if let Some(c) = &corner {
+            for c in [c.clone(), c.mirror(Vec2::new(1.0, 0.0))] {
+                out = out.difference(&at(&c, 0.0, up).rotate(turn));
+            }
+        }
+    }
+    if n > 1 {
+        // Between two cells of 40: a wide chamber, and a shallow dip outside.
+        let l = [[17.0, 8.0], [10.6, 8.0], [6.1, 12.5]];
+        let mut p: Vec<Vec2> = l.iter().map(|p| Vec2::new(p[0], p[1])).collect();
+        p.extend(l.iter().rev().map(|p| Vec2::new(-p[0], p[1])));
+        p.extend(l.iter().map(|p| Vec2::new(-p[0], -p[1])));
+        p.extend(l.iter().rev().map(|p| Vec2::new(p[0], -p[1])));
+        out = out.difference(&CrossSection::new(vec![p]));
+        for x in [half, -half] {
+            out = out.difference(&at(&block(2.2, 12.0, 0.0), x, 0.0));
+        }
+    }
+    out
 }
 
 const KNOWN: &str = "Write it as \"SHS 40x40x3\", \"RHS 60x40x3\", \"CHS 48.3x3.2\", \"L 50x50x5\", \"UPE 100\", \"IPE 100\", \"HEA 100\", \"T-slot 40x40\", \"flat 40x5\" or \"rod 12\"";
@@ -444,18 +542,19 @@ pub fn find(name: &str) -> Result<Profile, String> {
             let (h, w) = (a.max(b), a.min(b));
             let row = SLOTS
                 .iter()
-                .find(|r| same(&r[..], &[h, w]))
+                .find(|r| same(&[r.h, r.w], &[h, w]))
                 .ok_or_else(|| {
-                    let l: Vec<String> = SLOTS.iter().map(|s| sized("T-slot", &s[..2])).collect();
+                    let l: Vec<String> =
+                        SLOTS.iter().map(|s| sized("T-slot", &[s.h, s.w])).collect();
                     format!("slotted bar comes here as {}", l.join(", "))
                 })?;
             done(
                 sized("T-slot", &[h, w]),
                 Family::Slot,
-                slotted(*row),
+                slotted(row),
                 w,
                 h,
-                Some(row[8]),
+                Some(row.kg_m),
                 ALUMINIUM,
             )
         }
@@ -538,12 +637,14 @@ mod tests {
                 } else {
                     STEEL
                 };
-            // Slotted bar is drawn from its main sizes only.
-            let by = if family == Family::Slot { 0.15 } else { 0.015 };
-            assert!(
-                (own / kg - 1.0).abs() < by,
-                "{name}: drawn {own:.3}, listed {kg}"
-            );
+            // The weights of slotted bar are published to 0.1 kg/m only; the
+            // test below holds their outlines to closer figures.
+            let by = if family == Family::Slot {
+                0.05 + 0.02 * kg
+            } else {
+                0.015 * kg
+            };
+            assert!((own - kg).abs() < by, "{name}: drawn {own:.3}, listed {kg}");
             let b = p.outline.bounds();
             assert!(
                 (b.max.x - p.w / 2.0).abs() < 1e-6 && (b.min.x + p.w / 2.0).abs() < 1e-6,
@@ -553,6 +654,35 @@ mod tests {
                 (b.max.y - p.h / 2.0).abs() < 1e-6 && (b.min.y + p.h / 2.0).abs() < 1e-6,
                 "{name}"
             );
+        }
+    }
+
+    #[test]
+    fn slotted_bar_is_as_stiff_as_its_maker_says() {
+        // Bosch Rexroth MGE 14.0, pages 2-11, 2-16, 2-25 and 2-29: area in
+        // cm2, second moments about x and y in cm4, all to one decimal.
+        for (name, a, ix, iy) in [
+            ("T-slot 20x20", 1.6, 0.7, 0.7),
+            ("T-slot 30x30", 3.1, 2.8, 2.8),
+            ("T-slot 40x40", 5.6, 9.1, 9.1),
+            ("T-slot 80x40", 9.9, 63.4, 17.3),
+        ] {
+            let (mut own, mut x, mut y) = (0.0, 0.0, 0.0);
+            for ring in find(name).unwrap().outline.to_polygons() {
+                for i in 0..ring.len() {
+                    let (p, q) = (ring[i], ring[(i + 1) % ring.len()]);
+                    let c = p.x * q.y - q.x * p.y;
+                    own += c / 2.0 / 1e2;
+                    x += c * (p.y * p.y + p.y * q.y + q.y * q.y) / 12.0 / 1e4;
+                    y += c * (p.x * p.x + p.x * q.x + q.x * q.x) / 12.0 / 1e4;
+                }
+            }
+            for (what, own, says) in [("area", own, a), ("Ix", x, ix), ("Iy", y, iy)] {
+                assert!(
+                    (own - says).abs() < 0.05 + 0.03 * says,
+                    "{name} {what}: drawn {own:.3}, published {says}"
+                );
+            }
         }
     }
 
