@@ -809,8 +809,10 @@ fn stl_text(
 // ---- 3MF ----
 
 /// The files in a zip archive, unpacked one at a time.
-struct Zip<'a> {
+pub(crate) struct Zip<'a> {
     data: &'a [u8],
+    /// Their names as they are written, in order.
+    names: Vec<String>,
     /// Name, method, checksum, packed size, full size, where it starts.
     list: HashMap<String, (u16, u32, usize, usize, usize)>,
     /// How many bytes may still be unpacked, so a small file can't fill memory.
@@ -827,7 +829,8 @@ fn long(d: &[u8], at: usize) -> Option<usize> {
 }
 
 impl<'a> Zip<'a> {
-    fn open(data: &'a [u8]) -> Result<Zip<'a>, String> {
+    /// `most` is how many bytes it may unpack to in all.
+    pub(crate) fn open(data: &'a [u8], most: usize) -> Result<Zip<'a>, String> {
         let cut = || "the archive is damaged or cut short".to_string();
         // The list of contents is at the end, before a comment of up to 64 kB.
         let from = data.len().saturating_sub(65_557);
@@ -840,7 +843,7 @@ impl<'a> Zip<'a> {
         if count == 0xFFFF || at == 0xFFFF_FFFF {
             return Err("it is a zip64 archive, which Tessel can't open".into());
         }
-        let mut list = HashMap::new();
+        let (mut list, mut names) = (HashMap::new(), Vec::new());
         for _ in 0..count {
             let h = data.get(at..).ok_or_else(cut)?;
             if !h.starts_with(b"PK\x01\x02") {
@@ -854,17 +857,24 @@ impl<'a> Zip<'a> {
             let n = s(28)?;
             let name = String::from_utf8_lossy(h.get(46..46 + n).ok_or_else(cut)?);
             let it = (s(10)? as u16, l(16)? as u32, l(20)?, l(24)?, l(42)?);
-            list.insert(key(&name), it);
+            if list.insert(key(&name), it).is_none() {
+                names.push(name.into_owned());
+            }
             at += 46 + n + s(30)? + s(32)?;
         }
         Ok(Zip {
             data,
+            names,
             list,
-            left: MOST_BYTES as usize,
+            left: most,
         })
     }
 
-    fn get(&mut self, name: &str) -> Result<Vec<u8>, String> {
+    pub(crate) fn names(&self) -> Vec<String> {
+        self.names.clone()
+    }
+
+    pub(crate) fn get(&mut self, name: &str) -> Result<Vec<u8>, String> {
         let &(method, sum, packed, full, at) = self
             .list
             .get(&key(name))
@@ -880,26 +890,29 @@ impl<'a> Zip<'a> {
         if full > self.left {
             return Err("it unpacks to more than Tessel can open".into());
         }
-        let out = match method {
-            0 => body.to_vec(),
-            8 => {
-                let mut v = Vec::new();
-                flate2::read::DeflateDecoder::new(body)
-                    .take(full as u64 + 1)
-                    .read_to_end(&mut v)
-                    .map_err(|_| cut())?;
-                v
-            }
-            _ => return Err(format!("{name} is packed in a way Tessel can't read")),
-        };
-        let mut c = flate2::Crc::new();
-        c.update(&out);
-        if out.len() != full || c.sum() != sum {
-            return Err(cut());
+        if !matches!(method, 0 | 8) {
+            return Err(format!("{name} is packed in a way Tessel can't read"));
         }
+        let out = inflate(method, body, full, sum).ok_or_else(cut)?;
         self.left -= full;
         Ok(out)
     }
+}
+
+/// One packed file, if it comes out whole.
+pub(crate) fn inflate(method: u16, body: &[u8], full: usize, sum: u32) -> Option<Vec<u8>> {
+    let mut out = Vec::new();
+    match method {
+        0 => out = body.to_vec(),
+        8 => {
+            let r = flate2::read::DeflateDecoder::new(body);
+            r.take(full as u64 + 1).read_to_end(&mut out).ok()?;
+        }
+        _ => return None,
+    }
+    let mut c = flate2::Crc::new();
+    c.update(&out);
+    (out.len() == full && c.sum() == sum).then_some(out)
 }
 
 /// Names in the archive, compared without case or a leading slash.
@@ -1302,7 +1315,7 @@ fn threemf(
     cancel: &AtomicBool,
     progress: Progress,
 ) -> Result<Import, String> {
-    let mut zip = Zip::open(data)?;
+    let mut zip = Zip::open(data, MOST_BYTES as usize)?;
     // The package says which of its files is the model; it is nearly always this.
     let root = zip
         .get("_rels/.rels")

@@ -22,6 +22,10 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 
+/// Projects, versions and unsaved work.
+#[path = "project/app.rs"]
+mod keeping;
+
 pub const EXAMPLES: &[(&str, &str)] = &[
     ("Phone stand", include_str!("../examples/phone_stand.rhai")),
     (
@@ -172,6 +176,8 @@ pub struct App {
     printer: Mutex<Machine>,
     /// The search through versions.
     explore: explore::Desk,
+    /// The project that is open.
+    desk: Mutex<keeping::Desk>,
 }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -189,10 +195,7 @@ pub(crate) fn renew(m: &Mutex<Arc<AtomicBool>>) -> Arc<AtomicBool> {
 }
 pub(crate) fn write(path: &Path, data: &[u8]) -> Result<(), String> {
     // Whole or not at all: never leave half a project behind.
-    let tmp = path.with_extension("tessel-part");
-    std::fs::write(&tmp, data)
-        .and_then(|_| std::fs::rename(&tmp, path))
-        .map_err(|e| format!("Could not save {}: {e}", path.display()))
+    crate::project::disk::write(path, data)
 }
 
 pub fn describe_check(c: &Check) -> String {
@@ -289,6 +292,7 @@ impl App {
                 ..Default::default()
             }),
             explore: Default::default(),
+            desk: Default::default(),
         })
     }
 
@@ -360,6 +364,7 @@ impl App {
         }
         self.lab.stop_all();
         self.explore.stop_all();
+        self.put_away();
     }
 
     pub fn call(self: &Arc<Self>, name: &str, a: &Value) -> Result<Value, String> {
@@ -389,11 +394,7 @@ impl App {
                 a["prefs"].to_string().as_bytes(),
             )
             .map(|_| Value::Null),
-            "keep_drawing" => write(
-                &self.dir.join("drawing.json"),
-                a["doc"].to_string().as_bytes(),
-            )
-            .map(|_| Value::Null),
+            "keep_drawing" => self.keep_drawing(&a["doc"]),
             "drawn" => {
                 let mut c = lock(&self.chat);
                 if c.draw.as_ref().is_some_and(|d| a["id"] == d.0) {
@@ -411,11 +412,11 @@ impl App {
                 let src: String = arg(a, "script")?;
                 let set: HashMap<String, f64> = arg(a, "set").unwrap_or_default();
                 let stop = renew(&self.build_stop);
-                let m = script::build_upto(&src, upto(a), &set, stop.clone())?;
+                let m = self.ended(script::build_upto(&src, upto(a), &set, stop.clone()))?;
                 if stop.load(Ordering::Relaxed) {
                     return Err("superseded".into());
                 }
-                let _ = write(&self.dir.join("session.rhai"), src.as_bytes());
+                self.built(&src, upto(a), !set.is_empty());
                 let info = model_json(&m);
                 let rev = self.show(m);
                 Ok(json!({"rev": rev, "model": info}))
@@ -624,11 +625,14 @@ impl App {
                 Ok(Value::Null)
             }
             // The whole report, fetched once: "poll" only says there is one.
-            "sim_report" => self.lab.report(&arg::<String>(a, "kind")?),
+            "sim_report" => match self.kept_report(&arg::<String>(a, "kind")?) {
+                Some(r) => Ok(r),
+                None => self.lab.report(&arg::<String>(a, "kind")?),
+            },
             // How each goal stands. "poll" says when to ask again.
             "goals" => {
                 let printing: String = arg::<Option<String>>(a, "material")?.unwrap_or_default();
-                Ok(json!(self.goals.list(&self.model()?, &printing)))
+                Ok(self.kept_goals(json!(self.goals.list(&self.model()?, &printing))))
             }
             "goals_run" => {
                 let printing: String = arg::<Option<String>>(a, "material")?.unwrap_or_default();
@@ -712,6 +716,7 @@ impl App {
             n if n.starts_with("explore_") => {
                 explore::Desk::call(self, |s| &s.explore, App::at_rest, &self.dir, n, a)
             }
+            n if n.starts_with("work_") => self.work(n, a),
             _ => Err(format!("unknown call {name}")),
         }
     }
@@ -721,6 +726,9 @@ impl App {
         if let Some(id) = name.strip_prefix("file:") {
             let p = attach::file(&self.attachments(), id).ok_or("That file is gone.")?;
             return std::fs::read(p).map_err(|e| e.to_string());
+        }
+        if let Some(b) = self.kept_bin(name) {
+            return Ok(b);
         }
         let mut out = Vec::new();
         // "rake:" and its two ends and line count: the lines through it, kept
@@ -1497,7 +1505,9 @@ impl App {
             let now = (self.rev.load(Ordering::SeqCst), lock(&self.model).clone());
             self.lab.poll((now.0, now.1.as_ref()))
         };
-        json!({"slice": slice, "flow": flow, "stress": stress, "sims": sims, "goals": self.goals.poll(), "chat": chat, "printer": self.printer_json(), "explore": self.explore.poll(&self.dir)})
+        let mut all = json!({"slice": slice, "flow": flow, "stress": stress, "sims": sims, "goals": self.goals.poll(), "chat": chat, "printer": self.printer_json(), "explore": self.explore.poll(&self.dir)});
+        self.fill(&mut all);
+        all
     }
 
     fn printer_json(&self) -> Value {

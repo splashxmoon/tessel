@@ -27,6 +27,7 @@ pub mod making;
 pub mod mesh;
 pub mod motion;
 pub mod print;
+pub mod project;
 pub mod raster;
 pub mod script;
 pub mod simulate;

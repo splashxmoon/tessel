@@ -89,7 +89,7 @@ fn fits(name: &str, data: &[u8]) -> bool {
 }
 
 /// The files a script names.
-fn named(src: &str) -> Vec<String> {
+pub(crate) fn named(src: &str) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
     for (i, w) in src.match_indices("import_part") {
         let rest = src[i + w.len()..].trim_start().strip_prefix('(');
@@ -283,6 +283,31 @@ pub fn saved(model: &Path, src: &str) -> Result<(), String> {
         "The model is saved, but without these CAD files, which are missing: {}. Open them again to keep them with it.",
         missing.join(", ")
     ))
+}
+
+/// The copy of a file by the name scripts know it by.
+pub(crate) fn copy(name: &str) -> Option<Vec<u8>> {
+    if name.is_empty() || name != tidy(name) {
+        return None;
+    }
+    let folders = FOLDERS.read().unwrap_or_else(|e| e.into_inner()).clone();
+    let have = |f: &PathBuf| std::fs::read(f.join(name)).ok().filter(|d| fits(name, d));
+    folders.iter().rev().find_map(have)
+}
+/// Takes in the copy that came with a project, if it is what its name says.
+pub(crate) fn bring(dir: &Path, name: &str, data: &[u8]) -> bool {
+    if name.is_empty() || name != tidy(name) || !fits(name, data) {
+        return false;
+    }
+    let to = folder(dir);
+    if std::fs::read(to.join(name)).is_ok_and(|d| d == data) {
+        return true;
+    }
+    let done = std::fs::create_dir_all(&to).is_ok()
+        && crate::project::disk::quick(&to.join(name), data).is_ok();
+    let mut shelf = SHELF.write().unwrap_or_else(|e| e.into_inner());
+    shelf.remove(name);
+    done
 }
 
 /// The calls of the window: open a file, watch or stop that, and take it.

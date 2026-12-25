@@ -117,6 +117,18 @@ impl Lab {
         }
     }
 
+    /// Another project: nothing here is about it.
+    pub fn clear(&self) {
+        for r in &self.0 {
+            crate::api::renew(&r.stop);
+            let mut s = lock(&r.state);
+            *s = State {
+                rev: s.rev,
+                ..Default::default()
+            };
+        }
+    }
+
     /// Whether any test is at work.
     pub fn busy(&self) -> bool {
         self.0.iter().any(|r| lock(&r.state).running)
