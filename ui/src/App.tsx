@@ -280,6 +280,7 @@ export function App() {
   };
   const restore = () => { trying.current.id++; trying.current.next = null; view.current?.endTrial(); };
   const load = useCallback((src: string, label: string) => {
+    proj.hold();
     setScript(src);
     live.current.newBed();
     build(src, { fit: true, keep: label, fresh: true });
@@ -325,6 +326,9 @@ export function App() {
   /** Builds the model up to a step, or all of it. The script stays as it is. */
   const roll = (to: number | null) => { if (to !== cut || error) { setSelState([]); build(script, { cut: to }); } };
   const goTo = (id: string) => {
+    if (!proj.has(id)) return;
+    clearTimeout(typing.current);
+    proj.hold();
     const v = proj.go(id);
     if (!v) return;
     setScript(v.script);

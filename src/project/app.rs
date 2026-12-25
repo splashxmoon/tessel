@@ -591,6 +591,25 @@ impl App {
         let (all, mut lost, mut notes) = (l.all, l.lost, Vec::new());
         let about = entry(&all, "tessel.json");
         let src = all.get("model.rhai").cloned().unwrap_or_default();
+        // The file takes the place of what is here. What no version holds, a
+        // drawing or a script that does not build yet, is set aside first.
+        let doc = entry(&all, "drawing.json");
+        let known = |s: &str| {
+            s.trim().is_empty()
+                || all.get("model.rhai").is_some_and(|b| b == s.as_bytes())
+                || w.versions.iter().any(|v| v.script == s)
+        };
+        if w.unsaved() && (!known(&w.s.script) || (drawn(&w.drawing) && w.drawing != doc)) {
+            let name = format!("{} (not saved)", w.s.name);
+            let mut other = Work::fresh(&self.root(), &name, &w.s.script)?;
+            other.draw(w.drawing.clone())?;
+            other.set(w.settings.clone())?;
+            // It counts as changed from the start, so nothing tidies it away.
+            other.s.first.clear();
+            (other.s.cut, other.s.closed) = (w.s.cut, true);
+            other.keep()?;
+            notes.push("What you had is kept in File, Unsaved work.".into());
+        }
         w.s.script = script_in(src)
             .or_else(|e| {
                 // The model is damaged, but its versions may not be.

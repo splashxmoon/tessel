@@ -190,6 +190,8 @@ export function useWork({ script, cut, say, view }: { script: string; cut: numbe
     void call("work_version", { id: l.id, version: r.made }).catch(failed);
     return r.made.id;
   }, []); // eslint-disable-line
+  /** A script that was not built yet, or does not build, becomes a version before another takes its place. */
+  const hold = () => { const v = V.now(l.tree); if (v && l.script.trim() && v.script !== l.script && !l.tree.list.some((x) => x.script === l.script)) add(l.script, "Unfinished script", null); };
   const go = (id: string) => { const v = V.find(l.tree, id); if (!v || id === l.tree.at) return null; shape(V.goTo(l.tree, id)); return v; };
   const rename = async (id: string, name: string, note: string) => { await call("work_name", { id: l.id, version: id, name, note }); shape(V.change(l.tree, id, { name: name.trim(), note: note.trim() })); void look(); };
   const lose = async (id: string) => { await call("work_lose", { id: l.id, version: id }); shape(V.lose(l.tree, id)); };
@@ -203,7 +205,7 @@ export function useWork({ script, cut, say, view }: { script: string; cut: numbe
   };
 
   return {
-    ...work, dirty, tree, stuck, outside, ask, setAsk, hands, begin, create, open, flush, resume, save, goOn, add, shot, go, rename, lose, tested, touch,
+    ...work, dirty, tree, stuck, outside, ask, setAsk, hands, begin, create, open, flush, resume, save, goOn, add, shot, hold, has: (id: string) => id !== l.tree.at && !!V.find(l.tree, id), go, rename, lose, tested, touch,
     /** Work before it is loaded shows nothing, and is not kept. */
     ready: !!work.id, undo: V.back(tree), redo: V.forward(tree), recent: () => recall<string[]>("recent", []),
   };

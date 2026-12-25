@@ -362,7 +362,15 @@ impl Work {
     }
 
     /// Versions out of a project file, where they still are.
-    pub fn bring(&mut self, v: Version, picture: Option<&[u8]>) -> Result<(), String> {
+    /// A name or a note given here stays when the file has none.
+    pub fn bring(&mut self, mut v: Version, picture: Option<&[u8]>) -> Result<(), String> {
+        if let Some(o) = self.versions.iter().find(|o| o.id == v.id) {
+            for (new, old) in [(&mut v.name, &o.name), (&mut v.note, &o.note)] {
+                if new.is_empty() {
+                    new.clone_from(old);
+                }
+            }
+        }
         let at = |end: &str| self.home.join("versions").join(format!("{}.{end}", v.id));
         let b = serde_json::to_vec(&v).map_err(|e| e.to_string())?;
         disk::quick(&at("json"), &b)?;

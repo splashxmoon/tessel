@@ -219,6 +219,10 @@ fn a_file_that_changes_outside() {
         (&w["script"], &w["dirty"]),
         (&json!("box(7, 7, 7)"), &json!(false))
     );
+    // What they typed is in no version, so it is set aside, not thrown away.
+    let l = call(&a, "work_list", json!({}));
+    assert_eq!(l[0]["name"], "part (not saved)", "{l}");
+    assert!(w["notes"][0].as_str().unwrap().contains("Unsaved work"));
 
     std::fs::remove_file(&f).unwrap();
     assert_eq!(watch()["outside"], "gone");
@@ -720,4 +724,33 @@ fn a_project_goes_into_another_model_with_its_files() {
     std::fs::write(&file, b"PK\x03\x04 nothing").unwrap();
     let e = there.call("work_peek", &json!({"path": file})).unwrap_err();
     assert!(e.contains("cube.tessel did not open"), "{e}");
+}
+
+#[test]
+fn going_back_to_the_file_takes_nothing_away() {
+    let dir = scratch("back");
+    let a = app(&dir.join("app"));
+    let w = start(&a);
+    let (id, f) = (&w["id"], dir.join("part.tessel"));
+    let v = version("a-1", "", 5, "box(1, 1, 1)");
+    call(&a, "work_version", json!({"id": id, "version": v}));
+    save(&a, id, "box(1, 1, 1)", &f);
+
+    // A name given since stays, and as the model is in a version there is
+    // nothing to set aside.
+    let named = json!({"id": id, "version": "a-1", "name": "The good one", "note": "Holds 5 kg"});
+    call(&a, "work_name", named);
+    let w = open(&a, &f, "saved");
+    assert_eq!(w["versions"][0]["name"], "The good one");
+    assert_eq!(w["versions"][0]["note"], "Holds 5 kg");
+    assert_eq!(call(&a, "work_list", json!({})), json!([]));
+
+    // A drawing is in no version.
+    let doc = json!({"ents": [{"k": "line"}], "layers": []});
+    call(&a, "keep_drawing", json!({"doc": doc}));
+    assert!(open(&a, &f, "saved")["drawing"]["ents"].is_null());
+    let l = call(&a, "work_list", json!({}));
+    let other = call(&a, "work_resume", json!({"id": l[0]["id"]}));
+    assert_eq!(other["drawing"], doc);
+    assert_eq!(other["script"], "box(1, 1, 1)");
 }
