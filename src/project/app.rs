@@ -49,9 +49,18 @@ fn stem(p: &Path) -> String {
         .to_string_lossy()
         .into_owned()
 }
-/// The one name of a file, however it was reached.
+/// The one name of a file, however it was reached. One that is not there yet
+/// already has the name it will get, or the first save would be under another
+/// name than the second.
 fn real(p: &Path) -> PathBuf {
-    std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf())
+    let new = || {
+        Some(
+            std::fs::canonicalize(p.parent()?)
+                .ok()?
+                .join(p.file_name()?),
+        )
+    };
+    (std::fs::canonicalize(p).ok().or_else(new)).unwrap_or_else(|| p.to_path_buf())
 }
 /// A test's own number in this run of the program.
 fn number(rev: &Value) -> String {

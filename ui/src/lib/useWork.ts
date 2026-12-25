@@ -153,12 +153,26 @@ export function useWork({ script, cut, say, view }: { script: string; cut: numbe
   /** Whether the file is still what was read from it. */
   const look = useCallback(async () => {
     if (!l.id || !l.path || document.hidden) return;
+    // The core decides by what it was last told.
+    await put();
+    const before = l.script;
     const r = await call<{ id: string; dirty: boolean; outside: "changed" | "gone" | null }>("work_watch").catch(() => null);
     if (!r || r.id !== l.id) return;
     isDirty(r.dirty);
     if (r.outside === "changed" && !r.dirty && !hands.current.locked) {
       const w = await call<Told>("work_open", { path: l.path, how: "saved" }).catch(() => null);
-      if (w && w.id === l.id) { take(w, "Changed outside Tessel"); if (!w.notes?.length) say(`${file(l.path)} was changed outside Tessel, and is loaded again.`); }
+      if (w && w.id === l.id) {
+        // Typed while the file was read: it goes with the versions, as the file takes its place.
+        const typed = l.script !== before && l.script.trim() ? V.add(l.tree, l.script, "Unfinished script", null).made : null;
+        if (typed) {
+          void call("work_version", { id: l.id, version: typed }).catch(failed);
+          w.at ||= w.versions.at(-1)?.id ?? "";
+          w.versions.push(typed);
+          (w.notes ??= []).push(`${file(l.path)} was changed outside Tessel, and is loaded again. What you typed just then is kept in Versions.`);
+        }
+        take(w, "Changed outside Tessel");
+        if (!w.notes?.length) say(`${file(l.path)} was changed outside Tessel, and is loaded again.`);
+      }
       return;
     }
     if (r.outside !== "gone") l.waved = false;

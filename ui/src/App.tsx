@@ -245,9 +245,12 @@ export function App() {
 
   const [tick, setTick] = useState(0);
   const building = useRef<{ busy: boolean; next: (() => void) | null }>({ busy: false, next: null });
+  const typing = useRef(0);
   /** One build at a time; only the latest request waits its turn. */
   const build = useCallback((src: string, opts: { set?: Record<string, number>; fit?: boolean; keep?: string; fresh?: boolean; back?: string; backCut?: number | null; /** Rolled back to here; left out, the whole script is built. */ cut?: number | null; /** Told once it is built, or taken back. */ done?: (ok: boolean) => void } = {}) => {
     const upto = opts.cut ?? null;
+    // What was typed a moment ago is in this already, or belongs to something else. It must not come after it.
+    clearTimeout(typing.current);
     setCut(upto);
     setVersus(null);
     trying.current.id++;
@@ -333,7 +336,6 @@ export function App() {
     live.current.newBed();
     build(src, { fit: true, keep: label, fresh: true });
   }, [build]);
-  const typing = useRef(0);
   const edit = (src: string) => {
     setScript(src);
     typedAt.current = Date.now();
