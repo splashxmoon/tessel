@@ -74,6 +74,12 @@ pub struct Status {
     /// Something for the person to act on, or empty.
     pub error: String,
     pub ams: Vec<Tray>,
+    /// What the spool holder is set to, or empty.
+    pub spool: String,
+    /// The nozzle the printer says it has, mm; 0 until it has said.
+    pub nozzle_size: f64,
+    /// Seconds since it was last heard from.
+    pub heard: u64,
 }
 
 /// One AMS slot. An empty slot has no material and no colour.
@@ -584,6 +590,7 @@ struct State {
     closed: bool,
     /// The printer's `print` object, partial updates merged in.
     print: Value,
+    heard: Option<Instant>,
     /// The model name the printer gives itself.
     product: Option<&'static str>,
     /// Answers to our commands, by sequence number.
@@ -707,6 +714,59 @@ impl Link {
         }
     }
 
+    /// What stands in the way of a print, before any time goes into slicing
+    /// it: `wants` is each filament's kind and AMS slot, `used` the ones that
+    /// are needed.
+    pub fn look(
+        &self,
+        p: &Printer,
+        nozzle: Option<f64>,
+        wants: &[(String, Option<i64>)],
+        used: &[usize],
+    ) -> Look {
+        let mut out = Look::default();
+        let not = [self.check_ready(), free(self)];
+        out.stop
+            .extend(not.into_iter().filter_map(Result::err).take(1));
+        let (print, product, late) = {
+            let s = lock(&self.shared.state);
+            let late = s.heard.map_or(0, |t| t.elapsed().as_secs());
+            (s.print.clone(), s.product, late)
+        };
+        if let (Some(own), Some(said)) = (product, model_name(&p.model))
+            && own != said
+        {
+            out.stop.push(format!("This printer is a {own}, but it is set up in Tessel as a {said}. Correct that first."));
+        }
+        if let (Some(a), Some(b)) = (nozzle, num(&print["nozzle_diameter"]))
+            && (a - b).abs() > 0.01
+        {
+            out.stop.push(wrong_nozzle(a, b));
+        }
+        let trays = read_trays(&print);
+        for i in used {
+            let Some((kind, slot)) = wants.get(*i) else {
+                continue;
+            };
+            match slot {
+                Some(s) => out.stop.extend(tray_fits(&trays, *s, kind).err()),
+                None if used.len() > 1 => out.stop.push(format!("Choose the AMS slot that holds the {kind}. A print of several filaments cannot take one from the spool holder.")),
+                None => {
+                    let held = word(&print["vt_tray"], "tray_type");
+                    if !held.is_empty() && !held.eq_ignore_ascii_case(kind) {
+                        out.warn.push(format!("The printer says the spool holder has {held}, and this print is for {kind}."));
+                    }
+                }
+            }
+        }
+        if late > 60 && out.stop.is_empty() {
+            out.warn.push(format!(
+                "The printer was last heard from {late} seconds ago."
+            ));
+        }
+        out
+    }
+
     fn check_ready(&self) -> Result<(), String> {
         let s = lock(&self.shared.state);
         if !s.online {
@@ -760,6 +820,40 @@ impl Link {
             (!s.online).then(|| Err("The connection dropped before the printer confirmed. Look at the printer before trying again: it may have received the command.".into()))
         })
         .unwrap_or_else(|| Err("The printer didn't confirm the command. Look at the printer before trying again: it may have received it.".into()))
+    }
+}
+
+/// What was found before a print: things that stop it, and things to know.
+#[derive(Default, Debug)]
+pub struct Look {
+    pub stop: Vec<String>,
+    pub warn: Vec<String>,
+}
+
+fn wrong_nozzle(file: f64, own: f64) -> String {
+    format!(
+        "This file was sliced for a {file} mm nozzle, but the printer says it has a {own} mm one. Fit the {file} mm nozzle, or correct the nozzle size on the printer's screen."
+    )
+}
+
+/// The AMS unit and place of a slot, if what it holds is what is wanted.
+fn tray_fits(trays: &[Tray], slot: i64, material: &str) -> Result<(i64, i64), String> {
+    let shown = slot + 1;
+    let tray = trays
+        .iter()
+        .find(|t| t.slot == slot)
+        .filter(|t| !t.material.is_empty())
+        .ok_or_else(|| format!("AMS slot {shown} is empty, or its filament isn't set. Load it, set the material on the printer's screen, or choose another slot."))?;
+    if !material.is_empty() && !tray.material.eq_ignore_ascii_case(material) {
+        return Err(format!(
+            "This file was sliced for {material}, but AMS slot {shown} holds {}. Choose another slot, or slice again for {}.",
+            tray.material, tray.material
+        ));
+    }
+    match slot {
+        0..16 => Ok((slot / 4, slot % 4)),
+        128..136 => Ok((slot, 0)),
+        _ => Err("Tessel can't start prints from this kind of filament unit yet. Send the file without starting it, then start it on the printer's screen.".into()),
     }
 }
 
@@ -832,6 +926,7 @@ fn payload(kind: u8, body: &[u8]) -> Option<Value> {
 
 /// Takes in one report from the printer.
 fn take(s: &mut State, mut v: Value) {
+    s.heard = Some(Instant::now());
     if let Some(modules) = v["info"]["module"].as_array() {
         s.product = modules
             .iter()
@@ -953,6 +1048,9 @@ fn read_status(s: &State) -> Status {
             s.note.clone()
         },
         ams: read_trays(p),
+        spool: word(&p["vt_tray"], "tray_type"),
+        nozzle_size: n("nozzle_diameter"),
+        heard: s.heard.map_or(0, |t| t.elapsed().as_secs()),
     }
 }
 
@@ -1052,6 +1150,17 @@ pub fn send(
     start: bool,
     ams_slot: Option<i64>,
 ) -> Result<(), String> {
+    send_from(p, link, file, start, &[ams_slot])
+}
+
+/// The same for a print of several filaments: a slot for each, in their order.
+pub fn send_from(
+    p: &Printer,
+    link: &Link,
+    file: &Path,
+    start: bool,
+    slots: &[Option<i64>],
+) -> Result<(), String> {
     if p.serial.trim().to_uppercase() != link.serial {
         return Err(
             "That connection belongs to another printer. Connect to this one first.".into(),
@@ -1061,7 +1170,7 @@ pub fn send(
     let job = Job::read(&data)?;
     let name = remote_name(file);
     let command = if start {
-        Some(plan(p, link, &job, &name, ams_slot)?)
+        Some(plan(p, link, &job, &name, slots)?)
     } else {
         None
     };
@@ -1189,7 +1298,7 @@ fn plan(
     link: &Link,
     job: &Job,
     name: &str,
-    ams_slot: Option<i64>,
+    slots: &[Option<i64>],
 ) -> Result<Value, String> {
     link.check_ready()?;
     free(link)?;
@@ -1213,34 +1322,33 @@ fn plan(
     if let (Some(a), Some(b)) = (job.nozzle, num(&print["nozzle_diameter"]))
         && (a - b).abs() > 0.01
     {
-        return Err(format!(
-            "This file was sliced for a {a} mm nozzle, but the printer says it has a {b} mm one. Fit the {a} mm nozzle, or correct the nozzle size on the printer's screen."
-        ));
+        return Err(wrong_nozzle(a, b));
     }
-    let [(index, material)] = &job.used[..] else {
-        return Err("This file uses several filaments. Tessel can start prints with one filament; print this one from Bambu Studio.".into());
-    };
     let mut mapping = vec![-1i64; job.filaments];
     let mut mapping2 = vec![json!({"ams_id": 255, "slot_id": 255}); job.filaments];
-    if let Some(slot) = ams_slot {
-        let shown = slot + 1;
-        let trays = read_trays(&print);
-        let tray = trays
-            .iter()
-            .find(|t| t.slot == slot)
-            .filter(|t| !t.material.is_empty());
-        let tray = tray.ok_or_else(|| format!("AMS slot {shown} is empty, or its filament isn't set. Load it, set the material on the printer's screen, or choose another slot."))?;
-        if !material.is_empty() && !tray.material.eq_ignore_ascii_case(material) {
-            return Err(format!(
-                "This file was sliced for {material}, but AMS slot {shown} holds {}. Choose another slot, or slice again for {}.",
-                tray.material, tray.material
-            ));
-        }
-        let (unit, place) = match slot {
-            0..16 => (slot / 4, slot % 4),
-            128..136 => (slot, 0),
-            _ => return Err("Tessel can't start prints from this kind of filament unit yet. Send the file without starting it, then start it on the printer's screen.".into()),
+    let trays = read_trays(&print);
+    let one = job.used.len() == 1;
+    for (index, material) in &job.used {
+        // A single filament has a single slot, wherever the file lists it.
+        let slot = if one && slots.len() == 1 {
+            slots[0]
+        } else {
+            slots.get(*index).copied().flatten()
         };
+        let Some(slot) = slot else {
+            if one {
+                break;
+            }
+            return Err(format!(
+                "This print uses several filaments. Choose the AMS slot that holds the {}, then start it again.",
+                if material.is_empty() {
+                    "other one"
+                } else {
+                    material
+                }
+            ));
+        };
+        let (unit, place) = tray_fits(&trays, slot, material)?;
         mapping[*index] = slot;
         mapping2[*index] = json!({"ams_id": unit, "slot_id": place});
     }
@@ -1264,7 +1372,7 @@ fn plan(
         "vibration_cali": true,
         "layer_inspect": true,
         "timelapse": false,
-        "use_ams": ams_slot.is_some(),
+        "use_ams": mapping.iter().any(|m| *m >= 0),
         "ams_mapping": mapping,
         "ams_mapping2": mapping2,
     }))
@@ -1395,13 +1503,13 @@ struct Entry {
     at: usize,
 }
 
-struct Zip<'a> {
+pub(crate) struct Zip<'a> {
     data: &'a [u8],
     entries: Vec<Entry>,
 }
 
 impl<'a> Zip<'a> {
-    fn read(data: &'a [u8]) -> Option<Zip<'a>> {
+    pub(crate) fn read(data: &'a [u8]) -> Option<Zip<'a>> {
         let u16_at = |i: usize| Some(u16::from_le_bytes(data.get(i..i + 2)?.try_into().ok()?));
         let u32_at = |i: usize| Some(u32::from_le_bytes(data.get(i..i + 4)?.try_into().ok()?));
         let tail = data.len().saturating_sub(66_000);
@@ -1433,7 +1541,13 @@ impl<'a> Zip<'a> {
         &self.data[e.at..e.at + e.packed as usize]
     }
 
-    fn get(&self, name: &str) -> Option<Vec<u8>> {
+    pub(crate) fn names(&self) -> Vec<String> {
+        self.entries.iter().map(|e| e.name.clone()).collect()
+    }
+    pub(crate) fn size(&self, name: &str) -> usize {
+        (self.entries.iter().find(|e| e.name == name)).map_or(0, |e| e.size as usize)
+    }
+    pub(crate) fn get(&self, name: &str) -> Option<Vec<u8>> {
         let e = self.entries.iter().find(|e| e.name == name)?;
         match e.method {
             0 => Some(self.packed(e).to_vec()),
@@ -1557,19 +1671,19 @@ pub fn slicer() -> Option<PathBuf> {
 /// default quality, 0.4 mm nozzle) and writes a .gcode.3mf that `send` takes.
 /// `material` is a type such as "PLA" or a full name such as "Bambu PLA Basic".
 pub fn slice(threemf: &Path, model: &str, material: &str, out: &Path) -> Result<(), String> {
-    slice_for(threemf, model, material, None, out)
+    slice_for(threemf, model, &[material], None, out)
 }
 
 /// Like `slice`, with the quality the person chose in place of the default.
 pub fn slice_for(
     threemf: &Path,
     model: &str,
-    material: &str,
+    materials: &[&str],
     quality: Option<&Settings>,
     out: &Path,
 ) -> Result<(), String> {
     let app = slicer().ok_or("To print on a Bambu Lab printer, Tessel needs Bambu Studio (free) for its printer settings. Install it from bambulab.com/download, open it once, then try again. OrcaSlicer works too.")?;
-    slice_quality(&app, threemf, model, material, quality, out)
+    slice_parts(&app, threemf, model, materials, quality, out)
 }
 
 /// What Bambu's slicer says about a file it made: minutes and grams.
@@ -1586,23 +1700,12 @@ pub fn estimate(file: &Path) -> Option<[f64; 2]> {
 
 /// Tessel's settings under the names Bambu's process files use.
 fn tune(process: &mut Value, q: &Settings) {
-    let set = [
-        ("layer_height", format!("{:.2}", q.layer.clamp(0.08, 0.28))),
-        ("wall_loops", q.walls.clamp(1, 10).to_string()),
-        (
-            "sparse_infill_density",
-            format!("{:.0}%", q.infill.clamp(0.0, 100.0)),
-        ),
-        ("top_shell_layers", q.shells.to_string()),
-        ("bottom_shell_layers", q.shells.to_string()),
-        ("enable_support", u8::from(q.supports).to_string()),
-        (
-            "brim_type",
-            if q.brim { "outer_only" } else { "auto_brim" }.into(),
-        ),
-    ];
-    for (k, v) in set {
+    let layer = q.layer.clamp(0.08, 0.28);
+    for (k, v) in crate::plate::files::bambu_words(&Settings { layer, ..q.clone() }, false) {
         process[k] = json!(v);
+    }
+    if q.first > 0.0 {
+        process["initial_layer_print_height"] = json!(format!("{:.2}", q.first.clamp(0.1, 0.3)));
     }
 }
 
@@ -1635,6 +1738,19 @@ pub fn slice_quality(
     quality: Option<&Settings>,
     out: &Path,
 ) -> Result<(), String> {
+    slice_parts(app, threemf, model, &[material], quality, out)
+}
+
+/// With a filament for each number the parts in the file ask for.
+#[doc(hidden)]
+pub fn slice_parts(
+    app: &Path,
+    threemf: &Path,
+    model: &str,
+    materials: &[&str],
+    quality: Option<&Settings>,
+    out: &Path,
+) -> Result<(), String> {
     // Checked here, and absolute because the slicer runs in another folder.
     let input = fs::metadata(threemf)
         .and_then(|_| std::path::absolute(threemf))
@@ -1653,7 +1769,9 @@ pub fn slice_quality(
     if let Some(q) = quality {
         tune(&mut process, q);
     }
-    let filament = set.filament(material, &machine_name, name)?;
+    let filaments = (materials.iter())
+        .map(|m| set.filament(m, &machine_name, name))
+        .collect::<Result<Vec<_>, _>>()?;
     let plate = set
         .raw("machine", &printer)
         .map(|v| word(&v, "default_bed_type"));
@@ -1671,6 +1789,20 @@ pub fn slice_quality(
     // The slicer only reports what went wrong if this folder is there already.
     let results = tmp.0.join("out");
     fs::create_dir_all(&results).map_err(|e| format!("Couldn't prepare slicing: {e}."))?;
+    let mut loads = std::ffi::OsString::new();
+    for (i, f) in filaments.iter().enumerate() {
+        if i > 0 {
+            loads.push(";");
+        }
+        loads.push(write(
+            &if i == 0 {
+                "filament.json".into()
+            } else {
+                format!("filament{i}.json")
+            },
+            f,
+        )?);
+    }
     let mut settings = write("machine.json", &machine)?.into_os_string();
     settings.push(";");
     settings.push(write("process.json", &process)?);
@@ -1693,7 +1825,7 @@ pub fn slice_quality(
     .arg("--load-settings")
     .arg(settings)
     .arg("--load-filaments")
-    .arg(write("filament.json", &filament)?)
+    .arg(loads)
     .arg("--outputdir")
     .arg(&results)
     .args(["--export-3mf", "job.gcode.3mf"])

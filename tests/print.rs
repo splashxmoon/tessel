@@ -38,7 +38,7 @@ fn sparse_infill_saves_plastic_and_keeps_solid_skins() {
     let has = |l: usize, k: Kind| p.layers[l].paths.iter().any(|p| p.kind == k);
     assert!(has(0, Kind::Solid) && !has(0, Kind::Infill));
     assert!(has(25, Kind::Infill) && !has(25, Kind::Solid));
-    assert!(has(49, Kind::Solid) && !has(49, Kind::Infill));
+    assert!(has(49, Kind::Top) && !has(49, Kind::Infill));
 }
 
 #[test]
@@ -66,8 +66,9 @@ fn gcode_is_safe_and_adds_up() {
     let p = cut("box(20, 20, 20) - cylinder(5, 30)", &Settings::default());
     let (mut e, mut z) = (0.0, 0.0);
     for l in p.gcode.lines() {
+        let l = l.split(';').next().unwrap();
         assert!(!l.contains("NaN") && !l.contains("inf"), "{l}");
-        for w in l.split(';').next().unwrap().split_whitespace() {
+        for w in l.split_whitespace() {
             let v = w[1..].parse::<f64>().unwrap_or(0.0);
             match &w[..1] {
                 "X" => assert!((0.0..=250.0).contains(&v), "{l}"),

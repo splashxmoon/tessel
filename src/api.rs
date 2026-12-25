@@ -8,6 +8,7 @@ use crate::files;
 use crate::goals;
 use crate::live::Live;
 use crate::mesh::Mesh;
+use crate::plate::desk;
 use crate::print::{self, Check, MACHINES, MATERIALS, machine, material};
 use crate::script::{self, Model, Param};
 use crate::skills;
@@ -302,6 +303,7 @@ impl App {
         let _ = std::fs::create_dir_all(&dir);
         files::look_in(files::folder(&dir));
         crate::materials::load(&dir);
+        crate::plate::profile::Own::load(&dir);
         let mut printer: Option<bambu::Printer> = std::fs::read(dir.join("printer.json"))
             .ok()
             .and_then(|b| serde_json::from_slice(&b).ok());
@@ -365,7 +367,7 @@ impl App {
 
     /// The model laid out for printing as `a["plan"]` asks, on `a["machine"]`.
     /// Everything about printing goes through here, so it all agrees.
-    fn plate(&self, a: &Value) -> Result<Plate, String> {
+    pub(crate) fn plate(&self, a: &Value) -> Result<Plate, String> {
         let m = self.model()?;
         let plan: Plan = arg::<Option<Plan>>(a, "plan")?.unwrap_or_default();
         let name: String = arg::<Option<String>>(a, "machine")?.unwrap_or_default();
@@ -381,19 +383,31 @@ impl App {
                 b
             }
         };
-        Ok(Plate::new(bodies, &plan, machine(&name)))
+        Ok(desk::sheet(Plate::new(bodies, &plan, machine(&name)), a))
     }
 
     /// The same, but only if it can be printed.
-    fn ready(&self, a: &Value) -> Result<Plate, String> {
+    pub(crate) fn ready(&self, a: &Value) -> Result<Plate, String> {
         let p = self.plate(a)?;
         if p.spots.is_empty() {
             return Err("There is nothing on the bed that fits. Choose a piece to print, or make it smaller.".into());
         }
-        if !p.complete() {
+        if !p.complete() && a["sheet"].is_null() {
             return Err("Not everything fits on the bed. Print fewer pieces at once.".into());
         }
         Ok(p)
+    }
+
+    pub(crate) fn dir(&self) -> &Path {
+        &self.dir
+    }
+    /// The printer that is set up and the link to it.
+    pub(crate) fn linked(&self) -> Result<(bambu::Printer, Arc<bambu::Link>), String> {
+        let g = lock(&self.printer);
+        Ok((
+            g.printer.clone().ok_or("Add a printer first.")?,
+            g.link.clone().ok_or("The printer is not connected.")?,
+        ))
     }
 
     fn show(&self, m: Model) -> u64 {
@@ -437,8 +451,8 @@ impl App {
                     "drawing": std::fs::read(self.dir.join("drawing.json")).ok().and_then(|b| serde_json::from_slice::<Value>(&b).ok()),
                     "examples": EXAMPLES.iter().map(|(n, s)| json!({"name": n, "script": s})).collect::<Vec<_>>(),
                     "language": script::LANGUAGE,
-                    "machines": MACHINES,
-                    "materials": MATERIALS,
+                    "machines": print::machines(),
+                    "materials": print::materials(),
                     "slicer": bambu::slicer().map(|p| p.display().to_string()),
                     "printer": self.printer_json(),
                 }))
@@ -589,7 +603,9 @@ impl App {
                 );
                 rolled(&*self.model()?, &mut c);
                 let c = Arc::new(c);
-                let v = plate_json(&p, &c);
+                let mut v = plate_json(&p, &c);
+                v["dabs"] = desk::shown(&p, &desk::extras(a)?);
+                v["sheets"] = desk::shared(self, &p, a)?;
                 *lock(&self.plate) = Some((p, c));
                 Ok(v)
             }
@@ -626,6 +642,11 @@ impl App {
                     "bytes" => arg::<String>(a, "text")?.chars().map(|c| c as u8).collect(),
                     // From the Print tab: as it lies on the bed.
                     "stl" if a["plan"].is_object() => self.ready(a)?.stl(),
+                    "3mf" if a["plan"].is_object() && a["settings"].is_object() => {
+                        let p = self.ready(a)?;
+                        let whom = desk::whom(a, &p.machine);
+                        desk::threemf(&p, &desk::extras(a)?, &arg(a, "settings")?, whom)
+                    }
                     "3mf" if a["plan"].is_object() => self.ready(a)?.threemf(),
                     "stl" => export::stl(&self.model()?.printed().mesh),
                     "3mf" => export::threemf(&self.model()?.printed().parts),
@@ -813,7 +834,11 @@ impl App {
                 let tool = bambu::slicer().ok_or("Bambu Studio is not installed.")?;
                 let file = self.dir.join("prints").join("tessel.3mf");
                 std::fs::create_dir_all(self.dir.join("prints")).map_err(|e| e.to_string())?;
-                write(&file, &self.ready(a)?.threemf())?;
+                let quality: slicer::Settings =
+                    arg::<Option<_>>(a, "settings")?.unwrap_or_default();
+                let whom = crate::plate::files::For::Bambu;
+                let data = desk::threemf(&self.ready(a)?, &desk::extras(a)?, &quality, whom);
+                write(&file, &data)?;
                 let bundle = tool
                     .ancestors()
                     .find(|p| p.extension().is_some_and(|e| e == "app"));
@@ -831,6 +856,7 @@ impl App {
             n if n.starts_with("explore_") => {
                 explore::Desk::call(self, |s| &s.explore, App::at_rest, &self.dir, n, a)
             }
+            n if n.starts_with("print_") => desk::call(self, n, a),
             _ => Err(format!("unknown call {name}")),
         }
     }
@@ -989,7 +1015,7 @@ impl App {
                                 ]
                                 .map(|v| v as f32),
                             );
-                            segs.push(path.kind as u8 as f32);
+                            segs.push((path.kind as usize + 16 * path.tool) as f32);
                         }
                     }
                     ends.push((segs.len() / 5) as u32);
@@ -1041,9 +1067,8 @@ impl App {
     }
 
     fn start_slice(self: &Arc<Self>, a: &Value) -> Result<Value, String> {
-        let p = self.ready(a)?;
-        let s: slicer::Settings = arg(a, "settings")?;
-        let (mach, mat): (String, String) = (arg(a, "machine")?, arg(a, "material")?);
+        let (job, s) = desk::work(self, a)?;
+        let mach: String = arg(a, "machine")?;
         let stop = renew(&self.slice_stop);
         *lock(&self.slice) = Slice {
             running: true,
@@ -1052,9 +1077,7 @@ impl App {
         };
         let app = self.clone();
         std::thread::spawn(move || {
-            let r = guard(|| {
-                slicer::slice_placed(&p.solid(), &s, machine(&mach), material(&mat), &stop)
-            });
+            let r = guard(|| slicer::slice_job(&job, &s, machine(&mach), &stop));
             if !Arc::ptr_eq(&stop, &lock(&app.slice_stop)) {
                 return; // a newer slice took over
             }
@@ -1817,7 +1840,8 @@ impl App {
         let mat: String = arg(a, "material")?;
         let quality: slicer::Settings = arg::<Option<_>>(a, "settings")?.unwrap_or_default();
         let start: bool = arg(a, "start")?;
-        let slot: Option<i64> = arg(a, "slot").unwrap_or(None);
+        let extras = desk::extras(a)?;
+        let slots = desk::slots(a, 1 + extras.more.len())?;
         let name: String = arg::<String>(a, "name").unwrap_or_default();
         let name: String = name
             .chars()
@@ -1830,7 +1854,7 @@ impl App {
             name
         };
         let a = a.clone();
-        let (p, link) = {
+        let pair = {
             let mut g = lock(&self.printer);
             if !g.busy.is_empty() {
                 return Err("The printer is already being sent a file.".into());
@@ -1844,6 +1868,18 @@ impl App {
             g.made = None;
             pair
         };
+        // A person has to have seen what will happen, as it is now.
+        let seen = {
+            let mut b = a.clone();
+            b["machine"] = json!(print::bambu(&pair.0.model).name);
+            a["confirm"] == json!(desk::key(&b, &pair.0.serial))
+        };
+        if start && !seen {
+            let mut g = lock(&self.printer);
+            g.busy.clear();
+            return Err("Look at the summary first, then start the print from there.".into());
+        }
+        let (p, link) = pair;
         let app = self.clone();
         std::thread::spawn(move || {
             let r = guard(|| {
@@ -1857,8 +1893,12 @@ impl App {
                     dir.join(format!("{name}.3mf")),
                     dir.join(format!("{name}.gcode.3mf")),
                 );
-                write(&src, &plate.threemf())?;
-                bambu::slice_for(&src, &p.model, &mat, Some(&quality), &out)?;
+                let whom = crate::plate::files::For::Bambu;
+                write(&src, &desk::threemf(&plate, &extras, &quality, whom))?;
+                // Bambu has settings for kinds of filament, not for our copies.
+                let mut kinds = vec![material(&mat).kind];
+                kinds.extend(extras.more.iter().map(|m| material(m).kind));
+                bambu::slice_for(&src, &p.model, &kinds, Some(&quality), &out)?;
                 lock(&app.printer).made = bambu::estimate(&out);
                 lock(&app.printer).busy = if start {
                     "Sending and starting"
@@ -1866,7 +1906,7 @@ impl App {
                     "Sending"
                 }
                 .into();
-                bambu::send(&p, &link, &out, start, slot)
+                bambu::send_from(&p, &link, &out, start, &slots)
             });
             let mut g = lock(&app.printer);
             g.busy.clear();
@@ -1959,6 +1999,7 @@ fn plate_json(p: &Plate, c: &Check) -> Value {
             json!({
                 "key": b.key, "name": b.name, "colors": b.parts.iter().map(|q| q.1).collect::<Vec<_>>(),
                 "size": on.map(|k| p.pieces[k].size),
+                "parts": b.parts.iter().map(|q| &q.0).collect::<Vec<_>>(),
                 "left": on.map_or(0, |k| p.left[k]),
             })
         })
@@ -2344,7 +2385,10 @@ fn act(
         }
     }
     if let Some(e) = v.get("estimate") {
-        let mut s = slicer::Settings::default();
+        // Any setting of the Print tab by its own name; the usual ones are kept
+        // within reason below.
+        let mut s: slicer::Settings =
+            serde_json::from_value(e.clone()).map_err(|x| format!("estimate: {x}"))?;
         if let Some(x) = e["layer"].as_f64() {
             s.layer = x.clamp(0.05, 0.6);
         }
@@ -2373,6 +2417,7 @@ fn act(
             s.infill,
             s.walls
         ));
+        out.extend(su.notes.iter().cloned());
     }
     if v["files"].as_bool() == Some(true) {
         let mut names: Vec<String> = std::fs::read_dir(dir)
@@ -2611,6 +2656,9 @@ mod tests {
         );
         let est = go(r#"{"estimate": {"layer": 0.2, "infill": 20}}"#).unwrap();
         assert!(est.contains("min") && est.contains(" g "), "{est}");
+        let more = go(r#"{"estimate": {"pattern": "gyroid", "raft": 3, "support_style": "tree"}}"#);
+        assert_ne!(more.unwrap(), est);
+        assert!(go(r#"{"estimate": {"raft": "thick"}}"#).is_err());
         assert!(
             go(r#"{"files": true}"#)
                 .unwrap()
