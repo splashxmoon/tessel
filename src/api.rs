@@ -25,6 +25,32 @@ use std::sync::{Arc, Mutex, MutexGuard};
 pub const EXAMPLES: &[(&str, &str)] = &[
     ("Phone stand", include_str!("../examples/phone_stand.rhai")),
     (
+        "Shelf bracket",
+        include_str!("../examples/shelf_bracket.rhai"),
+    ),
+    (
+        "Headphone hook",
+        include_str!("../examples/headphone_hook.rhai"),
+    ),
+    (
+        "Raspberry Pi case",
+        include_str!("../examples/pi_case.rhai"),
+    ),
+    ("Drawer bin", include_str!("../examples/storage_bin.rhai")),
+    (
+        "Vacuum hose adapter",
+        include_str!("../examples/hose_adapter.rhai"),
+    ),
+    (
+        "Bike light clamp",
+        include_str!("../examples/handlebar_clamp.rhai"),
+    ),
+    (
+        "LED heat sink",
+        include_str!("../examples/led_heat_sink.rhai"),
+    ),
+    ("Crank press", include_str!("../examples/crank_press.rhai")),
+    (
         "Electronics box",
         include_str!("../examples/enclosure.rhai"),
     ),

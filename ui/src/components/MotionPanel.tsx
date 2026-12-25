@@ -38,7 +38,7 @@ export function MotionPanel({ head, motion, joints, player, stale, busy, onRun, 
     <section className="panel side" aria-label="Motion">
       {head}
       <div className="panel-body">
-        {joints === null && <p className="note">Nothing in this model is joined to move. Ask the agent for hinges, slides and motors, and it adds them to the model.</p>}
+        {joints === null && <p className="note">Nothing in this model is joined to move yet. The example Crank press shows how hinges, slides and motors are written, and an agent can add them to yours.</p>}
         {joints !== null && !r && !run && <p className="note">{joints ? `${joints} ${joints === 1 ? "joint" : "joints"} in this model.` : "Parts of this model can move freely."} Run it to see the parts move, what each motor must give, and what bumps into what.</p>}
         {run && <Running title="Working out the movement" progress={motion!.progress} since={began.current} />}
         {stale && !run && motion?.report && <Notice level="warn">The model changed after this run. Run it again to see how it moves now.</Notice>}

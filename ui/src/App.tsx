@@ -54,6 +54,11 @@ import { DraftView } from "@/draft/DraftView";
 import { readDxf, toSolid, views, writeDxf } from "@/draft/files.ts";
 import { refresh } from "@/draft/views.ts";
 import { Sketching, type Session } from "@/sketch/Sketching";
+import { Guide, guideActions, HeldNote } from "@/guide/Guide";
+import { SimpleRibbon } from "@/guide/Simple";
+import { pressed, takeOver } from "@/guide/presets-store";
+import { guide, useGuide } from "@/guide/store";
+import { held as heldUp, type Fix } from "@/guide/why";
 
 const NEW = `// A new part. Sizes in millimetres.
 let width = param("width", 40.0, 10.0, 120.0);
@@ -878,6 +883,16 @@ export function App() {
     SAVE: () => void save("script"), OPEN: () => void open(), NEW: newPart, EXPORT: () => void save("3mf"), STL: () => void save("stl"), STEP: () => void save("step"), PRINT: () => setMode("print"),
     SKETCH: () => (locked ? say("The agent is working on the model. Sketch when it is done, or stop it first.", true) : setSketchOn({ session: null })),
   };
+  // The start screen, lessons and help stand beside the rest, in ui/src/guide.
+  const { layout } = useGuide(), state = { locked, model: !!model?.parts.length, broken: !!error, parts: model?.parts.length ?? 0, joints: model?.joints != null, goals: goals?.length ?? 0, draft: flat };
+  const going = {
+    ask: (t: string) => { setPanels({ showLeft: true }); setMode("design"); void ask(t, [], live.current.chat, null); }, make: (src: string, name: string) => { example({ name, script: src }); setMode("design"); },
+    part: newPart, drawing: () => { setMode("draft"); newDrawing(); }, open: (kind?: "dxf") => void attempt(async () => { const p = await pickOpen(kind); if (p) { guide.set({ home: false }); await openAt(p); } }), openAt: (p: string) => void openAt(p),
+    example: (x: { name: string; script: string }) => { example(x); setMode("design"); }, accounts: () => setShowAccounts(true), keys: () => setKeys(true), stop, script: () => { setMode("design"); setTab("script"); setPanels({ showRight: true }); }, insert: insertModel, roll: () => roll(null), design: () => setMode("design"),
+    choose: () => { setMode("design"); tools.setAim("part"); if (model?.parts.length === 1) setPart(0); else say("Click a part in the view, or its name in the list."); },
+  };
+  const mend = (f: Fix | "roll", after?: () => void) => { if (typeof f === "object") { const x = boot?.examples.find((e) => e.name === f.example); if (x) going.example(x); } else { going[f](); if (f === "design") setTimeout(() => after?.()); } };
+  const note = <HeldNote held={heldUp({ ...state, model: !!model, cut: cut !== null, explore: mode === "explore" })} onFix={mend} />;
   // Next things to ask for: only what fits the workspace on screen.
   const ideas: Idea[] = error || (flat ? !engine.doc.ents.length : !model?.parts.length) ? [] : flat ? [
     { label: "Add the dimensions", ask: "Add the missing dimensions" }, { label: "Make it a solid", ask: "Make it a solid" },
@@ -975,6 +990,10 @@ export function App() {
       const n = e.altKey && !box && !typing && !board ? +(e.code.match(/^Digit([1-9])$/)?.[1] ?? 0) : 0;
       if (n && cams[n - 1]) return go(() => view.current?.goTo(cams[n - 1].cam));
       if (box || typing || board) return;
+      // Keys of the program a person comes from go before our own.
+      const from = pressed(e, mode === "design");
+      if (from === "type") { document.getElementById("command3d")?.focus(); return; }
+      if (from) return go(() => (from.start === "SEARCH" ? setAsking(true) : locked && !acts[from.start] ? say("The agent is working on the model. Change it when it is done, or stop it first.", true) : tools.start(from.start)));
       // From here on single keys, which a person may have given other keys.
       const own = k.length === 1 && !e.altKey ? heard(k) : k;
       if (mode === "design" && k === "/") return go(() => document.getElementById("command3d")?.focus());
@@ -1072,6 +1091,7 @@ export function App() {
     { group: "View", label: "Dark theme", icon: Icons.moon, run: () => setTheme("dark") },
     { group: "View", label: "Match the Mac's theme", icon: Icons.sun, words: "system auto", run: () => setTheme("system") },
     { group: "Tessel", label: "Accounts and sign-in", icon: Icons.person, run: () => setShowAccounts(true) },
+    ...guideActions({ locked, chosen: sel.length > 0 && mode === "design", from: takeOver, help: (word) => { setMode("design"); setTab("help"); setPanels({ showRight: true }); setTimeout(() => { const i = document.querySelector<HTMLInputElement>(".reference .find"); if (i) { Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(i, word); i.dispatchEvent(new Event("input", { bubbles: true })); } }, 80); } }),
     { group: "Tessel", label: "Keyboard shortcuts", icon: Icons.keys, keys: "?", run: () => setKeys(true) },
   ], [asking]); // eslint-disable-line
 
@@ -1112,6 +1132,7 @@ export function App() {
             { label: "Save as", onSelect: () => saveDrawing(true) },
             { label: "Print to PDF", icon: Icons.printer, shortcut: "⌘P", divider: true, onSelect: () => engine.start("PLOT") },
           ] : [
+            { label: "Start screen", icon: Icons.home, onSelect: () => guide.set({ home: true }) },
             { label: "New part", icon: Icons.cube, disabled: locked, onSelect: newPart },
             { label: "Open", icon: Icons.open, shortcut: "⌘O", disabled: locked, onSelect: open },
             ...(recent.length ? [{ label: "Open recent", disabled: locked, submenu: recent.map((p) => ({ label: plain(p)!, onSelect: () => void openAt(p) })) }] : []),
@@ -1137,6 +1158,7 @@ export function App() {
               ...([["system", "Match the Mac"], ["light", "Light"], ["dark", "Dark"]] as const).map(([v, label]) => ({ label, type: "radio" as const, checked: theme === v, onSelect: () => setTheme(v) })),
               { label: "Grid on the bed", type: "checkbox", checked: grid, divider: true, onSelect: () => setGrid(!grid) },
               { label: "Sizes in", submenu: ([["mm", "Millimetres"], ["in", "Inches"]] as const).map(([v, label]) => ({ label, type: "radio" as const, checked: unit === v, onSelect: () => setUnitState(v) })) },
+              { label: "Simple layout", description: "The few tools most parts need", type: "checkbox", checked: layout === "simple", onSelect: () => guide.set({ layout: layout === "simple" ? "full" : "simple" }) },
               { label: "Usual panel widths", onSelect: () => setPanels(PANELS) },
               { label: "Keyboard shortcuts", icon: Icons.keys, shortcut: "?", divider: true, onSelect: () => setKeys(true) },
               { label: "Accounts and sign-in", icon: Icons.person, onSelect: () => setShowAccounts(true) },
@@ -1159,18 +1181,18 @@ export function App() {
           onReset={() => void attempt(reset)} onFix={fix} onCopy={copy} onScript={edit} onCommit={commit}
           onLive={(p, v) => { cancelAnimationFrame(drag.current); drag.current = requestAnimationFrame(() => build(script, { set: { [p.name]: v }, cut })); }} />
       )}
-      {panels.showRight && mode === "print" && making && <MakePanel head={<MakeHead making onMaking={setMaking} />} rev={rev} view={view.current} locked={locked} say={say} onAsk={(t) => { setDraft(t); write(); }} />}
+      {panels.showRight && mode === "print" && making && <MakePanel head={<><MakeHead making onMaking={setMaking} />{note}</>} rev={rev} view={view.current} locked={locked} say={say} onAsk={(t) => { setDraft(t); write(); }} />}
       {panels.showRight && mode === "print" && !making && boot && (
-        <PrintPanel head={<MakeHead making={false} onMaking={setMaking} />} bed={bed} prefs={prefs} setPrefs={setPrefs} machines={boot.machines} materials={boot.materials} poll={poll} printer={poll?.printer ?? boot.printer}
+        <PrintPanel head={<><MakeHead making={false} onMaking={setMaking} />{note}</>} bed={bed} prefs={prefs} setPrefs={setPrefs} machines={boot.machines} materials={boot.materials} poll={poll} printer={poll?.printer ?? boot.printer}
           slicer={boot.slicer} layers={layers} locked={locked} light={(l) => view.current?.plate.light(l)} onSlice={slice} onStop={() => void call("slice_stop")} onExport={save} say={say}
           onAsk={(t) => { setDraft(t); write(); }} onOpenInSlicer={() => attempt(() => call("handoff", bed.ask))} />
       )}
       {panels.showRight && mode === "flow" && swift && (
-        <FastPanel head={<TestHead at="flow" onTest={setMode} />} choice={<AirChoice fast onFast={airOn} />} setup={rush} onSetup={setRush} sim={poll?.sims.gas ?? null} answer={rushed} parts={model?.parts.map((p) => p.name) ?? []} busy={locked || !model}
+        <FastPanel head={<><TestHead at="flow" onTest={setMode} />{note}</>} choice={<AirChoice fast onFast={airOn} />} setup={rush} onSetup={setRush} sim={poll?.sims.gas ?? null} answer={rushed} parts={model?.parts.map((p) => p.name) ?? []} busy={locked || !model}
           onRun={() => void sim("gas", fastAsk(rush))} onStop={() => halt("gas")} />
       )}
       {panels.showRight && mode === "flow" && !swift && (
-        <FlowPanel choice={<AirChoice fast={false} onFast={airOn} />} head={<TestHead at="flow" onTest={setMode} />} runs={runs} onForget={() => setRuns([])} prefs={prefs} setPrefs={setPrefs} flow={poll?.flow ?? null} stale={flowRev >= 0 && flowRev !== rev} busy={locked || !model} flags={flags} plane={plane}
+        <FlowPanel choice={<AirChoice fast={false} onFast={airOn} />} head={<><TestHead at="flow" onTest={setMode} />{note}</>} runs={runs} onForget={() => setRuns([])} prefs={prefs} setPrefs={setPrefs} flow={poll?.flow ?? null} stale={flowRev >= 0 && flowRev !== rev} busy={locked || !model} flags={flags} plane={plane}
           setFlags={(f) => { setFlagsState(f); view.current?.setFlags(f); }} setPlane={(k) => { setPlaneState(k); view.current?.setPlane(k); }}
           onRun={flow} onStop={() => void call("flow_stop")} parts={where} spinners={spinners} onSpin={setChosen} fast={fast} onFast={setFast} gaps={gaps}
           onImprove={() => {
@@ -1179,20 +1201,20 @@ export function App() {
           }} />
       )}
       {panels.showRight && mode === "motion" && (
-        <MotionPanel head={<TestHead at="motion" onTest={setMode} />} motion={motion} joints={model?.joints ?? null} player={player} stale={!!ran && !poll?.sims.motion.fits} busy={locked || !model}
+        <MotionPanel head={<><TestHead at="motion" onTest={setMode} />{note}</>} motion={motion} joints={model?.joints ?? null} player={player} stale={!!ran && !poll?.sims.motion.fits} busy={locked || !model}
           onRun={() => void sim("motion")} onStop={() => halt("motion")}
           onAsk={() => setDraft("Add the joints and motors that make this move as it should, then run the movement and check that nothing collides.")}
           onStress={(part, at) => { stressStore.set({ part, moment: +at.toFixed(3), holds: [], pushes: [], floor: false, wind: false, heat: false }); stressStore.test("load"); setMode("stress"); }} />
       )}
       {panels.showRight && mode === "goals" && (
-        <GoalsPanel head={<TestHead at="goals" onTest={setMode} />} goals={goals} check={poll?.goals ?? null} busy={locked || !model} onRun={() => void judge()} onStop={() => void call("goals_stop")} onAsk={(t) => { setDraft(t); write(); }} />
+        <GoalsPanel head={<><TestHead at="goals" onTest={setMode} />{note}</>} goals={goals} check={poll?.goals ?? null} busy={locked || !model} onRun={() => void judge()} onStop={() => void call("goals_stop")} onAsk={(t) => { setDraft(t); write(); }} />
       )}
       {panels.showRight && mode === "engine" && (
-        <EnginePanel head={<TestHead at="engine" onTest={setMode} />} engine={jet} at={engineAt} setup={engineSetup} stale={!!burnt && !poll?.sims.engine.fits} busy={locked || !model}
+        <EnginePanel head={<><TestHead at="engine" onTest={setMode} />{note}</>} engine={jet} at={engineAt} setup={engineSetup} stale={!!burnt && !poll?.sims.engine.fits} busy={locked || !model}
           onAt={setEngineAt} onSetup={setEngineSetup} onRun={() => void fire()} onStop={() => halt("engine")} />
       )}
       {panels.showRight && mode === "stress" && (
-        <StressPanel sims={poll?.sims ?? null} sums={sums} ring={ring} onRing={setRing} onMore={(k) => void more(k)} onHalt={halt} moving={moves && { end: moves.track.times.at(-1) ?? 0, parts: [...new Set(moves.report.parts.map((p) => p.name))] }} head={<TestHead at="stress" onTest={setMode} />} model={model} material={prefs.material} stress={poll?.stress ?? null} stale={!!poll?.stress.report && !poll.stress.fits} busy={locked || !model} windy={flowRev === rev && !!poll?.flow.report && !poll.flow.spinners.length && !poll.flow.running}
+        <StressPanel sims={poll?.sims ?? null} sums={sums} ring={ring} onRing={setRing} onMore={(k) => void more(k)} onHalt={halt} moving={moves && { end: moves.track.times.at(-1) ?? 0, parts: [...new Set(moves.report.parts.map((p) => p.name))] }} head={<><TestHead at="stress" onTest={setMode} />{note}</>} model={model} material={prefs.material} stress={poll?.stress ?? null} stale={!!poll?.stress.report && !poll.stress.fits} busy={locked || !model} windy={flowRev === rev && !!poll?.flow.report && !poll.flow.spinners.length && !poll.flow.running}
           onRun={strain} onStop={() => void call("stress_stop")}
           onStrengthen={(why) => {
             const { setup } = stressStore.get(), a = poll?.stress.settings ?? askOf(setup), strong = (poll?.stress.report?.safety ?? 0) >= 3 && !poll?.stress.withheld.length;
@@ -1201,11 +1223,12 @@ export function App() {
       )}
 
       {panels.showRight && mode === "explore" && (
-        <ExplorePanel head={<TestHead at="explore" onTest={setMode} />} script={script} model={model} poll={poll?.explore ?? null} material={prefs.material} busy={locked || !model || cut !== null} look={look}
+        <ExplorePanel head={<><TestHead at="explore" onTest={setMode} />{note}</>} script={script} model={model} poll={poll?.explore ?? null} material={prefs.material} busy={locked || !model || cut !== null} look={look}
           onStress={() => { stressStore.test("load"); setMode("stress"); }} onShow={(src, done) => (src === null ? restore() : trial(src, done))} onTake={change} />
       )}
 
-      {mode === "design" && <Ribbon t={tools} locked={locked || !model} />}
+      {mode === "design" && layout === "simple" && <SimpleRibbon t={tools} locked={locked || !model} />}
+      {mode === "design" && layout === "full" && <Ribbon t={tools} locked={locked || !model} />}
       <div className="tools" data-flat={flat || undefined}>
         {cut !== null && !locked && <div className="float rolled" role="status"><i>{Icons.undo}</i><p><b>Rolled back.</b> {model?.extra.rolled ? `${model.extra.rolled.replace(/^Rolled back: t/, "T").replace(/ out of this model$/, " out")}${mode === "design" ? "" : ", here too"}.` : "The steps below the bar are left out."}</p><Button size="sm" variant="secondary" onClick={() => roll(null)}>Roll forward</Button></div>}
         {locked && poll && <LiveBar poll={poll} name={live.current.name} items={poll.chat.work?.id === poll.chat.id ? items : []} onStop={stop} />}
@@ -1229,7 +1252,7 @@ export function App() {
       )}
 
       {dropping && <div className="dropping"><p>Drop to give it to the agent<small>A model, a drawing (.dxf) or a STEP, STL or 3MF file opens, unless you drop it on the chat</small></p></div>}
-      <Palette open={asking} onClose={() => setAsking(false)} actions={actions} />
+      <Palette open={asking} onClose={() => setAsking(false)} actions={actions} state={state} onFix={(f, a) => mend(f, a.run)} />
       <MenuAt at={menu} items={menu?.items ?? []} label={menu?.label ?? ""} onClose={() => setMenu(null)} />
       <PartDialogs parts={parts} />
       <Import job={cad} model={!!model?.parts.length && !error} onClose={() => setCad(null)} onAdd={insertScript} onNew={(src, name, at) => { openScript(src, name, null); if (at) remember(at); }} />
@@ -1238,6 +1261,9 @@ export function App() {
         <form className="form" onSubmit={(e) => { e.preventDefault(); nameView(); }}><TextField label="Name" autoFocus value={naming?.name ?? ""} onFocus={(e) => e.target.select()} onChange={(e) => setNaming((o) => o && { ...o, name: e.target.value })} hint={naming?.at === null ? `It goes under Views. ⌥${Math.min(9, cams.length + 1)} goes back to it` : undefined} /></form>
       </Dialog>
       <Shortcuts open={keys} onOpenChange={setKeys} />
+      <Guide boot={boot} recent={recent} agent={account?.ready ? live.current.name : null} locked={locked} going={going} setMode={setMode} view={view.current} name={plain(path) ?? past.list[past.at]?.label ?? "Your model"} path={path}
+        mode={mode} script={script} model={model} rev={rev} error={error} tool={tools.tool?.id ?? null} chosen={sel.length} faces={tools.spots.length} sketch={sketchOn} at={past.at} poll={poll} layer={layer} layers={layers}
+        agentShown={panels.showLeft} saved={toast?.path ? toast.id : 0} asked={items.filter((i) => i.who === "You").length} />
 
       <Dialog open={showAccounts} onOpenChange={setShowAccounts} title="Work with your own agent" size="md"
         description="Tessel uses the Claude Code or Codex sign-in on this Mac, so agents run on the plan you already pay for. Tessel never sees your password."
