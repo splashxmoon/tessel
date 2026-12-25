@@ -2,8 +2,10 @@
 import { layer, UNIT_MM, type Doc, type Engine, type Unit } from "./commands.ts";
 import * as G from "./geom.ts";
 import type { Blocks, Ent, P, Shape, Tie } from "./geom.ts";
-import { sayScale, shownViews } from "./sheet.ts";
+import { sayScale, sheetScale, shownViews } from "./sheet.ts";
+import { slotsOf, square } from "./needs.ts";
 import { settle } from "./tables.ts";
+import { readThread } from "./threads.ts";
 
 export type V3 = [number, number, number];
 /** What the Rust side is asked for. Millimetres, along the view's own axes. */
@@ -18,7 +20,7 @@ export type View = {
   /** True millimetres to drawing units; and how much larger than life. */ k: number; scale: number;
   stamp: string; /** Why it no longer shows the model. */ late?: string;
   /** The first `n` objects of the block are the model's; `parts` says whose each is. */ n: number; parts: number[]; names: string[];
-  pins: [name: string, at: P][]; holes: Hole[]; box: G.Box; /** Holes carry the letters of a hole table. */ tags?: boolean;
+  pins: [name: string, at: P][]; holes: Hole[]; box: G.Box; /** Holes carry the letters of a hole table. */ tags?: boolean; /** How tall its own letters stand, and how much lower its label is than usual, to clear the sizes. */ letters?: number; drop?: number;
   /** The cutting line on the parent, in true millimetres, and the way its arrows look. */ path?: P[]; look?: P;
   /** Holes or corners of the parent that the cut or the detail was put on, where they were, and which points of the path go with each. */ hold?: { pin: string; at: P; v: number[] }[]; /** All of those are gone from the model. */ astray?: boolean;
 };
@@ -37,6 +39,10 @@ export function beside(s: Spec, way: P, angle: 1 | 3): { spec: Spec; name: strin
   const [right, up] = Math.abs(way[0]) > Math.abs(way[1]) ? [sum([t, -f * Math.sign(way[0])]), u] : [r, sum([t, -f * Math.sign(way[1])])], same = (a: V3, b: V3) => a.every((n, i) => Math.abs(n - b[i]) < 1e-9), to = cross3(right, up);
   return { spec: plain(right, up), name: Object.keys(FACES).find((n) => same(cross3(...FACES[n]), to)) ?? "View", iso: false };
 }
+/** A direction of a view, in the model. */
+export const along3 = (s: Spec, d: P): V3 => s.right.map((r, i) => { const n = r * d[0] + s.up[i] * d[1]; return Math.abs(n - Math.round(n)) < 1e-12 ? Math.round(n) + 0 : n; }) as V3;
+/** How a cut along `d` is looked at: `s` is 1 when the reader stands on the side `d` turned right points to, -1 on the other. */
+export function facing(from: Spec, d: P, s: number): { right: V3; up: V3; along: V3; look: P } { const n: P = [d[1], -d[0]], to = along3(from, G.mul(n, s)), D = along3(from, d), [right, up] = Math.abs(d[1]) > Math.abs(d[0]) ? [cross3(D, to), D] : [D, cross3(to, D)]; return { right, up, along: D, look: G.mul(n, -s).map((x) => x + 0) as P }; }
 
 // ---- Where things truly are ----
 
@@ -91,7 +97,10 @@ export function bake(raw: Raw, k: number, unit: Unit): { ents: Ent[]; parts: num
     const at = (i: number): P => [d[i] * k, d[i + 1] * k], on = INK[c] ?? "Visible", whole = (w: number) => Math.abs(w) > G.TAU - 1e-6;
     if (s === "l") put({ t: "line", a: at(0), b: at(2) }, on, p); if (s === "a") put(whole(d[4]) ? { t: "circle", c: at(0), r: d[2] * k } : { t: "arc", c: at(0), r: d[2] * k, s: G.norm(d[3]), e: G.norm(d[3] + d[4]) }, on, p);
     if (s === "e") put({ t: "ellipse", c: at(0), major: at(2), ratio: d[4], s: whole(d[6]) ? 0 : G.norm(d[5]), e: whole(d[6]) ? G.TAU : G.norm(d[5] + d[6]) }, on, p);
-    if (s === "p") { const pts: P[] = []; for (let i = 0; i + 1 < d.length; i += 2) pts.push(at(i)); put({ t: "pline", pts, bulge: pts.map(() => 0), closed: false }, on, p); }
+    if (s === "p") { const pts: P[] = []; for (let i = 0; i + 1 < d.length; i += 2) pts.push(at(i));
+      // A curve seen edge on doubles back over itself: on paper it is a straight line.
+      const b = G.boxOf(pts), [a, z] = b[2] - b[0] > b[3] - b[1] ? [pts.reduce((m, q) => (q[0] < m[0] ? q : m)), pts.reduce((m, q) => (q[0] > m[0] ? q : m))] : [pts.reduce((m, q) => (q[1] < m[1] ? q : m)), pts.reduce((m, q) => (q[1] > m[1] ? q : m))], u = G.unit(G.sub(z, a)); if (pts.every((q) => Math.abs(G.cross(u, G.sub(q, a))) < 2e-3 * k)) { put({ t: "line", a, b: z }, on, p); continue; }
+      put({ t: "pline", pts, bulge: pts.map(() => 0), closed: false }, on, p); }
   }
   return { ents, parts };
 }
@@ -108,11 +117,16 @@ export const freeLetter = (d: Doc) => { const used = new Set([...Object.values(d
 // ---- Labels, cutting lines and hole letters ----
 
 /** What makes two holes the same: their sizes to a hundredth, and the side they start from. */
-export const holeKind = (h: Hole) => JSON.stringify([h.d, h.depth, h.bore, h.sink].map((x) => (x === null ? null : [x].flat().map((n) => +n.toFixed(2)))).concat([[+h.far]]));
+const kindOf = new WeakMap<Hole, string>();
+export const holeKind = (h: Hole): string => { let k = kindOf.get(h); if (k === undefined) kindOf.set(h, (k = sayKind(h))); return k; };
+const sayKind = (h: Hole) => JSON.stringify([h.d, h.depth, h.bore, h.sink].map((x) => (x === null ? null : [x].flat().map((n) => +n.toFixed(2)))).concat([[+h.far]]));
 /** Holes alike share a letter: A1, A2, B1. */
 export function holeTags(v: View): { tag: string; hole: Hole }[] { const kinds = new Map<string, Hole[]>(); for (const h of v.holes) { const k = holeKind(h); kinds.set(k, [...(kinds.get(k) ?? []), h]); } return [...kinds.values()].sort((a, b) => a[0].d - b[0].d).flatMap((l, i) => l.sort((a, b) => a.at[0] - b.at[0] || a.at[1] - b.at[1]).map((hole, j) => ({ tag: `${LETTERS[i % LETTERS.length]}${j + 1}`, hole }))); }
-function trimmings(name: string, d: Doc, h: number): Ent[] {
-  const { view: v, ents: own } = d.blocks[name], w = v!, out: Ent[] = []; let id = w.n + 1; const put = (s: Shape, on: string, more: Partial<Ent> = {}) => out.push({ id: id++, layer: on, color: null, ltype: null, lw: null, ...more, ...s } as Ent), words = (text: string, at: P, more: Partial<Ent> = {}, k = 1) => put({ t: "text", at, h: h * k, rot: 0, text, just: "MC" }, "Dimensions", more); void own;
+const slots = new WeakMap<Ent, { a: P; b: P; r: number }[]>();
+/** The slots of a view, read once for as long as its lines stay the same. */
+function square1(name: string, d: Doc): { a: P; b: P; r: number }[] | null { const b = d.blocks[name], first = b.ents[0]; if (!first || b.view!.kind === "iso") return null; let l = slots.get(first); if (!l) { const s = square({ t: "insert", name, at: [0, 0], scale: 1, rot: 0, flip: false, id: 0, layer: "0", color: null, ltype: null, lw: null }, b.view!); l = s ? slotsOf(d, s).filter((q) => !q.hidden) : []; slots.set(first, l); } return l; }
+function trimmings(name: string, d: Doc, h0: number): Ent[] {
+  const { view: v, ents: own } = d.blocks[name], w = v!, h = w.letters ?? h0, out: Ent[] = []; let id = w.n + 1; const put = (s: Shape, on: string, more: Partial<Ent> = {}) => out.push({ id: id++, layer: on, color: null, ltype: null, lw: null, ...more, ...s } as Ent), words = (text: string, at: P, more: Partial<Ent> = {}, k = 1) => put({ t: "text", at, h: h * k, rot: 0, text, just: "MC" }, "Dimensions", more); void own;
   const kids = Object.entries(d.blocks).filter(([n, b]) => b.view?.parent === name && d.ents.some((e) => e.t === "insert" && e.name === n)).map(([, b]) => b.view!), at = (p: P) => G.mul(drawnAt(w.spec, p), w.k); let low = w.box[1];
   for (const c of kids) {
     if (c.kind === "detail" && c.spec.circle) { const [x, y, r] = c.spec.circle, m = at([x, y]), R = r * w.k; put({ t: "circle", c: m, r: R }, "Section"); words(c.letter!, G.add(m, G.polar([0, 0], Math.PI / 4, R + h * 1.1)), {}, 1.3); }
@@ -124,9 +138,13 @@ function trimmings(name: string, d: Doc, h: number): Ent[] {
     }
   }
   if (w.tags) for (const { tag, hole } of holeTags(w)) { const r = Math.max(hole.d, hole.bore?.[0] ?? 0, hole.sink?.[0] ?? 0) / 2; words(tag, G.add(at(hole.at), G.polar([0, 0], Math.PI / 4, r * w.k + h * 0.9))); }
+  // A thread seen face on is three quarters of a thin circle round its hole (ISO 6410-1).
+  for (const e of d.ents) if (e.t === "leader" && e.thread && e.tie?.a && d.ents.some((x) => x.id === e.tie!.a![0] && x.t === "insert" && x.name === name)) { const pin = e.tie.a[1].split("|")[1], hole = w.holes.find((q) => q.pin === pin); let r = 0; try { r = readThread(e.thread).major / 2; } catch { /* says so in the note */ } if (hole && r) for (const q of w.holes) if (q.part === hole.part && holeKind(q) === holeKind(hole) && !q.far) put({ t: "arc", c: at(q.at), r: r * w.k, s: (100 * Math.PI) / 180, e: (10 * Math.PI) / 180 }, "Tangent"); }
+  // Slots get centre lines as holes do.
+  const line = square1(name, d); if (line && w.spec.centre) for (const q of line) { const a = at(q.a), b = at(q.b), u = G.unit(G.sub(b, a)), n = G.left(u), m = G.mid(a, b), r = q.r * w.k, past = Math.min(h, r * 0.8); for (const [p, z] of [[G.sub(a, G.mul(u, r + past)), G.add(b, G.mul(u, r + past))], [G.sub(m, G.mul(n, r + past)), G.add(m, G.mul(n, r + past))]] as [P, P][]) put({ t: "line", a: p, b: z }, "Center", { lts: Math.min(1, (r + past) / (w.letters ?? h) / 6) / (UNIT_MM[d.units.unit]) }); }
   const mid = (w.box[0] + w.box[2]) / 2, said = w.kind === "section" ? `SECTION ${w.letter}-${w.letter}` : w.kind === "detail" ? `DETAIL ${w.letter}` : "", 
-    // On a sheet it is the scale on the paper that counts. A view at full size says so only beside others that are not.
-    sheets = d.sheets.map((s) => shownViews(s, d)).filter((l) => l.some((x) => x.name === name)), real = sheets.length ? [...new Set(sheets.flat().filter((x) => x.name === name).map((x) => x.scale))] : [w.scale], more = real.some((s) => s !== 1) || sheets.some((l) => l.some((x) => x.scale !== 1)) ? `SCALE ${real.map(sayScale).join(" AND ")}` : ""; let y = low - h * 2.5;
+    // On a sheet it is the scale on the paper that counts. A view says its own only where the title block says another.
+on = d.sheets.map((s) => ({ s, l: shownViews(s, d) })).filter((q) => q.l.some((x) => x.name === name)), real = on.length ? [...new Set(on.flatMap((q) => q.l).filter((x) => x.name === name).map((x) => x.scale))] : [w.scale], more = (on.length ? on.some((q) => q.l.some((x) => x.name === name && sayScale(x.scale) !== sheetScale(q.s, d))) : w.scale !== 1) ? `SCALE ${real.map(sayScale).join(" AND ")}` : ""; let y = Math.min(low, w.box[1] - (w.drop ?? 0)) - h * 2.5;
   for (const s of [said, more]) if (s) { words(s, [mid, y]); y -= h * 1.7; } if (w.late) words(`OUT OF DATE: ${w.late}`, [mid, y], { color: "#e8635a" }); return out;
 }
 /** Labels and cutting lines follow what is drawn. Gives back the same drawing when nothing differs. */
@@ -143,7 +161,7 @@ export const loose = (e: Extract<Ent, { t: "dim" }>) => !!e.from && (e.kind === 
 
 /** The pins of a view that something holds on to. */
 const names = (d: Doc, block: string): string[] => { const ids = new Set(d.ents.filter((e) => e.t === "insert" && e.name === block).map((e) => e.id)), out = new Set<string>(); for (const e of d.ents) { if ("tie" in e && e.tie && e.t !== "hatch") for (const t of Object.values(e.tie) as (Tie | undefined)[]) if (t && ids.has(t[0]) && /^[vre]\|/.test(t[1])) { const [k, a, b] = t[1].split("|"); out.add(a); if (k === "e") out.add(b); } if (e.t === "table" && e.of?.k === "holes" && ids.has(e.of.view) && e.of.pin) out.add(e.of.pin); } for (const b of Object.values(d.blocks)) if (b.view?.parent === block) b.view.hold?.forEach((h) => out.add(h.pin)); return [...out]; };
-export type Job = { do: "stamp" } | { do: "parts" } | { do: "views"; views: { spec: Spec; pins: string[] }[] };
+export type Job = { do: "letters"; text: string } | { do: "stamp" } | { do: "parts" } | { do: "views"; views: { spec: Spec; pins: string[] }[] };
 export const askFor = (d: Doc, list: string[], specs: Record<string, Spec> = {}): Job => ({ do: "views", views: list.map((n) => ({ spec: specs[n] ?? d.blocks[n].view!.spec, pins: names(d, n) })) });
 /** The pins a cut or a detail was put on, best first: the middle of something round, then a corner, no further than `most` true millimetres. A few, since any one of them may go. */
 export function heldAt(v: View, far: (p: P) => number, most: number): { pin: string; at: P }[] {
@@ -209,7 +227,7 @@ async function once(E: Engine): Promise<string | null | undefined> {
   let got = (await E.model(askFor(now, list))) as Answer; if (busy()) return; const s = steer(now, list, got); if (Object.keys(s.specs).length) { got = (await E.model(askFor(now, list, s.specs))) as Answer; if (busy()) return; }
   // Another model altogether is not drawn over this one's views.
   const parts = new Set(partNames(got.parts)), known = new Set(list.flatMap((n) => now.blocks[n].view!.names)), pins = got.views.flatMap((v) => Object.values(v.moved ?? {})); if (![...known].some((n) => parts.has(n)) || (pins.length > 1 && pins.every((p) => !p))) return late("the 3D model is now a different one");
-  const r = renew(now, list, got, s.change); E.change(() => { E.doc = r.doc; }); return `${said(list.length, "view")} drawn again from the changed model.${r.lost ? ` ${said(r.lost, "size or note")} lost the edge it was on.` : ""}${r.failed.length ? ` Not drawn: ${r.failed.join("; ")}.` : ""}${astray(r.doc)}`;
+  const r = renew(now, list, got, s.change); E.change(() => { E.doc = r.doc; }); return `${said(list.length, "view")} drawn again from the changed model.${r.lost ? ` ${said(r.lost, "size or note")} lost the edge it was on.` : ""}${r.failed.length ? ` Not drawn: ${r.failed.join("; ")}.` : ""}${astray(r.doc)}${E.unsized()}`;
 }
 /** Cuts and details whose hole is gone. */
 export const astray = (d: Doc) => Object.values(d.blocks).filter((b) => b.view?.astray).map((b) => ` ${b.view!.title} was put on a hole or corner that is gone: check where it is.`).join("");

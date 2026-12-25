@@ -89,4 +89,4 @@ export function general(g: General, size: number, decimals: number, kind: "lengt
 /** The angular part of ISO 2768-1, in degrees, by the length of the shorter side in mm. */
 export function angleTolerance(g: keyof typeof CLASSES, side: number): number { const row = [[10, 60, 60, 90, 180], [50, 30, 30, 60, 120], [120, 20, 20, 30, 60], [400, 10, 10, 15, 30], [Infinity, 5, 5, 10, 20]].find((r) => side <= r[0])!; return row["fmcv".indexOf(g) + 1] / 60; }
 /** The note a drawing carries for them. */
-export const sayGeneral = (g: General, unit = "mm") => ("iso" in g ? `ISO 2768-${g.iso}` : [...Object.entries(g.by).map(([k, v]) => `${+k ? `.${"X".repeat(+k)}` : "0"} ±${v}`), ...(g.angle ? [`angles ±${g.angle}°`] : [])].join("  ") + ` ${unit}`);
+export const sayGeneral = (g: General) => ("iso" in g ? `ISO 2768-${g.iso}` : [...Object.entries(g.by).map(([k, v]) => `${+k ? `.${"X".repeat(+k)}` : "0"} ±${v}`), ...(g.angle ? [`angles ±${g.angle}°`] : [])].join("  "));

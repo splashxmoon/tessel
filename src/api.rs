@@ -554,6 +554,10 @@ impl App {
             // Everything about a sketch, asked by the window it is drawn in.
             "sketch" => script::drawn::call(a),
             // Views, corners and tables for the drawing window.
+            // Letters for a printout need no model.
+            "drawing" if a["do"] == "letters" => {
+                crate::drawing::letters(a["text"].as_str().unwrap_or(""))
+            }
             "drawing" => crate::drawing::call(&*self.model()?, a),
             "bake" => {
                 let src: String = arg(a, "script")?;

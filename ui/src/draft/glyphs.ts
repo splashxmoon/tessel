@@ -4,8 +4,10 @@ type Words = { at: P; h: number; rot: number; text: string; align?: number };
 export type Marks = { lines: P[][]; fills: P[][]; texts: Words[] };
 
 const NARROW = "278 278 355 556 556 889 667 191 333 333 389 584 278 333 278 278 556 556 556 556 556 556 556 556 556 556 278 278 584 584 584 556 1015 667 667 722 722 667 611 778 722 278 500 667 556 833 722 778 667 778 722 667 611 722 667 944 667 667 611 278 278 278 469 556 333 556 556 500 556 556 278 556 556 222 222 500 222 833 556 556 556 556 333 500 278 556 500 722 500 500 500 334 260 334 584".split(" ").map(Number);
+const REST: Record<string, number> = { "Ø": 778, "⌀": 778, "°": 400, "±": 584, "×": 584, "÷": 584, "¼": 834, "½": 834, "¾": 834, "¹": 333, "²": 333, "³": 333, "ß": 611, "Æ": 1000, "æ": 889, "ø": 611, "‚": 222, "„": 333, "…": 1000, "‰": 1000, "‹": 333, "›": 333, "Œ": 1000, "œ": 944, "‘": 222, "’": 222, "“": 333, "”": 333, "•": 350, "—": 1000, "™": 1000, "®": 737, "©": 737 };
+const wideOf = (c: string): number => NARROW[c.charCodeAt(0) - 32] ?? REST[c] ?? (c > "\u2e7f" ? 1000 : (() => { const b = c.normalize("NFD")[0]; return b === c ? 556 : wideOf(b); })());
 /** The width of some words in Helvetica at size 1, from its published character widths. */
-export const helvetica = (s: string) => [...s].reduce((n, c) => n + (NARROW[c.charCodeAt(0) - 32] ?? (c === "Ø" || c === "⌀" ? 778 : c === "°" ? 400 : 556)), 0) / 1000;
+export const helvetica = (s: string) => [...s].reduce((n, c) => n + wideOf(c), 0) / 1000;
 /** Capitals are `h` tall, which is 0.72 of the size of the letters. */
 const plainWidth = (s: string, h: number) => (helvetica(s) * h) / 0.72;
 
@@ -37,7 +39,7 @@ export const GLYPHS: Record<string, Glyph> = {
 };
 /** Letters in a circle, the material modifiers. */
 export const CIRCLED: Record<string, string> = { "Ⓜ": "M", "Ⓛ": "L", "Ⓕ": "F", "Ⓟ": "P", "Ⓣ": "T", "Ⓤ": "U", "Ⓢ": "S", "Ⓔ": "E", "Ⓡ": "R" };
-const SPECIAL = new RegExp(`[${Object.keys(GLYPHS).filter((k) => k !== "⌀").join("")}${Object.keys(CIRCLED).join("")}]`), ALL = new RegExp(`([${Object.keys(GLYPHS).join("")}${Object.keys(CIRCLED).join("")}])`);
+const SPECIAL = new RegExp(`[${Object.keys(GLYPHS).filter((k) => k !== "⌀").join("")}${Object.keys(CIRCLED).join("")}]`), ALL = new RegExp(`([${Object.keys(GLYPHS).filter((k) => k !== "⌀").join("")}${Object.keys(CIRCLED).join("")}])`);
 /** Whether some words need drawing by `rich`. Ordinary fonts have the diameter sign. */
 export const hasGlyph = (s: string) => SPECIAL.test(s);
 const CIRC = 1.5;

@@ -236,7 +236,8 @@ impl Body {
         for (i, (t, _)) in curved.iter().enumerate() {
             place[*t as usize] = i as u32;
         }
-        let tol = (size * 3e-6).max(1e-4);
+        // Outlines are kept to a thousandth, so the points of an arc lie that far off it.
+        let tol = (size * 3e-6).max(1.3e-3);
         let run = |l: &[Edge]| -> Vec<Chain> {
             chains(l, &|v| verts[v as usize], BEND)
                 .into_iter()

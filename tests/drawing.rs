@@ -617,3 +617,26 @@ fn the_screen_tests_use_real_answers() {
         }
     }
 }
+
+/// Letters for a printout come as outlines, or not at all: never a wrong word.
+#[test]
+fn letters_a_pdf_lacks_are_outlines_or_refused() {
+    let e = tessel::drawing::letters("سلام").unwrap_err();
+    assert!(e.contains("change shape"), "{e}");
+    // Which fonts there are depends on the computer, so only what came is judged.
+    if let Ok(v) = tessel::drawing::letters("ЖО") {
+        for c in ["Ж", "О"] {
+            let l = &v["letters"][c];
+            let w = l["w"].as_f64().unwrap();
+            assert!((0.5..1.2).contains(&w), "{c} is {w} wide");
+            let lines = l["lines"].as_array().unwrap();
+            assert_eq!(lines.len(), if c == "О" { 2 } else { 1 });
+            let tall = lines
+                .iter()
+                .flat_map(|l| l.as_array().unwrap())
+                .map(|p| p[1].as_f64().unwrap())
+                .fold(0.0, f64::max);
+            assert!((0.65..0.8).contains(&tall), "{c} is {tall} tall");
+        }
+    }
+}

@@ -13,7 +13,7 @@ import * as G from "./geom.ts";
 import type { Ent } from "./geom.ts";
 import { mergeLayer, rename, resize, setSheet } from "./more.ts";
 import { allProps, setProp, type Prop } from "./props.ts";
-import { FIELDS, PAPERS, SCALES, sayScale } from "./sheet.ts";
+import { FIELDS, PAPERS, SCALES, sayScale, valueOf } from "./sheet.ts";
 
 /** Friendly names for the hatch patterns. */
 const HATCHES: Record<string, string> = { SOLID: "Solid", ANSI31: "Diagonal", ANSI32: "Steel", ANSI37: "Crosshatch", LINE: "Lines", NET: "Squares", HONEY: "Honeycomb", DASH: "Dashes", DOTS: "Dots" };
@@ -21,7 +21,7 @@ const LAYERS = "By layer", MIXED = "\u0000";
 const types = Object.keys(LTYPES).map((t) => ({ value: t, label: t })), weights = WEIGHTS.map((w) => ({ value: String(w), label: `${w} mm` }));
 const both = (l: { value: string; label: string }[]) => [{ value: "", label: LAYERS }, ...l];
 
-export function Side({ engine, run, onStyles }: { engine: Engine; run: (name: string) => void; onStyles: () => void }) {
+export function Side({ engine, run, onStyles, onTitle }: { engine: Engine; run: (name: string) => void; onStyles: () => void; onTitle: () => void }) {
   const [naming, setNaming] = useState(""), [kind, setKind] = useState(""), color = useRef<HTMLInputElement>(null), took = useRef<(v: string) => void>(() => {});
   const doc = engine.doc, all = engine.chosen, kinds = new Map<Ent["t"], number>(); for (const e of all) kinds.set(e.t, (kinds.get(e.t) ?? 0) + 1);
   const chosen = kind && kinds.has(kind as Ent["t"]) ? all.filter((e) => e.t === kind) : all, now = engine.now, sheet = doc.sheets[engine.tab];
@@ -63,7 +63,8 @@ export function Side({ engine, run, onStyles }: { engine: Engine; run: (name: st
           <Button size="sm" variant="secondary" onClick={() => change(() => { setSheet(engine, { ports: sheet.ports.filter((_, i) => i !== engine.port) }); engine.port = -1; })}>Remove view</Button>
         </> : <p className="note">{sheet.ports.length ? "Click a view to set its scale." : "This sheet has no views yet."}</p>}
         <Switch label="Title block" size="sm" checked={sheet.block} onChange={(e) => { const on = e.target.checked; change(() => resize(engine, { block: on })); }} />
-        {sheet.block && <dl className="facts">{FIELDS.map((f) => <div key={f}><dt>{f}</dt><dd><Txt label={f} value={sheet.title[f] ?? ""} onDone={(v) => change(() => setSheet(engine, { title: { ...sheet.title, [f]: v } }))} /></dd></div>)}</dl>}
+        {sheet.block && <><dl className="facts">{FIELDS.map((f) => <div key={f}><dt>{f}</dt><dd><Txt label={f} value={sheet.title[f] ?? ""} placeholder={valueOf(sheet, doc, f) || undefined} onDone={(v) => change(() => setSheet(engine, { title: { ...sheet.title, [f]: v } }))} /></dd></div>)}</dl>
+          <Button size="sm" variant="secondary" onClick={onTitle}>Logo, layout and templates</Button></>}
       </>
     );
   }
