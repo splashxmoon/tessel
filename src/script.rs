@@ -2588,6 +2588,24 @@ pub fn build(
     build_upto(src, None, set, cancel)
 }
 
+/// All parts as one solid. Many of them are joined in groups, so that a person can stop it.
+fn joined(all: Vec<Manifold>, stop: &AtomicBool) -> Result<Manifold, String> {
+    if all.len() <= 64 {
+        return Ok(Manifold::batch_boolean(&all, OpType::Add));
+    }
+    let mut left = all;
+    while left.len() > 1 {
+        let mut next = Vec::new();
+        for l in left.chunks(16) {
+            if stop.load(Ordering::Relaxed) {
+                return Err("Script terminated".into());
+            }
+            next.push(Manifold::batch_boolean(l, OpType::Add));
+        }
+        left = next;
+    }
+    Ok(left.remove(0))
+}
 /// The same, rolled back: only the script's first `upto` bytes are built.
 pub fn build_upto(
     src: &str,
@@ -2595,7 +2613,7 @@ pub fn build_upto(
     set: &HashMap<String, f64>,
     cancel: Arc<AtomicBool>,
 ) -> Result<Model, String> {
-    let mut st = run(src, upto, set, cancel)?;
+    let mut st = run(src, upto, set, cancel.clone())?;
     if st.extra.rolled.is_some() {
         // Joints and goals may speak of parts that are not made yet.
         st.motion = None;
@@ -2605,7 +2623,7 @@ pub fn build_upto(
         st.parts[0].2.0.clone()
     } else {
         let all: Vec<_> = st.parts.iter().map(|p| (*p.2.0).clone()).collect();
-        Arc::new(Manifold::batch_boolean(&all, OpType::Add))
+        Arc::new(joined(all, &cancel)?)
     };
     let solids = st.parts.iter().map(|p| p.2.0.clone()).collect();
     let curves = st.parts.iter().map(|p| p.2.2.clone()).collect();

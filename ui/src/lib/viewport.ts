@@ -668,6 +668,10 @@ export class Viewport {
     else this.fly = { from: this.camera.position.clone(), to, tf: this.controls.target.clone(), tt, at: performance.now() };
     this.dirty = true;
   }
+  /** What the middle and right buttons do, for people who come from another program, and the wheel the other way round. */
+  setMouse(of: (e: PointerEvent) => "turn" | "slide" | "zoom" | null, backwards: boolean) { this.mouse = of; this.backwards = backwards; }
+  private mouse: ((e: PointerEvent) => "turn" | "slide" | "zoom" | null) | null = null;
+  private backwards = false;
   setUnit(u: Unit) { this.overlay.unit = u; if (this.snapStep) { this.snapStep = u === "in" ? 1.27 : 1; if (this.handle === "move") this.gizmo.setTranslationSnap(this.snapStep); } this.dirty = true; }
   /** No perspective: a very long lens from far away. */
   setFlat(on: boolean) {
@@ -1027,6 +1031,12 @@ export class Viewport {
       // ⇧ and a drag draws a box around things, in Design.
       if (e.shiftKey && e.button === 0 && !onGrip && this.mode === "design" && !this.measuring && this.aim !== "place" && this.controls.enabled) { box = this.pointer = [e.clientX - this.host.getBoundingClientRect().left, e.clientY - this.host.getBoundingClientRect().top]; this.controls.enabled = false; }
     }, true);
+    el.addEventListener("pointerdown", (e) => {
+      const way = e.button ? this.mouse?.(e) : null;
+      // The camera swaps turning and sliding by itself while ⇧, ⌘ or Control is down.
+      if (way) this.controls.mouseButtons[e.button === 1 ? "MIDDLE" : "RIGHT"] = way === "zoom" ? THREE.MOUSE.DOLLY : (way === "turn") !== (e.shiftKey || e.metaKey || e.ctrlKey) ? THREE.MOUSE.ROTATE : THREE.MOUSE.PAN;
+      this.controls.zoomSpeed = 1;
+    }, true);
     const boxEnd = (keep: boolean, add = false) => {
       if (!box) return;
       const a = box, b = this.pointer, big = Math.hypot(b[0] - a[0], b[1] - a[1]) > 5;
@@ -1068,6 +1078,7 @@ export class Viewport {
     // Two fingers on a trackpad turn the view, and slide it with ⇧. A pinch and a mouse wheel zoom.
     let pad = false, padAt = 0;
     this.host.addEventListener("wheel", (e) => {
+      this.controls.zoomSpeed = this.backwards && !e.ctrlKey ? -1 : 1;
       if (e.target !== el || e.ctrlKey || !this.controls.enabled) return;
       const w = e as WheelEvent & { wheelDeltaY?: number }, now = performance.now();
       // A trackpad's old wheelDelta is three times its delta; a wheel's is not. One gesture keeps its kind.

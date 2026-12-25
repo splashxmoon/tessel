@@ -3,6 +3,7 @@ import { Button } from "@/components/ui/button";
 import { DropdownMenu, type DropdownMenuItem } from "@/components/ui/dropdown-menu";
 import { IconButton } from "@/components/ui/icon-button";
 import { Select } from "@/components/ui/select";
+import { useGuide } from "@/guide/store";
 import { SegmentedControl } from "@/components/ui/segmented-control";
 import { Tooltip } from "@/components/ui/tooltip";
 import type { Check, ModelInfo, Param, Poll } from "@/lib/api";
@@ -47,6 +48,8 @@ type Props = {
 
 export function DesignPanel(p: Props) {
   const { tab, setTab, model, check, script, error, locked, live, base } = p;
+  // The script and its words stay one search away.
+  const simple = useGuide().layout === "simple";
   const line = error?.match(/line (\d+)/)?.[1];
   const size = model && model.max.map((v, i) => v - model.min[i]);
   const [find, setFind] = useState("");
@@ -57,7 +60,7 @@ export function DesignPanel(p: Props) {
     <section className="panel side" data-tall={tab === "script" || tab === "help" || undefined} aria-label="Design">
       <header className="panel-head" data-tauri-drag-region="deep">
         <SegmentedControl aria-label="Design view" size="sm" fullWidth value={tab} onChange={setTab}
-          options={[{ value: "sizes", label: "Model" }, { value: "script", label: "Script" }, { value: "versions", label: "Versions" }, { value: "help", label: "Help" }]} />
+          options={([{ value: "sizes", label: "Model" }, { value: "script", label: "Script" }, { value: "versions", label: "Versions" }, { value: "help", label: "Help" }] as const).filter((o) => !simple || o.value === "sizes" || o.value === "versions" || o.value === tab)} />
       </header>
       {tab === "sizes" && p.work && <Steps work={p.work} agent={p.agent} on={!!live} />}
       {tab === "sizes" && !p.work && (
@@ -77,7 +80,7 @@ export function DesignPanel(p: Props) {
                 {!sizes.length && <p className="note">No size is called that.</p>}
                 {model.extra.worked.length > 0 && <Worked list={model.extra.worked} />}
               </div>
-            ) : <p className="note">This model has no adjustable sizes. Ask the agent to add some, or write <code>param("width", 40.0, 10.0, 90.0)</code> in the script.</p>}
+            ) : <p className="note">No sizes to slide here yet. Change numbers under How it is made, or write <code>param("width", 40.0, 10.0, 90.0)</code> in the script. An agent can add them too.</p>}
           </Section>
           {model && (
             <Section id="parts" title={model.parts.length > 1 ? `Parts (${model.parts.length})` : "Part"}

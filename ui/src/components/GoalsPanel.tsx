@@ -28,6 +28,7 @@ export function GoalsPanel({ head, goals, check, busy, onRun, onStop, onAsk, onR
       {head}
       <div className="panel-body">
         {goals && !all.length && <p className="note">Nothing is said yet about what this design must do. Tell the agent, such as "holds 50 kg here, bends under 1 mm, weighs under 200 g", and each becomes a goal that passes or fails.</p>}
+        {goals && !all.length && <p className="note">To write one yourself, add a line such as <code>goal("weight &lt; 200 g");</code> under Script in Design.</p>}
         {all.length > 0 && <div className="goals-sum" role="status"><b data-level={sum.level}>{sum.word}</b>{sum.about && <p>{sum.about}</p>}</div>}
         {run && <Running title={doing(check!.doing)} progress={check!.progress} since={began.current} />}
         {all.length > 0 && <ul className="goals">{all.map((g) => <Item key={g.n} g={g} />)}</ul>}
