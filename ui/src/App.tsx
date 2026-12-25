@@ -258,7 +258,7 @@ export function App() {
         if (text(e) === "superseded") return;
         opts.done?.(false);
         // A change made by hand that cannot be built is taken back.
-        if (opts.back !== undefined && live.current.script === src) { want.current = null; view.current?.endTrial(); setScript(opts.back); setCut(opts.backCut ?? null); setTick((t) => t + 1); say(`That cannot be done here: ${text(e)}`, true); }
+        if (opts.back !== undefined && live.current.script === src) { want.current = null; view.current?.endTrial(); setScript(opts.back); setCut(opts.backCut ?? null); setTick((t) => t + 1); say(opts.done ? `The agent's version does not build with your changes, so yours stays. ${text(e)}` : `That cannot be done here: ${text(e)}`, true); }
         else setError(text(e));
       } finally {
         building.current.busy = false;

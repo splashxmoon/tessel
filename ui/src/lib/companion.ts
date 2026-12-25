@@ -97,7 +97,8 @@ export function useCompanion(h: Host) {
   const active = !!offer && offer.state === "open" && left.length > 0 && !holding && !turn.current.next;
   const src = useMemo(() => (active && offer && reading ? chosen(offer, h.script, reading, picked) : h.script), [active, offer, reading, picked, h.script]);
   const { taken, bad, keeping } = taking(reading, picked);
-  const some = active && src !== h.script, ready = some && !!diff && diff.src === src && diff.rev === h.rev;
+  // For a value that cannot be used there is no shape to draw and no figure to give.
+  const some = active && !bad && src !== h.script, ready = some && !!diff && diff.src === src && diff.rev === h.rev;
 
   useEffect(() => {
     if (!some || h.cut !== null) { setDiff(null); setProblem(null); return; }
