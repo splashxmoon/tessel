@@ -91,6 +91,7 @@ export const Icons = {
   grip: icon(<path d="M9 6v.1M15 6v.1M9 12v.1M15 12v.1M9 18v.1M15 18v.1" strokeWidth="2.400" />),
   table: icon(<><rect x="3.500" y="5" width="17" height="14" rx="2" /><path d="M3.500 10h17M9.500 5v14" /></>),
   part: icon(<><path d="m12 3 8 4.500v9L12 21l-8-4.500v-9z" fill="currentColor" fillOpacity=".25" /><path d="m4 7.500 8 4.500 8-4.500M12 12v9" /></>),
+  catalogue: icon(<><path d="M8 3.500h8l2.500 3.500-2.500 3.500H8L5.500 7z" /><path d="M9.500 10.500V20h5v-9.500M9.500 13.500l5 1.500M9.500 16.500l5 1.500" /></>),
   mate: icon(<><path d="M4 5h7v14H4zM13 5h7v14h-7z" /><path d="M9 12h6" strokeWidth="2.400" /></>),
   plane: icon(<path d="M3 15 9 7h12l-6 8zM12 11V4m0 0-2 2m2-2 2 2" />),
   axis: icon(<><path d="M5 19 19 5" strokeDasharray="5 2 1.500 2" /><path d="M15 5h4v4" /></>),

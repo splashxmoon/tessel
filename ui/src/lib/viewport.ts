@@ -195,6 +195,7 @@ export class Viewport {
     this.readout.className = "drag-readout";
     this.readout.hidden = true;
     host.append(this.readout);
+    this.watchHold();
     this.watchPointer(r.domElement);
     this.setBed(this.bedSize);
     this.seen = new ResizeObserver(() => this.resize());
@@ -620,6 +621,7 @@ export class Viewport {
     this.gone = on ? gone.map((g) => new THREE.Vector3(...g)) : [];
     this.unpreview();
     this.showSpots(this.lights);
+    this.drawTrail();
     this.place();
   }
   private spread() {
@@ -627,6 +629,62 @@ export class Viewport {
     this.pieces.forEach((p, i) => { const g = this.gone[i]; if (g) for (const o of [p.mesh, p.line]) { o.matrixAutoUpdate = false; o.matrix.makeTranslation(g); o.matrixWorldNeedsUpdate = true; } });
   }
   get exploded() { return this.gone.length > 0; }
+  /** Lines from where parts belong to where they are pulled, and a box around a place to look at. */
+  private trail = new THREE.Group();
+  private marked = new THREE.Group();
+  private drawTrail() {
+    free(this.trail);
+    const pts: number[] = [];
+    this.gone.forEach((g, i) => { const b = this.hidden.has(i) || g.length() < 0.5 ? null : this.boxOf(i); if (b) pts.push(...b.mid, b.mid[0] + g.x, b.mid[1] + g.y, b.mid[2] + g.z); });
+    if (pts.length) this.trail.add(this.stroke(new Float32Array(pts), ACCENT, 1.2));
+    if (!this.trail.parent) this.model.parent!.add(this.trail, this.marked);
+    this.trail.position.copy(this.model.position);
+    this.dirty = true;
+  }
+  /** Goes to a place in the model and draws a box around it; null takes the box away. */
+  see(box: [Vec3, Vec3] | null) {
+    free(this.marked);
+    this.dirty = true;
+    if (!box) return;
+    const pad = 0.4, a = box[0].map((v) => v - pad), b = box[1].map((v) => v + pad), pts: number[] = [];
+    for (let k = 0; k < 3; k++) for (const u of [0, 1]) for (const v of [0, 1]) { const c = [0, 0, 0], d = [0, 0, 0], i = (k + 1) % 3, j = (k + 2) % 3; c[k] = a[k]; d[k] = b[k]; c[i] = d[i] = u ? b[i] : a[i]; c[j] = d[j] = v ? b[j] : a[j]; pts.push(...c, ...d); }
+    this.marked.add(this.stroke(new Float32Array(pts), ACCENT, 2.5));
+    if (!this.marked.parent) this.model.parent!.add(this.trail, this.marked);
+    this.marked.position.copy(this.model.position);
+    const mid = new THREE.Vector3(...a.map((v, k) => (v + b[k]) / 2) as Vec3).add(this.model.position), size = Math.max(12, Math.hypot(...a.map((v, k) => b[k] - v)));
+    const way = this.camera.position.clone().sub(this.controls.target).normalize();
+    this.fly = { from: this.camera.position.clone(), to: mid.clone().addScaledVector(way, (size * 2.4) / Math.tan((this.camera.fov * Math.PI) / 360) / 2), tf: this.controls.target.clone(), tt: mid, at: performance.now() };
+  }
+  /** The face under a point of the window. */
+  faceUnder(x: number, y: number): Spot | null {
+    if (document.elementFromPoint(x, y) !== this.renderer.domElement) return null;
+    const h = this.hit({ clientX: x, clientY: y } as MouseEvent);
+    return h && this.faceAt(h);
+  }
+  /** Takes a press on a part before the camera does, to drag it as its mates let it. */
+  hold: { pull: (i: number, grab: Vec3, to: Vec3, fresh: boolean) => void; drop: () => void } | null = null;
+  private watchHold() {
+    let on: { i: number; grab: Vec3; plane: THREE.Plane; x: number; y: number; moved: boolean } | null = null;
+    this.host.addEventListener("pointerdown", (e) => {
+      if (!this.hold || e.button !== 0 || e.shiftKey || e.target !== this.renderer.domElement || this.measuring) return;
+      const h = this.hit(e);
+      if (!h) return;
+      e.stopPropagation(); e.preventDefault();
+      this.controls.enabled = false;
+      on = { i: h.i, grab: (h.own ?? h.p.clone().sub(this.model.position)).toArray() as Vec3, plane: new THREE.Plane().setFromNormalAndCoplanarPoint(this.camera.getWorldDirection(new THREE.Vector3()), h.p), x: e.clientX, y: e.clientY, moved: false };
+    }, true);
+    addEventListener("pointermove", (e) => {
+      if (!on || !this.hold || (!on.moved && Math.hypot(e.clientX - on.x, e.clientY - on.y) < 4)) return;
+      const b = this.renderer.domElement.getBoundingClientRect(), to = new THREE.Vector3();
+      this.ray.setFromCamera(new THREE.Vector2(((e.clientX - b.left) / b.width) * 2 - 1, 1 - ((e.clientY - b.top) / b.height) * 2), this.camera);
+      if (!this.ray.ray.intersectPlane(on.plane, to)) return;
+      this.hold.pull(on.i, on.grab, to.sub(this.model.position).toArray() as Vec3, !on.moved);
+      on.moved = true;
+    }, true);
+    const end = () => { if (!on) return; const was = on; on = null; this.controls.enabled = true; if (was.moved) this.hold?.drop(); else this.onPick(was.i, false); };
+    addEventListener("pointerup", end, true);
+    addEventListener("pointercancel", end, true);
+  }
   /** The middle of a piece's box and its size, in model space, or where `back` takes each point of it. */
   boxOf(i: number, back?: (x: number, y: number, z: number) => Vec3): { mid: Vec3; lo: Vec3; hi: Vec3 } | null {
     const g = (this.under ?? this.pieces)[i]?.mesh.geometry;

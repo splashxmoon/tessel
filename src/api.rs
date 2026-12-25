@@ -466,6 +466,8 @@ impl App {
                 let pair: Option<[usize; 2]> = arg(a, "pair")?;
                 Ok(json!(inspect::clearance(&m, arg(a, "least")?, pair)?))
             }
+            // The catalogue, the bill of materials, dragging, build order.
+            "assembly" => crate::assembly::call(|| self.model(), a),
             // Everything about a sketch, asked by the window it is drawn in.
             "sketch" => script::drawn::call(a),
             // Views, corners and tables for the drawing window.
@@ -1674,7 +1676,7 @@ fn model_json(m: &Model) -> Value {
         "parts": m.parts.iter().zip(&m.curves).map(|(p, c)| json!({"name": p.name, "color": p.color, "aid": p.aid, "triangles": p.mesh.tris.len(),
             "exact": c.as_ref().is_some_and(|c| c.exact())})).collect::<Vec<_>>(),
         "params": m.params.iter().map(|p| json!({"name": p.name, "value": p.value, "min": p.min, "max": p.max, "whole": p.whole})).collect::<Vec<_>>(),
-        "extra": m.extra, "joints": m.motion.as_ref().map(|s| s.joints.len()), "explode": inspect::exploded(m),
+        "extra": m.extra, "joints": m.motion.as_ref().map(|s| s.joints.len()), "explode": crate::assembly::apart(m),
         "log": m.log, "min": lo, "max": hi, "volume": m.solid.volume(),
     })
 }

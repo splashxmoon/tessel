@@ -26,6 +26,8 @@ pub mod drawn;
 pub mod features;
 #[path = "kit.rs"]
 mod kit;
+#[path = "kit/words.rs"]
+pub mod words;
 
 thread_local! {
     /// What a script should hear about without being stopped for it.
@@ -52,6 +54,8 @@ pub struct Solid(
     Arc<Vec<Piece>>,
     /// The imported part it still is, if it was only moved, turned or sized.
     Option<Arc<Curves>>,
+    /// The catalogue item it still is, if it was only moved or turned.
+    Option<Arc<words::Stock>>,
 );
 
 /// One marked piece of a script where it ended up in the model.
@@ -93,11 +97,12 @@ impl Solid {
             solid(f(&self.0))?.0,
             Arc::new(pieces.collect()),
             curves,
+            self.3.as_ref().and_then(|s| s.placed(lin, d)),
         ))
     }
     /// A solid made from this one, its pieces still where they were.
     fn keeps(&self, m: Manifold) -> Res<Solid> {
-        Ok(Solid(solid(m)?.0, self.1.clone(), None))
+        Ok(Solid(solid(m)?.0, self.1.clone(), None, None))
     }
     fn with(&self, other: &Solid, op: OpType) -> Res<Solid> {
         let out = solid(self.0.boolean(&other.0, op))?;
@@ -110,7 +115,7 @@ impl Solid {
             ..p.clone()
         });
         let all = self.1.iter().cloned().chain(theirs).take(MOST_PIECES);
-        Ok(Solid(out.0, Arc::new(all.collect()), None))
+        Ok(Solid(out.0, Arc::new(all.collect()), None, None))
     }
 }
 fn turn(a: Turn, b: Turn) -> Turn {
@@ -221,7 +226,7 @@ fn solid(m: Manifold) -> Res<Solid> {
             m.status()
         ));
     }
-    Ok(Solid(Arc::new(m), Arc::default(), None))
+    Ok(Solid(Arc::new(m), Arc::default(), None, None))
 }
 fn sketch(c: CrossSection) -> Sketch {
     Sketch(Arc::new(c), None)
@@ -296,6 +301,7 @@ fn gather(list: Array, f: impl Fn(&[Manifold]) -> Manifold) -> Res<Solid> {
     Ok(Solid(
         solid(f(&all))?.0,
         Arc::new(pieces.take(MOST_PIECES).collect()),
+        None,
         None,
     ))
 }
@@ -1289,6 +1295,7 @@ fn engine(state: Arc<Mutex<State>>, set: HashMap<String, f64>, cancel: Arc<Atomi
         Ok(())
     });
     features::add(&mut e, &state);
+    words::add(&mut e, &state);
     moving(&mut e, &state);
     must(&mut e, &state);
     // A mark the app puts around a piece to find it in the model again.
@@ -1308,7 +1315,7 @@ fn engine(state: Arc<Mutex<State>>, set: HashMap<String, f64>, cancel: Arc<Atomi
             lin: STILL,
             at: [0.0; 3],
         });
-        Dynamic::from(Solid(s.0, Arc::new(all), s.2))
+        Dynamic::from(Solid(s.0, Arc::new(all), s.2, s.3))
     });
     e.on_print(move |s| {
         let mut st = state.lock().unwrap();
@@ -1668,6 +1675,15 @@ fn engine(state: Arc<Mutex<State>>, set: HashMap<String, f64>, cancel: Arc<Atomi
         spin(&s, num(&a)?.clamp(1.0, 360.0))
     });
     e
+}
+
+/// Outlines the catalogue makes its parts from.
+pub(crate) fn gear_flat(module: f64, teeth: i64) -> Result<CrossSection, String> {
+    let s = gear(module, teeth).map_err(|e| e.to_string())?;
+    Ok((*s.0).clone())
+}
+pub(crate) fn rounded_flat(w: f64, h: f64, r: f64) -> CrossSection {
+    rounded(w, h, r)
 }
 
 /// Rounds every corner of a sketch, outside and in.
@@ -2422,7 +2438,7 @@ pub fn build_upto(
         st.parts[0].2.0.clone()
     } else {
         let all: Vec<_> = st.parts.iter().map(|p| (*p.2.0).clone()).collect();
-        Arc::new(Manifold::batch_boolean(&all, OpType::Add))
+        Arc::new(crate::assembly::whole::together(&all))
     };
     let solids = st.parts.iter().map(|p| p.2.0.clone()).collect();
     let curves = st.parts.iter().map(|p| p.2.2.clone()).collect();
@@ -2470,7 +2486,7 @@ impl Model {
         }
         let solids: Vec<_> = keep.iter().map(|i| self.solids[*i].clone()).collect();
         let all: Vec<_> = solids.iter().map(|s| (**s).clone()).collect();
-        let whole = Arc::new(Manifold::batch_boolean(&all, OpType::Add));
+        let whole = Arc::new(crate::assembly::whole::together(&all));
         Cow::Owned(Model {
             parts: keep.iter().map(|i| self.parts[*i].clone()).collect(),
             solids,

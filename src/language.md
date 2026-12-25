@@ -147,8 +147,23 @@ PLANES, AXES AND MATES
                               sizes. A round face is picked on its wall. Parts no mate names first stay where they are
       "coincident" flat faces lie on each other   "flush" they lie in one plane, looking the same way   "concentric" one axis
       "distance" ends with mm, "angle" with 0 to 180 degrees, 0 being face to face   "tangent" "parallel" "perpendicular"
+      "seated" one axis, both looking the same way: a screw in its hole. A last word "flipped" turns the first part the other way round:
+      mate("distance", "lid", p, n, "base", q, m, 5, "flipped")
+  rests_at("pin", [x, y, z], [rx, ry, rz])   where a part stands within what its mates leave free. The window writes it after a drag
   Mates place parts once, when the model is built; joints (under MOTION) then move them from there. Write joints for the placed parts.
   Prefer mates to numbers worked out by hand when one part sits on or in another.
+
+CATALOGUE AND BILL OF MATERIALS
+  part("screw 1", stock("ISO 4762", "M4x12"))   a bought part in its standard size, left out of prints, named and weighed in the bill.
+                              Families: ISO 4762 (socket head), ISO 7380-1 (button), ISO 10642 (countersunk), ISO 4017 (hex), ISO 7045,
+                              ISO 4026, ASME B18.3 (inch, "1/4-20x3/4"), nuts ISO 4032, ISO 4035, DIN 985, ASME B18.2.2, washers ISO 7089,
+                              ISO 7093-1, ASME B18.21.1, RX (heat-set insert), ISO 2338 (dowel), DIN 471 and DIN 472 (circlips),
+                              AS568 (O-ring), ISO 15 (bearing, "608"), LM-UU, ISO 3547, T-slot ("2020x300"), Corner bracket, MGN, MGN block,
+                              Smooth rod, Tr8, Spur gear, GT2 pulley, GT2 belt, Compression spring, NEMA ("NEMA 17"), Servo, Board.
+                              A wrong size is refused with the ones there are; never invent one
+  bought("pump", "maker and number")   a part you modelled is bought in   remark("lid", "anodise black")   a note in the bill
+  assembly("gearbox", ["housing", "shaft", "M4 screws"])   parts, or other assemblies, that are built as one
+  build_step(["base", "motor"], "Press the motor in")   one step of putting it together, in order. Without any, an order is worked out
 
 PARTS, CHECKS AND MESSAGES
   part("lid", solid)   part("lid", solid, "#e08a3c")   print("text")

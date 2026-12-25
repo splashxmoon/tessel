@@ -143,7 +143,7 @@ pub fn clearance(m: &Model, least: f64, pair: Option<[usize; 2]>) -> Result<Vec<
     let list: Vec<(usize, usize)> = match pair {
         Some([a, b]) if a < n && b < n && a != b => vec![(a, b)],
         Some(_) => return Err("Choose two different parts.".into()),
-        None if n > 200 => {
+        None if n > 3000 => {
             return Err("That is too many parts to compare each with every other.".into());
         }
         None => (0..n)
@@ -189,6 +189,10 @@ pub fn clearance(m: &Model, least: f64, pair: Option<[usize; 2]>) -> Result<Vec<
 /// leave by the shortest way out until each stands clear.
 pub fn exploded(m: &Model) -> Vec<P3> {
     let boxes: Vec<(P3, P3)> = m.solids.iter().map(|s| bounds(s)).collect();
+    spread(&boxes)
+}
+/// The same for parts known only by their boxes.
+pub(crate) fn spread(boxes: &[(P3, P3)]) -> Vec<P3> {
     let mut out = vec![[0.0; 3]; boxes.len()];
     if boxes.len() < 2 || boxes.len() > 400 {
         return out;

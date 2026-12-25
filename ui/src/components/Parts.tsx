@@ -8,6 +8,7 @@ import { SegmentedControl } from "@/components/ui/segmented-control";
 import { TextField } from "@/components/ui/text-field";
 import { Tooltip } from "@/components/ui/tooltip";
 import type { ModelInfo, Vec3 } from "@/lib/api";
+import { carried, spun } from "@/lib/assemble";
 import * as E from "@/lib/edits";
 import { within } from "@/lib/pieces";
 import type { Handle, Unit, Viewport } from "@/lib/viewport";
@@ -29,6 +30,10 @@ type Ctx = {
   say: (t: string, bad?: boolean) => void;
   /** Takes a tool in hand. */
   start: (tool: string) => void;
+  /** What an assembly adds to the menu of its parts. */
+  more?: (list: number[]) => DropdownMenuItem[];
+  /** Moves a part that mates hold, as far as they let it. False when none does. */
+  moved?: (list: number[], d: Vec3) => boolean;
 };
 export type Ask = { kind: "rename" | "pattern" | "colour"; list: number[] } | null;
 
@@ -42,13 +47,14 @@ export function useParts(c: Ctx) {
   const busy = () => { if (c.locked) c.say("The agent is working on the model. Change it when it is done, or stop it first.", true); return c.locked; };
 
   /** The same edit on each part, one after the other; any refusal stops it all. */
-  const each = (list: number[], f: (t: E.Target, i: number) => string, label: string, pick?: string[]) => {
+  const each = (list: number[], f: (t: E.Target, i: number) => string, label: string, pick?: string[], mates?: (src: string, t: E.Target, i: number) => string) => {
     if (busy() || !list.length) return;
     let src = c.script;
     for (const i of list) {
       const found = E.locate(src, names, i);
       if (!found.ok) return c.say(found.why, true);
       src = E.rewrite(src, found.target, { expr: f(found.target, i) });
+      if (mates) src = mates(src, found.target, i);
     }
     c.change(src, label, pick ?? list.map((i) => names[i]));
   };
@@ -57,14 +63,20 @@ export function useParts(c: Ctx) {
   // Mates took a part from where it was made; its own line of the script speaks of that place.
   const from = (i: number) => within(c.model?.extra.free.find((f) => f.part === names[i]));
   const made = (i: number): Vec3 => { const w = from(i), b = w && c.view?.boxOf(i, (x, y, z) => w.p([x, y, z])); return b?.mid ?? mid(i); };
-  const move = (list: number[], d: Vec3) => each(list, (t, i) => E.moved(t.expr, from(i)?.n(d) ?? d), `Moved ${what(list)}`);
+  /** Mates speak of places on the part as it was made, so those go along with it. */
+  const shifted = (d: Vec3) => (src: string, _: E.Target, i: number) => { const w = from(i)?.n(d) ?? d; return carried(src, names[i], (p) => p.map((v, k) => v + w[k]) as Vec3); };
+  const about = (t: E.Target, i: number, f: (v: Vec3) => Vec3) => { const m = E.pivot(t, made(i)); return (p: Vec3) => f(p.map((v, k) => v - m[k]) as Vec3).map((v, k) => v + m[k]) as Vec3; };
+  const move = (list: number[], d: Vec3) => { if (!c.moved?.(list, d)) each(list, (t, i) => E.moved(t.expr, from(i)?.n(d) ?? d), `Moved ${what(list)}`, undefined, shifted(d)); };
   /** Small steps from the keyboard; a run of them is one version. */
-  const nudge = (list: number[], d: Vec3) => each(list, (t, i) => E.moved(t.expr, from(i)?.n(d) ?? d), `Nudged ${what(list)}`);
-  const turn = (i: number, r: Vec3) => each([i], (t) => E.turned(t.expr, from(i)?.turn(r) ?? r, made(i)), `Turned ${what([i])}`);
+  const nudge = (list: number[], d: Vec3) => { if (!c.moved?.(list, d)) each(list, (t, i) => E.moved(t.expr, from(i)?.n(d) ?? d), `Nudged ${what(list)}`, undefined, shifted(d)); };
+  const turn = (i: number, r: Vec3) => {
+    if (c.model?.extra.free.some((f) => f.part === names[i] && !f.still)) return c.say(`Mates hold ${what([i])}. Turn it with Drag parts, or change one of its mates.`, true);
+    each([i], (t) => E.turned(t.expr, r, made(i)), `Turned ${what([i])}`, undefined, (src, t) => carried(src, names[i], about(t, i, (v) => spun(v, r)), (n) => spun(n, r)));
+  };
   const scale = (i: number, k: Vec3) => {
     const same = Math.abs(k[0] - k[1]) < 1e-6 && Math.abs(k[1] - k[2]) < 1e-6;
     if (!same && from(i)) return c.say("Mates turned this part, so scale it the same in every direction, or change its sizes.", true);
-    each([i], (t) => E.scaled(t.expr, same ? k[0] : k, made(i)), `Scaled ${what([i])}`);
+    each([i], (t) => E.scaled(t.expr, same ? k[0] : k, made(i)), `Scaled ${what([i])}`, undefined, (src, t) => carried(src, names[i], about(t, i, (v) => v.map((x, j) => x * k[j]) as Vec3), (n) => { const w = n.map((x, j) => x / k[j]), l = Math.hypot(...w) || 1; return w.map((x) => x / l) as Vec3; }));
   };
   const recolour = (list: number[], color: string) => {
     if (busy()) return;
@@ -139,6 +151,7 @@ export function useParts(c: Ctx) {
       { label: "Arrange", icon: Icons.align, disabled: off || !editable, submenu: ["MOVE", "ROTATE", "SCALE", "MIRROR", "ARRAY", "ARRAYPOLAR", "ARRAYPATH", "ALIGN", ...(one ? [] : ["DISTRIBUTE"]), "DROP"].map(tool) },
       { label: "Change its shape", icon: Icons.round, disabled: off || !editable, submenu: ["PRESSPULL", "FILLET", "CHAMFER", "HOLE", "SHELL", "DRAFT", "RIB", "SLICE"].map(tool) },
       ...(names.length > 1 ? [{ label: "Mate", icon: Icons.mate, shortcut: "J", disabled: off, onSelect: () => c.start("MATE") }] : []),
+      ...(c.more?.(list) ?? []),
       { label: "Combine", icon: Icons.join, disabled: off || list.length < 2, description: list.length < 2 ? "⇧-click to choose more" : undefined, submenu: [
         { label: "Join them", icon: Icons.join, onSelect: () => combine(list, "join") },
         { label: `Cut the others from ${list.length ? said(list[0]) : ""}`, icon: Icons.subtract, onSelect: () => combine(list, "cut") },

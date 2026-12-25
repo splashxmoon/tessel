@@ -7,12 +7,14 @@ import { SegmentedControl } from "@/components/ui/segmented-control";
 import { Tooltip } from "@/components/ui/tooltip";
 import type { Check, ModelInfo, Param, Poll } from "@/lib/api";
 import { length } from "@/lib/overlay";
-import type { Unit } from "@/lib/viewport";
+import type { Unit, Viewport } from "@/lib/viewport";
 import { Assembly } from "./Assembly";
 import { Editor } from "./Editor";
 import { History } from "./History";
 import { Icons } from "./icons";
 import { Making } from "./Making";
+import { PartsList } from "./PartsList";
+import type { Asm } from "@/lib/useAssembly";
 import { Measured } from "./Measured";
 import { Section } from "./Section";
 import { Slider } from "./Slider";
@@ -38,6 +40,7 @@ type Props = {
   agent: string; tools: Tools; onRow: (row: number) => void; row: number | null;
   onScript: (s: string) => void; onLive: (p: Param, v: number) => void; onCommit: (p: Param, v: number) => void;
   apart: number; setApart: (k: number) => void; onInsert: () => void; onChoose: (l: number[]) => void;
+  asm: Asm; view: Viewport | null;
   /** Opens the table of configurations, and takes another set in use. */
   onTable: () => void; onUse: (set: string) => void;
   onReset: () => void; onFix: () => void; onCopy: (t: string, what: string) => void;
@@ -81,27 +84,15 @@ export function DesignPanel(p: Props) {
             <Section id="parts" title={model.parts.length > 1 ? `Parts (${model.parts.length})` : "Part"}
               extra={<span className="head-end">
                 {p.hidden.length > 0 && <button className="link quiet" onClick={() => p.onHidden([])}>Show all</button>}
+                <Tooltip content="Catalogue: screws, bearings, motors" shortcut="B"><IconButton icon={Icons.catalogue} label="Open the catalogue" size="sm" disabled={locked} onClick={() => p.asm.setShop(true)} /></Tooltip>
                 <DropdownMenu aria-label="Add a shape" align="end" width={190} items={p.adds}
                   trigger={({ toggle, triggerProps }) => <Tooltip content="Add a shape"><IconButton icon={Icons.plus} label="Add a shape" size="sm" disabled={locked} {...triggerProps} onClick={toggle} /></Tooltip>} />
               </span>}>
-              <ul className="parts" onPointerLeave={() => p.onHover(-1)}>
-                {model.parts.map((x, i) => {
-                  const off = p.hidden.includes(i), on = p.sel.includes(i);
-                  return (
-                    <li key={i} data-on={on || undefined} data-off={off || undefined} onPointerEnter={() => p.onHover(i)}
-                      onContextMenu={(e) => { e.preventDefault(); p.onRowMenu(i, e.clientX, e.clientY); }}>
-                      <button className="layer-name" aria-pressed={on} title="Click to choose, ⇧-click to choose more, double-click to rename" onClick={(e) => p.onPick(i, e.shiftKey || e.metaKey)} onDoubleClick={() => !locked && p.onRename(i)}><i className="swatch" style={{ background: `rgb(${x.color.join(" ")})` }} />{cap(x.name)}{x.aid && <small title="Only there to check the fit. It is left out of prints and exports.">not printed</small>}</button>
-                      <DropdownMenu aria-label={`${cap(x.name)} actions`} align="end" width={236} items={p.partMenu(on ? p.sel : [i])}
-                        trigger={({ toggle, triggerProps }) => <IconButton className="on-hover" icon={Icons.more} label={`More for ${x.name}`} size="sm" {...triggerProps} onClick={toggle} />} />
-                      <IconButton icon={off ? Icons.eyeOff : Icons.eye} label={`${off ? "Show" : "Hide"} ${x.name}`} size="sm" onClick={() => p.onHidden(off ? p.hidden.filter((j) => j !== i) : [...p.hidden, i])} />
-                    </li>
-                  );
-                })}
-              </ul>
+              <PartsList model={model} sel={p.sel} hidden={p.hidden} locked={locked} onPick={p.onPick} onChoose={p.onChoose} onHidden={p.onHidden} onHover={p.onHover} onRename={p.onRename} onRowMenu={p.onRowMenu} />
               {!p.sel.length && !locked && <p className="note small">Click a part here or in the view to move it. ⇧‑click to choose more than one, right‑click for the rest.</p>}
             </Section>
           )}
-          {model && model.parts.length > 1 && <Assembly model={model} script={p.shown} locked={locked} unit={p.unit} apart={p.apart} setApart={p.setApart} onMate={() => p.tools.start("MATE")} onInsert={p.onInsert} onPick={p.onChoose} onChange={p.onShape} say={p.say} />}
+          {model && model.parts.length > 1 && <Assembly error={error} asm={p.asm} view={p.view} model={model} script={p.shown} locked={locked} unit={p.unit} apart={p.apart} setApart={p.setApart} onMate={() => p.tools.start("MATE")} onInsert={p.onInsert} onPick={p.onChoose} onChange={p.onShape} say={p.say} />}
           <History script={script} cut={p.cut} error={error} locked={locked} part={p.sel.length === 1 ? model?.parts[p.sel[0]]?.name ?? null : null} onChange={p.onHistory} onRoll={p.onRoll} onShow={p.onRow} onFix={p.onFix} say={p.say} />
           {model && !error && <Making t={p.tools} script={p.shown} sel={p.sel} locked={locked} onScript={p.onRow} />}
           {model && size && (

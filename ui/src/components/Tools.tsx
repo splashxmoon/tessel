@@ -8,6 +8,7 @@ import { Tooltip } from "@/components/ui/tooltip";
 import { bin, bytes, call, type ModelInfo } from "@/lib/api";
 import { length } from "@/lib/overlay";
 import { closest, type Fact } from "@/lib/measure";
+import { left, mated, offers } from "@/lib/assemble";
 import * as P from "@/lib/pieces";
 import { facts, type Spot, type V3 } from "@/lib/spots";
 import * as T from "@/lib/tools";
@@ -22,7 +23,7 @@ type Host = {
   script: string; rest: string; model: ModelInfo | null; rev: number; sel: number[]; hidden: number[]; locked: boolean; on: boolean; view: Viewport | null; unit: Unit; snap: boolean; handle: Handle;
   change: (src: string, label: string, pick?: string[]) => void;
   /** Shows what a script would make without keeping it; tells whether it could. */
-  trial: (src: string, done: (error: string | null) => void) => void;
+  trial: (src: string, done: (error: string | null, made?: ModelInfo) => void) => void;
   /** Back to the model as it is. */
   restore: () => void;
   setSel: (l: number[]) => void; say: (t: string, bad?: boolean) => void;
@@ -56,7 +57,7 @@ export function useTools(h: Host) {
 
   // What a click in the view chooses, for the tool in hand.
   const on = !!(chosen || h.sel.length || names.length === 1), also = tool && on ? tool.also?.(values) ?? null : null;
-  const mode: Aim = !tool ? aim : also ? also : tool.need === "face" || tool.need === "edge" || tool.need === "corner" ? tool.need : tool.need === "place" ? "place" : chosen ? "piece" : "part";
+  const mode: Aim = !tool ? aim : tool.aim ? tool.aim(values) : also ? also : tool.need === "face" || tool.need === "edge" || tool.need === "corner" ? tool.need : tool.need === "place" ? "place" : chosen ? "piece" : "part";
   useEffect(() => { h.view?.setAim(h.on ? mode : "part"); }, [h.view, mode, h.on]);
   useEffect(() => { h.view?.showSpots(h.on ? spots : []); }, [h.view, spots, h.on]);
   // A new model has new faces: what was picked on the old one is gone.
@@ -99,7 +100,7 @@ export function useTools(h: Host) {
     if (!s) return void (tool || add || setSpots([]));
     // A tool on edges or faces collects them; clicking one again lets it go. To measure, a face goes with an edge or a corner.
     const many = add || (!!tool && tool.id !== "SHELL"), most = also ? 1 : tool?.most ?? 1000;
-    setSpots((l) => (l.some((x) => x.key === s.key) ? l.filter((x) => x.key !== s.key) : many ? [...l.filter((x) => !tool || x.kind === s.kind), s].slice(-most) : [s]));
+    setSpots((l) => (l.some((x) => x.key === s.key) ? l.filter((x) => x.key !== s.key) : many ? [...l.filter((x) => !tool || !!tool.aim || x.kind === s.kind), s].slice(-most) : [s]));
   };
   /** What a box drawn over the view holds. */
   const onBox = (parts: number[], found: Spot[], add: boolean) => {
@@ -116,7 +117,7 @@ export function useTools(h: Host) {
     const base = chosen ? chosen.placed.part : h.sel[0] ?? 0, frame = (part: number) => (t?.stands ? null : stood[t?.also?.(v) ? base : part] ?? null);
     const told = (s: Spot): Spot => { const w = frame(s.part); if (!w || (chosen && t?.also)) return s; const pts = new Float32Array(s.pts.length); for (let i = 0; i < pts.length; i += 3) pts.set(w.p([s.pts[i], s.pts[i + 1], s.pts[i + 2]]), i); return { ...s, p: w.p(s.p), n: w.n(s.n), pts }; };
     const w = at && v.how !== "new" ? stood[at.part] : null;
-    return { src: h.script, names, sel: h.sel, spots: spots.map(told), looks: spots.map((s) => s.n), at: at && w ? { ...at, p: w.p(at.p), n: w.n(at.n) } : at, piece: chosen, all: box, boxOf: (i) => h.view?.boxOf(i) ?? null,
+    return { src: h.script, names, sel: h.sel, spots: spots.map(told), looks: spots.map((s) => s.n), outs: spots.map((s) => { const o = s.kind === "edge" && s.part >= 0 ? h.view?.wayOf(s) : null; return (o && frame(s.part)?.n(o)) ?? o ?? s.n; }), at: at && w ? { ...at, p: w.p(at.p), n: w.n(at.n) } : at, piece: chosen, all: box, boxOf: (i) => h.view?.boxOf(i) ?? null,
       made: (i) => { const w = stood[i], b = w && h.view?.boxOf(i, (x, y, z) => w.p([x, y, z])); return w && b ? { box: b, in: w } : null; } };
   };
   const missing = (t: T.Tool, v: T.Values = values): string | null =>
@@ -136,7 +137,7 @@ export function useTools(h: Host) {
       try {
         const r = tool.run(ctx(), values);
         tried.current = true;
-        h.trial(r.src, (e) => setState(e ? { ok: false, text: plainly(e) } : { ok: true, text: "" }));
+        h.trial(r.src, (e, m) => setState(e ? { ok: false, text: plainly(e) } : { ok: true, text: tool.id === "MATE" && m ? left(m.extra.free, r.pick?.[0] ?? "") : "" }));
       } catch (e) { setState({ ok: false, text: (e as Error).message }); }
     }, 60);
     return () => clearTimeout(t);
@@ -177,7 +178,7 @@ export function useTools(h: Host) {
     setValues(v);
     setId(t.id);
   };
-  const recallValues = (t: T.Tool): T.Values => (last.current?.id === t.id ? { ...last.current.values, ...(t.id === "TEXT" ? {} : { t: undefined }) } as T.Values : {});
+  const recallValues = (t: T.Tool): T.Values => (last.current?.id === t.id ? { ...last.current.values, ...(t.id === "TEXT" ? {} : { t: undefined }), ...(t.id === "MATE" && { kind: "auto", way: "" }) } as T.Values : {});
   const repeat = () => { if (last.current) start(last.current.id); };
   /** A line from the command box: a command, or numbers for the one in hand. */
   const typed = (line: string): string | null => {
@@ -269,7 +270,7 @@ export function useTools(h: Host) {
   };
   const label = chosen ? chosen.mark.label : spots.length ? (spots.length > 1 ? `${spots.length} ${spots.every((s) => s.kind === spots[0].kind) ? `${spots[0].kind}s` : "things"}` : spots[0].kind) : h.sel.length === 1 ? names[h.sel[0]] : h.sel.length ? `${h.sel.length} parts` : null;
 
-  return { aim, setAim, tool, values, setValues, spots, at, setAt, state, missing, start, apply, close, typed, repeat, escape, onSpot, onBox, setSpots, onPiece, onHandle, cycle, carry, chosen, marks, placed, pickPiece, pick: (m: P.Mark | null) => { setBit(m && { id: m.id, nth: 0 }); if (m) { h.setSel([]); hits.current = []; } }, pieceItems, removePiece, write, setWanted, tell, label, names, stood,
+  return { src: h.script, aim, setAim, tool, values, setValues, spots, at, setAt, state, missing, start, apply, close, typed, repeat, escape, onSpot, onBox, setSpots, onPiece, onHandle, cycle, carry, chosen, marks, placed, pickPiece, pick: (m: P.Mark | null) => { setBit(m && { id: m.id, nth: 0 }); if (m) { h.setSel([]); hits.current = []; } }, pieceItems, removePiece, write, setWanted, tell, label, names, stood,
     /** Tools, pieces, faces and edges have handles of their own. */
     owns: !!tool || aim !== "part" || !!chosen };
 }
@@ -325,7 +326,9 @@ export function ToolBar({ t, unit }: { t: Tools; unit: Unit }) {
   const show = x.show?.(t.values) ?? x.fields.map((f) => f.key), list = show.map((k) => x.fields.find((f) => f.key === k)!).filter(Boolean), why = t.missing(x);
   const firstNumber = list.find((f) => f.kind !== "choice")?.key;
   const set = (k: string, v: number | string) => t.setValues((o) => ({ ...o, [k]: v }));
-  const note = why ?? (t.state && !t.state.ok ? t.state.text : x.need === "place" ? (t.at ? "Click elsewhere to move it" : "Click where it goes, or press Enter") : x.id === "FILLET" || x.id === "CHAMFER" ? `${t.spots.length} edge${t.spots.length === 1 ? "" : "s"}. Click more, or drag the arrow` : x.id === "PRESSPULL" || x.id === "MOVEFACE" ? "Drag the arrows, or type how far" : x.id === "HOLE" && t.values.many !== "one" ? "Numbers under Leave out count from the hole you clicked" : x.id === "HOLE" ? `${t.spots.length} hole${t.spots.length === 1 ? "" : "s"}. Click more places for more` : x.about);
+  const note = why ?? (t.state && (!t.state.ok || t.state.text) ? cap(t.state.text) : x.need === "place" ? (t.at ? "Click elsewhere to move it" : "Click where it goes, or press Enter") : x.id === "FILLET" || x.id === "CHAMFER" ? `${t.spots.length} edge${t.spots.length === 1 ? "" : "s"}. Click more, or drag the arrow` : x.id === "PRESSPULL" || x.id === "MOVEFACE" ? "Drag the arrows, or type how far" : x.id === "HOLE" && t.values.many !== "one" ? "Numbers under Leave out count from the hole you clicked" : x.id === "HOLE" ? `${t.spots.length} hole${t.spots.length === 1 ? "" : "s"}. Click more places for more` : x.about);
+  // The mates these two places could mean, the likely one first.
+  const could = x.id === "MATE" && !why ? offers(t.spots[0], t.spots[1], mated(t.src, t.names[t.spots[0].part] ?? "") && t.spots[0].n.reduce((n, v, k) => n + v * t.spots[1].n[k], 0) > 0.99) : [], now = t.values.kind === "auto" ? could[0]?.id : t.values.kind;
   return (
     <div className="float tool-bar" role="dialog" aria-label={x.label} onKeyDown={(e) => {
       if (e.key === "Escape") { e.stopPropagation(); t.close(); }
@@ -334,6 +337,7 @@ export function ToolBar({ t, unit }: { t: Tools; unit: Unit }) {
     }}>
       <header><span className="tool-icon">{Icons[x.icon as "cube"]}</span><b>{x.label}</b><p data-bad={(!why && t.state && !t.state.ok) || undefined} role="status">{note}</p>
         <Button size="sm" variant="secondary" onClick={() => t.close()}>Cancel</Button><Button size="sm" disabled={!!why || (!!t.state && !t.state.ok)} onClick={t.apply}>Done</Button></header>
+      {could.length > 1 && <div className="offers" role="group" aria-label="Which mate">{could.map((o) => <button key={o.id} aria-pressed={now === o.id} onClick={() => set("kind", o.id)}>{o.label}</button>)}</div>}
       <div className="tool-fields">
         {list.map((f) => f.kind === "choice" ? (
           f.options.length > 4
