@@ -337,7 +337,7 @@ impl Lab {
                     .into(),
             );
         }
-        let mut job = stressdata::job(m, &ask, printing)?;
+        let mut job = stressdata::job(m, &ask, printing)?.plain()?;
         self.moving_loads(m, &ask, &mut job)?;
         let warm = self.warmth(m, &ask, &job)?;
         Ok((job, warm))
@@ -629,7 +629,7 @@ fn warm_up(m: &Arc<Model>, ask: HeatAsk, printing: &str) -> Result<Job, String> 
         detail: ask.detail,
         ..Default::default()
     };
-    let mut job = stressdata::job(m, &which, printing)?;
+    let mut job = stressdata::job(m, &which, printing)?.plain()?;
     if job.parts.len() > 1 {
         job.notes = vec![format!(
             "The {} parts were taken as one solid piece, so heat crosses from one to the next as if there were no joint. Real joints hold some of it back.",

@@ -5,10 +5,12 @@ use crate::engineering;
 use crate::mesh::Mesh;
 use crate::script::Model;
 use crate::simulate;
-use crate::stress::{self, Field, Hold, Load, Material, Report, Settings};
+use crate::stress::setup::{Body, Fit, Joint, Print, Repeat, Screw, Setup};
+use crate::stress::{self, Field, Hold, Load, Material, Options, Report, Settings};
 use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 use std::fmt::Write;
+use std::sync::atomic::AtomicBool;
 
 /// What to check. The window and the agents send the same thing.
 #[derive(Clone, Default, Serialize, Deserialize)]
@@ -31,6 +33,30 @@ pub struct Ask {
     pub heat: bool,
     /// "quick", "normal" or "fine".
     pub detail: String,
+    /// How the parts meet when all of them are checked at once: "" takes them
+    /// as one solid piece, "bonded" keeps each part's own material and glues
+    /// them, "touch" lets them part and slide.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub between: String,
+    /// For "touch", from 0 for smooth.
+    #[serde(skip_serializing_if = "nought")]
+    pub friction: f64,
+    /// Pairs of parts that meet in another way than the rest.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub joints: Vec<Joint>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub screws: Vec<Screw>,
+    /// How it is printed: which way is up, walls and infill.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub print: Option<Print>,
+    /// The loads come and go: how often it takes that.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub repeat: Option<Repeat>,
+}
+
+#[allow(clippy::trivially_copy_pass_by_ref)]
+fn nought(v: &f64) -> bool {
+    *v == 0.0
 }
 
 /// A check ready to run.
@@ -44,12 +70,46 @@ pub struct Job {
     pub whole: bool,
     pub mesh: Mesh,
     pub settings: Settings,
+    /// Everything beside the holds and the loads: the parts one by one and
+    /// how they meet, the print, the load that comes and goes.
+    pub setup: Setup,
+    /// The cells vibration, folding and heat want: theirs are simpler, so
+    /// they need more of them.
+    pub plain_cells: u32,
     /// What to say about the choice, beside the solver's own notes.
     pub notes: Vec<String>,
     /// What to say right beside the answer, as it leans on a guess.
     pub careful: Vec<String>,
     /// Figures the loads cannot support, each "name: why".
     pub withheld: Vec<String>,
+}
+
+impl Job {
+    /// The stress check, on three grids.
+    pub fn run(
+        &self,
+        options: &Options,
+        cancel: &AtomicBool,
+        progress: &(dyn Fn(f32) + Sync),
+    ) -> Result<(Report, Field), String> {
+        stress::deep(
+            &self.mesh,
+            &self.settings,
+            &self.setup,
+            options,
+            cancel,
+            progress,
+        )
+    }
+
+    /// The same job for a sum that takes the parts as one solid piece.
+    pub fn plain(mut self) -> Result<Job, String> {
+        if !self.setup.bodies.is_empty() {
+            return Err("Vibration, folding and heat take one solid piece at a time. Choose one part, or take the parts as one piece.".into());
+        }
+        self.settings.cells = self.plain_cells;
+        Ok(self)
+    }
 }
 
 /// The names of the materials that can be checked.
@@ -68,12 +128,13 @@ fn stuff(name: &str) -> Result<Material, String> {
 
 /// How many cells along the longest side, for about as many cells of solid as
 /// the detail allows: thin parts get finer cells than blocks, and the time a
-/// check takes does not hang on the shape.
-fn cells(mesh: &Mesh, detail: &str) -> Result<u32, String> {
+/// check takes does not hang on the shape. `many` is for quick, normal and
+/// fine, `through` how many go through the thinnest side at least.
+fn cells(mesh: &Mesh, detail: &str, many: [f64; 3], through: f64) -> Result<u32, String> {
     let solid = match detail {
-        "quick" => 15_000.0,
-        "" | "normal" => 120_000.0,
-        "fine" => 700_000.0,
+        "quick" => many[0],
+        "" | "normal" => many[1],
+        "fine" => many[2],
         d => {
             return Err(format!(
                 "\"{d}\" is not a detail. Use quick, normal or fine."
@@ -88,9 +149,12 @@ fn cells(mesh: &Mesh, detail: &str) -> Result<u32, String> {
     if !(cell > 0.0 && thinnest > 0.0) {
         return Err("There is no solid to check.".into());
     }
-    let most = (longest / cell).max(2.0 * longest / thinnest);
+    let most = (longest / cell).max(through * longest / thinnest);
     Ok(most.ceil().clamp(8.0, 2000.0) as u32)
 }
+/// Second order cells: one carries as much as a hundred plain ones do.
+const CURVED: [f64; 3] = [2_500.0, 15_000.0, 80_000.0];
+const PLAIN: [f64; 3] = [15_000.0, 120_000.0, 700_000.0];
 
 /// Settle which part, which material and how fine. `printing` is the material
 /// chosen for printing, used when nothing else says.
@@ -117,13 +181,29 @@ pub fn job(m: &Model, ask: &Ask, printing: &str) -> Result<Job, String> {
     };
     let first = *parts.first().ok_or("There is no solid to check.")?;
     let mut notes = Vec::new();
+    let apart = parts.len() > 1
+        && !(ask.between.is_empty() && ask.joints.is_empty() && ask.screws.is_empty());
+    let usual = match ask.between.as_str() {
+        "" | "bonded" => Fit::Bonded,
+        "touch" => Fit::Touch,
+        b => {
+            return Err(format!(
+                "\"{b}\" is no way for parts to meet. Use bonded, touch, or leave it out to take them as one piece."
+            ));
+        }
+    };
+    if parts.len() == 1 && !(ask.joints.is_empty() && ask.screws.is_empty()) {
+        return Err(
+            "Joints and screws need more than one part. Check all the parts at once.".into(),
+        );
+    }
     let material = if !ask.material.is_empty() {
         stuff(&ask.material)?
     } else {
         let of = |i: usize| m.parts[i].material.as_str();
-        if parts.iter().any(|i| of(*i) != of(first)) {
+        if !apart && parts.iter().any(|i| of(*i) != of(first)) {
             return Err(
-                "The parts are made of different materials, and a check takes one at a time. Choose one part, or one material for all of them."
+                "The parts are made of different materials, and one solid piece is of one material. Choose one part, one material for all of them, or keep the parts apart."
                     .into(),
             );
         }
@@ -135,6 +215,8 @@ pub fn job(m: &Model, ask: &Ask, printing: &str) -> Result<Job, String> {
     };
     let (what, mesh) = if let [one] = parts[..] {
         (m.parts[one].name.clone(), m.parts[one].mesh.clone())
+    } else if apart {
+        ("the parts together".into(), m.printed().mesh.clone())
     } else {
         notes.push(format!(
             "The {} parts were taken as one piece, joined firmly wherever they touch. Screws, glue and sliding fits are weaker than that: check a part on its own to see what it does.",
@@ -142,11 +224,39 @@ pub fn job(m: &Model, ask: &Ask, printing: &str) -> Result<Job, String> {
         ));
         ("the whole model".into(), m.printed().mesh.clone())
     };
+    let bodies: Vec<Body> = if apart {
+        let one = |i: &usize| {
+            let p = &m.parts[*i];
+            let of = match (ask.material.as_str(), p.material.as_str()) {
+                ("", "") => printing,
+                ("", own) => own,
+                (all, _) => all,
+            };
+            Ok(Body {
+                name: p.name.clone(),
+                mesh: p.mesh.clone(),
+                material: stuff(of)?,
+            })
+        };
+        parts.iter().map(one).collect::<Result<_, String>>()?
+    } else {
+        Vec::new()
+    };
     Ok(Job {
         what,
         whole: parts == made,
+        setup: Setup {
+            bodies,
+            usual,
+            friction: ask.friction,
+            joints: ask.joints.clone(),
+            screws: ask.screws.clone(),
+            print: ask.print.clone(),
+            repeat: ask.repeat.clone(),
+        },
+        plain_cells: cells(&mesh, &ask.detail, PLAIN, 2.0)?,
         settings: Settings {
-            cells: cells(&mesh, &ask.detail)?,
+            cells: cells(&mesh, &ask.detail, CURVED, 1.0)?,
             material,
             holds: ask.holds.clone(),
             loads: ask.loads.clone(),
@@ -216,17 +326,32 @@ pub fn describe(r: &Report, job: &Job, held_back: &[String]) -> String {
             verdict(r.safety)
         ),
     };
-    let _ = write!(s, "\nChecked {} in {}.", job.what, m.name);
+    if job.setup.bodies.is_empty() {
+        let _ = write!(s, "\nChecked {} in {}.", job.what, m.name);
+    } else {
+        let _ = write!(
+            s,
+            "\nChecked {} parts, each in its own material.",
+            job.setup.bodies.len()
+        );
+    }
     match why("max_stress_mpa") {
         Some(_) => s.push_str(" Highest stress withheld for the same reason."),
         None => {
             let _ = write!(
                 s,
-                " Highest stress {:.3} MPa at {}, against a strength of {:.1} MPa.",
+                " Highest stress {:.3} MPa at {}",
                 r.max_stress_mpa,
                 at(r.max_stress_at),
-                m.strength_mpa * m.across_layers
             );
+            if job.setup.bodies.is_empty() && job.setup.print.is_none() {
+                let _ = write!(
+                    s,
+                    ", against a strength of {:.1} MPa",
+                    m.strength_mpa * m.across_layers
+                );
+            }
+            s.push('.');
         }
     }
     match why("max_move_mm") {
@@ -245,6 +370,13 @@ pub fn describe(r: &Report, job: &Job, held_back: &[String]) -> String {
         "\nThe pushes add up to ({:.3}, {:.3}, {:.3}) N. Cells of {:.2} mm, {} x {} x {}.",
         r.load_n[0], r.load_n[1], r.load_n[2], r.cell_mm, r.grid[0], r.grid[1], r.grid[2]
     );
+    if let (Some(m), Some(p)) = (r.move_error, r.stress_error) {
+        let _ = write!(
+            s,
+            "\nOn three finer and finer grids the movement settled to within {m:.1}% and the highest stress to within {p:.1}%."
+        );
+    }
+    beyond(&mut s, r, &at);
     for n in &job.careful {
         let _ = write!(s, "\nCAREFUL: {n}");
     }
@@ -252,6 +384,146 @@ pub fn describe(r: &Report, job: &Job, held_back: &[String]) -> String {
         let _ = write!(s, "\n- {n}");
     }
     s
+}
+
+/// A safety factor as it is told: far past any use it is no figure.
+fn factor(v: f64) -> String {
+    if v >= 1000.0 {
+        "above 1000".into()
+    } else {
+        format!("{v:.2}")
+    }
+}
+
+/// What came out beside the three main figures, in words.
+fn beyond(s: &mut String, r: &Report, at: &dyn Fn([f32; 3]) -> String) {
+    let more = &r.more;
+    if simulate::why(&r.withheld, "all").is_some() || !r.settled {
+        return;
+    }
+    if let Some(c) = &more.clear {
+        let _ = write!(
+            s,
+            "\nMore than {:.2} mm off holds, pushes and sharp inside corners the highest stress is {:.3} MPa at {}, safety factor {}",
+            c.off_mm,
+            c.stress_mpa,
+            at(c.at),
+            factor(c.safety)
+        );
+        match c.error {
+            Some(e) => {
+                let _ = write!(s, ", settled to within {e:.1}%.");
+            }
+            None => s.push('.'),
+        }
+    }
+    if let Some(c) = &more.corner {
+        let _ = write!(
+            s,
+            "\nThere is a sharp inside corner at {}. Its true stress cannot be told: round it off.",
+            at(c.at)
+        );
+    }
+    let held = simulate::why(&r.withheld, "max_stress_mpa").is_some();
+    for p in more.parts.iter().filter(|_| held) {
+        let _ = write!(
+            s,
+            "\nPart {} ({}): stress withheld like the highest one, moves {:.4} mm.",
+            p.name, p.material, p.max_move_mm
+        );
+    }
+    for p in more.parts.iter().filter(|_| !held) {
+        let _ = write!(
+            s,
+            "\nPart {} ({}): {:.3} MPa at {}, safety factor {}, moves {:.4} mm.",
+            p.name,
+            p.material,
+            p.max_stress_mpa,
+            at(p.max_stress_at),
+            factor(p.safety),
+            p.max_move_mm
+        );
+    }
+    for j in &more.joints {
+        let _ = write!(
+            s,
+            "\nJoint {} to {}: {:.2} N {}, {:.2} N along the face",
+            j.a,
+            j.b,
+            j.press_n.abs(),
+            if j.press_n >= 0.0 {
+                "pressing"
+            } else {
+                "pulling"
+            },
+            j.along_n
+        );
+        if j.fit == Fit::Touch {
+            let _ = write!(
+                s,
+                ", {:.0}% of the face still presses and {:.0}% of that slides",
+                100.0 * j.closed,
+                100.0 * j.sliding
+            );
+        }
+        s.push('.');
+    }
+    for (i, w) in more.screws.iter().enumerate() {
+        let _ = write!(
+            s,
+            "\nScrew {} ({} class {}): pull {:.0} N, across {:.0} N, safety factor {} against its proof stress.",
+            i + 1,
+            w.size,
+            w.class,
+            w.pull_n,
+            w.shear_n,
+            factor(w.safety)
+        );
+    }
+    if let Some(p) = &more.print {
+        let way = |up: [f64; 3]| ["x", "y", "z"][(0..3).find(|k| up[*k] > 0.5).unwrap_or(2)];
+        let _ = write!(
+            s,
+            "\nAs printed: safety factor {} to {}, by {}.",
+            factor(p.safety[0]),
+            factor(p.safety[1]),
+            p.source
+        );
+        if p.layers_first {
+            s.push_str(" The layers part first.");
+        }
+        let ways: Vec<String> = p
+            .ways
+            .iter()
+            .map(|w| format!("{} up {}", way(w.up), factor(w.safety[0])))
+            .collect();
+        let _ = write!(s, " By which way is up, at worst: {}.", ways.join(", "));
+    }
+    if let Some(l) = &more.life {
+        let times = |t: Option<f64>| {
+            t.map_or("more often than there are figures for".into(), |t| {
+                format!("{t:.1e} times")
+            })
+        };
+        let _ = write!(
+            s,
+            "\nLoads that come and go: it takes them {} to {}. For the {:.0e} wanted: {}. By {}.",
+            times(l.times[0]),
+            times(l.times[1]),
+            l.wanted,
+            l.enough,
+            l.source
+        );
+    }
+    if let Some(p) = &more.past {
+        let _ = write!(
+            s,
+            "\nPast yield: {:.1}% of the material gives, and the worst spot stretches about {:.2}%. {}",
+            100.0 * p.share,
+            p.strain,
+            p.says
+        );
+    }
 }
 
 /// The most cells sent to the window: past this neighbours are put together.
@@ -372,15 +644,15 @@ fn shown_within(f: &Field, most: usize) -> Shown {
 mod tests {
     use super::*;
     use crate::script::build_simple;
-    use std::sync::atomic::AtomicBool;
 
     fn asked(json: &str) -> Ask {
         serde_json::from_str(json).unwrap()
     }
     fn go(src: &str, ask: &str) -> (Report, Field, Job) {
         let j = job(&build_simple(src).unwrap(), &asked(ask), "PLA").unwrap();
-        let (r, f) =
-            stress::run(&j.mesh, &j.settings, None, &AtomicBool::new(false), &|_| {}).unwrap();
+        let (r, f) = j
+            .run(&Options::default(), &AtomicBool::new(false), &|_| {})
+            .unwrap();
         (r, f, j)
     }
 
@@ -403,6 +675,44 @@ mod tests {
         assert!(said(one(r#"{"part": "arm", "detail": "best"}"#)).contains("quick"));
         let all = one(r#"{"material": "PLA"}"#).unwrap();
         assert!(all.whole && all.notes[0].contains("as one piece"));
+    }
+
+    #[test]
+    fn parts_kept_apart_each_bring_their_material_and_say_how_they_do() {
+        let m = build_simple(
+            r#"part("arm", box(40, 10, 5).move(15, 0, 30)); part("post", box(10, 10, 30));
+            made_of("arm", "6061");"#,
+        )
+        .unwrap();
+        let ask = asked(
+            r#"{"between": "bonded", "detail": "quick", "holds": ["Floor"],
+                "loads": [{"Force": {"at": [30, 0, 35], "newtons": [0, 0, -5], "spread_mm": 3}}]}"#,
+        );
+        let j = job(&m, &ask, "PETG").unwrap();
+        assert_eq!(j.setup.bodies[0].material.name, "6061-T6 aluminium");
+        assert_eq!(j.setup.bodies[1].material.name, "PETG");
+        assert!(j.clone().plain().err().unwrap().contains("one solid piece"));
+        let (r, _) = j
+            .run(&Options::default(), &AtomicBool::new(false), &|_| {})
+            .unwrap();
+        // All of the push goes down through the joint, though the arm is far
+        // stiffer than what it stands on.
+        let press = r.more.joints[0].press_n;
+        assert!((press / 5.0 - 1.0).abs() < 0.01, "{press}");
+        let s = describe(&r, &j, &withheld(&r, &j));
+        assert!(s.contains("Part arm (6061") && s.contains("Joint "), "{s}");
+        assert!(s.contains("finer and finer grids"), "{s}");
+        let odd = asked(r#"{"between": "taped"}"#);
+        assert!(job(&m, &odd, "PLA").err().unwrap().contains("taped"));
+        let alone = asked(
+            r#"{"part": "arm", "screws": [{"size": "M3", "from": [0, 0, 0], "to": [0, 0, 9]}]}"#,
+        );
+        assert!(
+            job(&m, &alone, "PLA")
+                .err()
+                .unwrap()
+                .contains("more than one part")
+        );
     }
 
     #[test]

@@ -39,7 +39,8 @@ import { curves, isCad } from "@/lib/cad";
 import { usePlate } from "@/lib/plate";
 import type { Folded, HeatReport, Shaken } from "@/components/StressMore";
 import type { Goal } from "@/lib/goals";
-import { askOf, atWork, heatAsk, heldBack, isTest, missing, shakeAsk, SIMS, TESTS, type SimId, type TestId } from "@/lib/sim";
+import { askOf, atWork, heatAsk, heldBack, isTest, missing, plainAsk, shakeAsk, SIMS, TESTS, type SimId, type TestId } from "@/lib/sim";
+import { alsoAsked } from "@/lib/strength";
 import { stressStore } from "@/lib/stressview";
 import { Player, readTrack, Turning, type Spinner as Turner, type MotionReport, type MotionState } from "@/lib/motion";
 import { engineAsk, type EngineAnswer, type EngineSetup, type EngineState } from "@/lib/engine";
@@ -637,6 +638,8 @@ export function App() {
       }
       // Only on the very shape that was checked, and not while the next one is on its way here.
       const strained = `${p.stress.field}:${p.stress.model}`;
+      // A check that was refused or stopped leaves no answer, so no colours either.
+      if (!p.stress.report && !p.stress.running && l.strained && stressStore.get().test === "load") { l.strained = ""; view.current?.setStress(null); }
       if (p.stress.report && p.stress.fits && p.stress.model === l.rev && strained !== l.strained && stressStore.get().test === "load") {
         const data = await bin("stress");
         if (p.stress.model === l.rev && stressStore.get().test === "load") { l.strained = strained; view.current?.setStress(data, p.stress); }
@@ -743,7 +746,7 @@ export function App() {
   const more = (kind: "heat" | "shake" | "buckle") => {
     const s = stressStore.get(), p = where.find((x) => x.name === s.setup.part) ?? where[0];
     stressStore.pick(null);
-    return sim(kind, kind === "heat" ? heatAsk(s.setup, s.heat) : kind === "shake" ? shakeAsk(s.setup, s.turns, p?.centre ?? [0, 0, 0]) : askOf({ ...s.setup, wind: false }));
+    return sim(kind, kind === "heat" ? heatAsk(s.setup, s.heat) : kind === "shake" ? shakeAsk(s.setup, s.turns, p?.centre ?? [0, 0, 0]) : plainAsk(s.setup));
   };
   const halt = (kind: SimId) => void call("sim_stop", { kind });
   const ask = (t: string, files: Attached[] = [], chat = live.current.chat, about = mode === "design" ? tools.tell() : null) => attempt(async () => {
@@ -1192,11 +1195,11 @@ export function App() {
           onAt={setEngineAt} onSetup={setEngineSetup} onRun={() => void fire()} onStop={() => halt("engine")} />
       )}
       {panels.showRight && mode === "stress" && (
-        <StressPanel sims={poll?.sims ?? null} sums={sums} ring={ring} onRing={setRing} onMore={(k) => void more(k)} onHalt={halt} moving={moves && { end: moves.track.times.at(-1) ?? 0, parts: [...new Set(moves.report.parts.map((p) => p.name))] }} head={<TestHead at="stress" onTest={setMode} />} model={model} material={prefs.material} stress={poll?.stress ?? null} stale={!!poll?.stress.report && !poll.stress.fits} busy={locked || !model} windy={flowRev === rev && !!poll?.flow.report && !poll.flow.spinners.length && !poll.flow.running}
+        <StressPanel unit={unit} sims={poll?.sims ?? null} sums={sums} ring={ring} onRing={setRing} onMore={(k) => void more(k)} onHalt={halt} moving={moves && { end: moves.track.times.at(-1) ?? 0, parts: [...new Set(moves.report.parts.map((p) => p.name))] }} head={<TestHead at="stress" onTest={setMode} />} model={model} material={prefs.material} stress={poll?.stress ?? null} stale={!!poll?.stress.report && !poll.stress.fits} busy={locked || !model} windy={flowRev === rev && !!poll?.flow.report && !poll.flow.spinners.length && !poll.flow.running}
           onRun={strain} onStop={() => void call("stress_stop")}
-          onStrengthen={(why) => {
-            const { setup } = stressStore.get(), a = poll?.stress.settings ?? askOf(setup), strong = (poll?.stress.report?.safety ?? 0) >= 3 && !poll?.stress.withheld.length;
-            setDraft(`${strong ? "Make this lighter, and keep a safety factor of 2 or more" : "Make this stronger, so that it holds with a safety factor of 2 or more"}. In the last check ${why}, with ${JSON.stringify({ part: a.part, holds: a.holds, loads: a.loads, ...(a.moment === undefined ? {} : { moment: a.moment }), ...(a.heat ? { heat: true } : {}) })}. Keep its size and purpose, and check the stress of the result.`);
+          onStrengthen={(why, strong) => {
+            const { setup } = stressStore.get(), a = poll?.stress.settings ?? askOf(setup);
+            setDraft(`${strong ? "Make this lighter, and keep a safety factor of 2 or more" : "Make this stronger, so that it holds with a safety factor of 2 or more"}. In the last check ${why}, with ${JSON.stringify({ part: a.part, holds: a.holds, loads: a.loads, ...(a.moment === undefined ? {} : { moment: a.moment }), ...(a.heat ? { heat: true } : {}), ...alsoAsked(a) })}. Keep its size and purpose, and check the stress of the result.`);
           }} />
       )}
 

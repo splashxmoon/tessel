@@ -8,7 +8,7 @@ use std::sync::atomic::AtomicBool;
 /// first, each `r` times coarser than the one before (Roache's grid
 /// convergence index, with his factor of 1.25). Also whether the three close
 /// in on something.
-fn index(v: [f64; 3], r: [f64; 2]) -> (f64, bool) {
+pub(crate) fn index(v: [f64; 3], r: [f64; 2]) -> (f64, bool) {
     let (near, far) = (v[0] - v[1], v[1] - v[2]);
     let size = v[0].abs().max(1e-300);
     if near.abs() < 1e-9 * size {

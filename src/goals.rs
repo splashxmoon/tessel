@@ -1156,13 +1156,7 @@ impl Checks {
                 lock(&self.state).progress = from + share * p;
             }
         };
-        let r = match stress::grid_study(&job.mesh, &job.settings, &options, stop, &tell) {
-            // A coarser grid may fail where the one asked for does not.
-            Err(_) if !stop.load(Ordering::Relaxed) => {
-                stress::run_with(&job.mesh, &job.settings, &options, stop, &tell)?.0
-            }
-            r => r?.0,
-        };
+        let (r, _) = job.run(&options, stop, &tell)?;
         Ok(strained(&r, &job))
     }
 
