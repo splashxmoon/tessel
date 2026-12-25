@@ -68,7 +68,7 @@ export function StressPanel({ head, model, material, stress, stale, busy, windy,
     <section className="panel side" aria-label="Stress">
       {head}
       <div className="panel-body">
-        <Field label="Look at"><SegmentedControl aria-label="Look at" size="sm" fullWidth value={test} onChange={stressStore.test} options={LOOKS} /></Field>
+        <Field label="Look at"><SegmentedControl aria-label="Look at" size="sm" value={test} onChange={stressStore.test} options={LOOKS} /></Field>
         <Section id="stress-setup" title={test === "heat" ? "Heat in and out" : "Holds and pushes"} open={setup} onOpen={setSetup} summary={lacks ?? (test === "heat" ? `${[heat.watts ? `${heat.watts} W made in it` : "", heat.spots.length ? count(heat.spots.length, "face") : ""].filter(Boolean).join(", ")}, ${heat.around} °C round it.` : null) ?? (s.moment !== null ? `${s.part}, ${s.moment.toFixed(2)} s into the movement.` : null) ?? `${count(held, "hold")}, ${count(pushed, "push").replace("pushs", "pushes")}, in ${s.material || r && stress?.material?.name || "its own material"}.`}>
           {!any && <p className="note">{ABOUT[test]}</p>}
           {parts.length > 1 && <Select label="Check" value={s.part || "*"} onChange={(v) => set({ part: v === "*" ? "" : v })} options={[{ value: "*", label: "All parts as one piece" }, ...parts.map((p) => ({ value: p.name, label: p.name }))]} />}
