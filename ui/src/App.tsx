@@ -208,6 +208,7 @@ export function App() {
     setVersus(null);
     trying.current.id++;
     trying.current.next = null;
+    let left = 3;
     const run = async () => {
       building.current.busy = true;
       try {
@@ -239,7 +240,8 @@ export function App() {
           if (id) setTimeout(() => { if (live.current.rev === r.rev) proj.shot(id); }, 750);
         }
       } catch (e) {
-        if (text(e) === "superseded") return;
+        // Cut short, by work that was opening: once more, unless something newer waits.
+        if (text(e) === "superseded") { if (!building.current.next && left-- > 0) building.current.next = run; return; }
         // A change made by hand that cannot be built is taken back.
         if (opts.back !== undefined && live.current.script === src) { want.current = null; view.current?.endTrial(); setScript(opts.back); setCut(opts.backCut ?? null); setTick((t) => t + 1); say(`That cannot be done here: ${text(e)}`, true); }
         else setError(text(e));
@@ -1013,6 +1015,13 @@ export function App() {
     // #flow&spin=propeller,6000 turns a part about its thin way.
     const [, turns, rpm] = h.match(/spin=([^,&]+),(-?\d+)/) ?? [];
     if (turns) setChosen([{ name: turns, axis: [0, 0, 1], centre_mm: [0, 0, 0], rpm: +rpm, inertia_kg_m2: null }]);
+    // #do=versions,unsaved runs what the File menu does; #import=/a/file&and=/another opens files; #compare holds the first version against the last.
+    const list = V.rows(proj.tree);
+    for (const id of h.match(/do=([\w,]+)/)?.[1].split(",") ?? []) io[id]?.();
+    const given = [...h.matchAll(/(?:import|and)=([^&]+)/g)].map((m) => ({ path: decodeURIComponent(m[1]) }));
+    if (given.length) queue(given);
+    if (h.includes("compare") && list.length > 1) proj.setAsk({ kind: "compare", a: list.at(-1)!.id, b: list[0].id });
+    if (h.includes("versus") && list.length > 1) setTimeout(() => void call<V.Compared>("work_compare", { a: { script: list.at(-1)!.script }, b: { script: list[0].script } }).then(showVersus), 1200);
     if (h.includes("slice")) void slice();
     if (h.includes("run")) void (h.includes("fast") ? sim("gas", fastAsk(h.includes("past") ? { ...FAST, way: "past" } : FAST)) : h.includes("stress=") ? more(stressStore.get().test as "heat") : h.includes("stress") ? strain() : h.includes("motion") ? sim("motion") : h.includes("engine") ? fire() : h.includes("goals") ? judge() : flow());
   });
@@ -1202,11 +1211,13 @@ export function App() {
             { label: "Save as", shortcut: "⇧⌘S", onSelect: () => save("script", true) },
             { label: "Save a copy to share", description: "Without your chats and versions", disabled: !model, onSelect: io.share },
             ...(path && proj.dirty ? [{ label: "Go back to the saved file", disabled: locked, onSelect: io.revert }] : []),
-            { label: "Export STEP", description: `For other CAD programs: ${curves(model).short}`, divider: true, disabled: !model, onSelect: () => save("step") },
-            { label: "Export 3MF", description: "For slicers, keeps parts and colours", disabled: !model, onSelect: () => save("3mf") },
-            { label: "Export STL", disabled: !model, onSelect: () => save("stl") },
-            { label: "Export picture", disabled: !model, onSelect: () => save("png") },
-            { label: "Export the script", description: "Plain text, without versions and tests", disabled: !script, onSelect: () => save("rhai") },
+            { label: "Export", icon: Icons.layers, divider: true, disabled: !script, submenu: [
+              { label: "STEP", description: `For other CAD programs: ${curves(model).short}`, disabled: !model, onSelect: () => save("step") },
+              { label: "3MF", description: "For slicers, keeps parts and colours", disabled: !model, onSelect: () => save("3mf") },
+              { label: "STL", disabled: !model, onSelect: () => save("stl") },
+              { label: "Picture", disabled: !model, onSelect: () => save("png") },
+              { label: "Script", description: "Plain text, without versions and tests", onSelect: () => save("rhai") },
+            ] },
           ]} />
         </div>
         <SegmentedControl aria-label="Workspace" value={isTest(mode) ? "sim" : mode} onChange={(m) => setMode(m === "sim" ? test : m)}

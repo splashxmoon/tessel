@@ -15,6 +15,9 @@ export function listen() {
   addEventListener("unhandledrejection", (e) => note(text(e.reason)));
 }
 
+/** Development only: #broken shows what a person sees when the window breaks. */
+const Broken = () => { if (location.hash.includes("broken")) throw new Error("Broken for a check"); return null; };
+
 /** A report to read, change and save. Nothing is sent. */
 export function Report({ onClose, say }: { onClose: () => void; say?: (t: string, bad?: boolean, at?: string) => void }) {
   const [t, setT] = useState<string | null>(null), [said, setSaid] = useState("");
@@ -31,7 +34,7 @@ export function Report({ onClose, say }: { onClose: () => void; say?: (t: string
     <Dialog open onOpenChange={(o) => !o && onClose()} size="lg" title="Problem report" description="Tessel sends nothing anywhere. Read this, take out what you like, and save it to a file. Then it is yours to send."
       footer={<>{said && <span className="report-said" role="status">{said}</span>}<Button variant="secondary" onClick={onClose}>Close</Button><Button disabled={!t} onClick={() => void save()}>Save to a file</Button></>}>
       <textarea className="report" aria-label="The report" spellCheck={false} value={t ?? "Putting it together"} readOnly={t === null} onChange={(e) => setT(e.target.value)} />
-      <p className="note">It does not hold your model, your chats or your name.</p>
+      <p className="note report-note">It does not hold your model, your chats or your name.</p>
     </Dialog>
   );
 }
@@ -43,7 +46,7 @@ export class Boundary extends Component<{ children: ReactNode }, { error: unknow
   componentDidCatch(e: unknown) { note(text(e)); }
   render() {
     const { error, report } = this.state;
-    if (error === null) return this.props.children;
+    if (error === null) return import.meta.env.DEV ? <>{this.props.children}<Broken /></> : this.props.children;
     const graphics = /webgl/i.test(String((error as Error)?.message));
     return (
       <div className="broken" data-tauri-drag-region>

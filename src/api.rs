@@ -412,10 +412,12 @@ impl App {
                 let src: String = arg(a, "script")?;
                 let set: HashMap<String, f64> = arg(a, "set").unwrap_or_default();
                 let stop = renew(&self.build_stop);
-                let m = self.ended(script::build_upto(&src, upto(a), &set, stop.clone()))?;
+                let m = self.ended(script::build_upto(&src, upto(a), &set, stop.clone()));
+                // Cut short is no fault of the script, so this goes first.
                 if stop.load(Ordering::Relaxed) {
                     return Err("superseded".into());
                 }
+                let m = m?;
                 self.built(&src, upto(a), !set.is_empty());
                 let info = model_json(&m);
                 let rev = self.show(m);
@@ -425,10 +427,11 @@ impl App {
             "try" => {
                 let src: String = arg(a, "script")?;
                 let stop = renew(&self.try_stop);
-                let m = script::build_upto(&src, upto(a), &HashMap::new(), stop.clone())?;
+                let m = script::build_upto(&src, upto(a), &HashMap::new(), stop.clone());
                 if stop.load(Ordering::Relaxed) {
                     return Err("superseded".into());
                 }
+                let m = m?;
                 let info = model_json(&m);
                 *lock(&self.tried) = Some(Arc::new(m));
                 Ok(info)

@@ -180,11 +180,12 @@ export function useWork({ script, cut, say, view }: { script: string; cut: numbe
     const data = v.snap(), body = data.slice(data.indexOf(",") + 1);
     void call("work_show", { id: me, version: id, data: body }).then(() => { if (me === l.id) shape(V.change(l.tree, id, { picture: true })); }, () => {});
   };
-  /** Keeps what was just built. Gives its id when there is something new. */
+  /** Keeps what was just built. Gives the id of the version that wants a picture. */
   const add = useCallback((src: string, label: string, at: number | null) => {
     if (!l.id) return null;
     const r = V.add(l.tree, src, label, at);
-    if (!r.made) return null;
+    // One that came without a picture gets it now.
+    if (!r.made) return V.now(l.tree)?.picture === false ? l.tree.at : null;
     shape(r.tree);
     void call("work_version", { id: l.id, version: r.made }).catch(failed);
     return r.made.id;

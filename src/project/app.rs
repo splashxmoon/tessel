@@ -905,6 +905,9 @@ impl App {
             let src: String = arg(&a[k], "script")?;
             let upto = a[k]["upto"].as_u64().map(|n| n as usize);
             let m = script::build_upto(&src, upto, &HashMap::new(), stop.clone());
+            if stop.load(Relaxed) {
+                return Err("superseded".into());
+            }
             m.map_err(|e| {
                 format!(
                     "The {} version does not build: {e}",

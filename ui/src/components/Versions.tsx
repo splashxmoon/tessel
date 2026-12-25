@@ -14,6 +14,8 @@ import { Icons } from "./icons";
 import "../work.css";
 
 type Unit = "mm" | "in";
+/** Less than this in mm³ is rounding, not a change. */
+const few = (v: number) => v < 1e-3;
 
 /** A picture out of the core, fetched once it is in sight. */
 function Picture({ name, alt = "" }: { name: string; alt?: string }) {
@@ -95,7 +97,7 @@ export function Compare({ work, unit, onShow }: { work: Work; unit: Unit; onShow
       </div>
       {got?.error ? <p className="cad-say" role="alert">{got.error}</p> : !c ? <p className="looking" role="status"><Spinner />Building both</p> : <>
         <ul className="versus-said">{words(c, a!.script, b!.script, unit).slice(0, 40).map((w, i) => <li key={i}>{w}</li>)}</ul>
-        <p className="note">{volume(c.a.volume, unit)} before, {volume(c.b.volume, unit)} after.{c.added !== undefined && ` ${volume(c.added, unit)} was added and ${volume(c.removed!, unit)} taken away.`}{c.added === undefined && " The two shapes could not be held against each other, so only the words and pictures show here."}</p>
+        <p className="note">{volume(c.a.volume, unit)} before, {volume(c.b.volume, unit)} after.{c.added !== undefined && ` ${few(c.added) ? "Nothing" : volume(c.added, unit)} was added and ${few(c.removed!) ? "nothing" : volume(c.removed!, unit)} taken away.`}{c.added === undefined && " The two shapes could not be held against each other, so only the words and pictures show here."}</p>
         <button className="link" aria-expanded={script} onClick={() => setScript(!script)}>{script ? "Hide the script" : "What changed in the script"}</button>
         {diff && <pre className="versus-lines">{diff.out.length + diff.put.length === 0 ? "Nothing but spaces" : [...diff.out.slice(0, 200).map((l, i) => <del key={`o${i}`}>{l}</del>), ...diff.put.slice(0, 200).map((l, i) => <ins key={`p${i}`}>{l}</ins>)]}</pre>}
         {script && !diff && <p className="note">The scripts are too different to set side by side.</p>}
@@ -108,7 +110,7 @@ export function Compare({ work, unit, onShow }: { work: Work; unit: Unit; onShow
 export function CompareKey({ c, unit, onClose }: { c: Compared; unit: Unit; onClose: () => void }) {
   return (
     <div className="float versus-key" role="status">
-      <span data-c="both">In both</span><span data-c="new">Added, {volume(c.added ?? 0, unit)}</span><span data-c="gone">Taken away, {volume(c.removed ?? 0, unit)}</span>
+      <span data-c="both">In both</span>{few(c.added ?? 0) ? null : <span data-c="new">Added, {volume(c.added!, unit)}</span>}{few(c.removed ?? 0) ? null : <span data-c="gone">Taken away, {volume(c.removed!, unit)}</span>}
       <Button size="sm" variant="secondary" onClick={onClose}>Done</Button>
     </div>
   );

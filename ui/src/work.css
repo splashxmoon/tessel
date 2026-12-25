@@ -15,8 +15,8 @@
 
 .versus { display: grid; grid-template-columns: 1fr 1fr; gap: var(--s-4) var(--s-5); }
 .versus > * { min-width: 0; }
-.versus > i { display: grid; place-items: center; aspect-ratio: 4 / 3; max-height: 250px; width: 100%; border-radius: var(--r-3); background: #fff; overflow: hidden; }
-.versus > i img { width: 100%; height: 100%; object-fit: contain; }
+.versus > i { display: block; position: relative; aspect-ratio: 4 / 3; max-height: 250px; width: 100%; border-radius: var(--r-3); background: #fff; overflow: hidden; }
+.versus > i img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; }
 .dark .versus > i { background: #f1f1f4; }
 .versus-said { margin: var(--s-6) 0 var(--s-4); padding: 0; list-style: none; display: grid; gap: var(--s-3); max-height: 190px; overflow: auto; }
 .versus-said li { padding-left: 14px; position: relative; overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
@@ -28,10 +28,10 @@
 .versus-lines del::before { content: "- "; }
 .versus-lines ins::before { content: "+ "; }
 .versus-key { display: flex; align-items: center; gap: var(--s-6); padding: var(--s-3) var(--s-3) var(--s-3) var(--s-5); font-size: var(--t-2); font-variant-numeric: tabular-nums; white-space: nowrap; }
-.versus-key span { display: flex; align-items: center; gap: var(--s-3); }
-.versus-key span::before { content: ""; width: 10px; height: 10px; border-radius: 3px; background: rgb(150 154 164); }
-.versus-key [data-c="new"]::before { background: rgb(64 178 110); }
-.versus-key [data-c="gone"]::before { background: rgb(222 88 66); }
+.versus-key > span { display: flex; align-items: center; gap: var(--s-3); }
+.versus-key > span::before { content: ""; width: 10px; height: 10px; border-radius: 3px; background: rgb(150 154 164); }
+.versus-key > [data-c="new"]::before { background: rgb(64 178 110); }
+.versus-key > [data-c="gone"]::before { background: rgb(222 88 66); }
 
 .kept { list-style: none; margin: 0; padding: 0; display: grid; gap: var(--s-4); }
 .kept li { display: flex; align-items: center; gap: var(--s-4); }
@@ -55,3 +55,11 @@
 .cad-mended ul { margin: var(--s-3) 0 0; padding: 0; list-style: none; display: grid; gap: var(--s-2); }
 .cad-torn .ui-btn, .cad-torn button { margin-top: var(--s-4); }
 .cad-flat { display: grid; grid-template-columns: 1fr 1fr; gap: var(--s-5); }
+.report-note { margin-top: var(--s-4) !important; }
+/* The dot for unsaved changes stays in sight when the name has to give way. */
+:has(> .file-name) { display: flex; align-items: center; min-width: 0; }
+.file-name { flex: 0 1 auto; min-width: 0; }
+.unsaved { flex: none; }
+.work-bar > button, .work-bar > .ui-button { flex: none; }
+.work-bar > * { flex-shrink: 0; }
+.work-bar > p { flex: 1 1 auto; }
