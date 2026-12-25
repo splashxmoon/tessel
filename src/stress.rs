@@ -119,16 +119,27 @@ use cells::{Cells, FULL, Joints, NONE, P, Patch, weight};
 use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 use solve::{Extra, Grips, Net, dot};
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Instant;
+use std::sync::atomic::AtomicBool;
 
+#[cfg(test)]
+mod bench;
 pub(crate) mod brick;
 pub(crate) mod cells;
+mod check;
+mod deep;
+mod join;
+mod layers;
 mod life;
+mod loads;
 mod modes;
+mod quad;
+pub mod setup;
+mod solid;
 mod solve;
 mod study;
+mod wear;
 
+pub use deep::deep;
 pub use life::{Burst, Endurance, Life, burst, endurance, fatigue, lasts};
 pub use modes::{Buckling, Campbell, Crossing, Modes, Rotor, buckling, campbell, vibrate};
 pub use study::grid_study;
@@ -309,6 +320,38 @@ pub enum Hold {
     Floor,
     /// Everything inside this box, mm, model axes.
     Box { lo: [f32; 3], hi: [f32; 3] },
+    /// The surface in the box that faces this way (out of the part).
+    Face {
+        lo: [f32; 3],
+        hi: [f32; 3],
+        facing: [f32; 3],
+    },
+    /// The surface can slide along itself but not move in or out: it lies
+    /// against something smooth, or the part is cut there where it is the
+    /// mirror image of its other half.
+    Slide {
+        lo: [f32; 3],
+        hi: [f32; 3],
+        #[serde(default)]
+        facing: Option<[f32; 3]>,
+    },
+    /// The surface is moved by this much, and held there.
+    Moved {
+        lo: [f32; 3],
+        hi: [f32; 3],
+        #[serde(default)]
+        facing: Option<[f32; 3]>,
+        mm: [f32; 3],
+    },
+    /// The surface rests on something that gives: so many newtons for each mm,
+    /// all of it together, the same every way.
+    Spring {
+        lo: [f32; 3],
+        hi: [f32; 3],
+        #[serde(default)]
+        facing: Option<[f32; 3]>,
+        n_per_mm: f64,
+    },
 }
 
 /// What pushes on the part.
@@ -346,6 +389,36 @@ pub enum Load {
     /// The part itself speeds up by this much, so its mass hangs back: a push
     /// of minus mass times this all through it. Its weight is a load apart.
     Accelerate { m_s2: [f64; 3] },
+    /// Pressure on the surface in a box that faces one way.
+    Press {
+        lo: [f32; 3],
+        hi: [f32; 3],
+        #[serde(default)]
+        facing: Option<[f32; 3]>,
+        pascals: f64,
+    },
+    /// A push and a turn carried to the surface in a box, as if by something
+    /// stiff fixed to it. `at` is where the push acts, which may be far off
+    /// the part; none is the middle of the surface.
+    Carry {
+        lo: [f32; 3],
+        hi: [f32; 3],
+        #[serde(default)]
+        facing: Option<[f32; 3]>,
+        #[serde(default)]
+        at: Option<[f32; 3]>,
+        #[serde(default)]
+        newtons: [f32; 3],
+        #[serde(default)]
+        newton_metres: [f32; 3],
+    },
+    /// A pin or a shaft in the hole in this box, pushed this way: it presses
+    /// on the half of the hole it is pushed against.
+    Bearing {
+        lo: [f32; 3],
+        hi: [f32; 3],
+        newtons: [f32; 3],
+    },
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -414,6 +487,8 @@ pub struct Report {
     pub stress_error: Option<f64>,
     /// Which numbers not to rely on, each "name: why".
     pub withheld: Vec<String>,
+    /// What else came out: part by part, joint by joint, how long it lasts.
+    pub more: setup::More,
 }
 
 #[derive(Clone)]
@@ -437,6 +512,27 @@ const GRAVITY: f64 = 9806.65;
 fn figures(v: f64) -> String {
     let decimals = (2.0 - v.abs().log10().floor()).clamp(0.0, 9.0);
     format!("{v:.*}", decimals as usize)
+}
+
+impl Material {
+    fn check(&self) -> Result<(), String> {
+        if !(self.stiffness_mpa.is_finite() && self.stiffness_mpa > 0.0) {
+            return Err("The material's stiffness must be above zero.".into());
+        }
+        if !(0.0..=0.49).contains(&self.poisson) {
+            return Err("The material's Poisson's ratio must be between 0 and 0.49.".into());
+        }
+        if !(self.strength_mpa.is_finite() && self.strength_mpa > 0.0) {
+            return Err("The material's strength must be above zero.".into());
+        }
+        if !(self.across_layers > 0.0 && self.across_layers <= 1.0) {
+            return Err(
+                "The material's strength across the layers must be a fraction of its strength along them: above 0, no more than 1."
+                    .into(),
+            );
+        }
+        Ok(())
+    }
 }
 
 fn cross(a: P, b: P) -> P {
@@ -531,16 +627,12 @@ struct Push {
     pushed: Vec<bool>,
     /// The corners with any force on the surface.
     pressed: Vec<bool>,
-    /// The forces added up, the swelling from heat left out.
-    total: P,
 }
 
 /// How the part moves for one set of loads.
 struct Answer {
     x: Vec<f64>,
-    steps: usize,
     settled: bool,
-    held_n: P,
 }
 
 /// The stress in the middle of a cell's material, and how it changes across
@@ -561,21 +653,7 @@ impl<'a> Part<'a> {
         let mut notes = Vec::new();
         let mut withheld = Vec::new();
         let stuff = &s.material;
-        if !(stuff.stiffness_mpa.is_finite() && stuff.stiffness_mpa > 0.0) {
-            return Err("The material's stiffness must be above zero.".into());
-        }
-        if !(0.0..=0.49).contains(&stuff.poisson) {
-            return Err("The material's Poisson's ratio must be between 0 and 0.49.".into());
-        }
-        if !(stuff.strength_mpa.is_finite() && stuff.strength_mpa > 0.0) {
-            return Err("The material's strength must be above zero.".into());
-        }
-        if !(stuff.across_layers > 0.0 && stuff.across_layers <= 1.0) {
-            return Err(
-                "The material's strength across the layers must be a fraction of its strength along them: above 0, no more than 1."
-                    .into(),
-            );
-        }
+        stuff.check()?;
         let mut cells = Cells::new(mesh, s.cells, &mut notes)?;
         let (lo, hi) = mesh.bounds();
         let longest = (0..3).map(|k| (hi[k] - lo[k]) as f64).fold(0.0, f64::max);
@@ -776,222 +854,37 @@ impl<'a> Part<'a> {
         }
     }
 
-    /// The surface within reach of a push, always at least a spot about a cell
-    /// across.
-    fn spot(&self, at: P, spread: f64, name: &str, notes: &mut Vec<String>) -> Vec<Patch> {
-        let h = self.cells.grid.h;
-        let found = self.cells.near(at, spread);
-        let area: f64 = found.iter().map(|p| p.area as f64).sum();
-        if area > 0.1 * h * h {
-            return found;
-        }
-        let (at, off) = self.cells.nearest(at);
-        if off > spread.max(2.0 * h) {
-            notes.push(format!(
-                "{name} at a point {off:.1} mm away from the part. It was put on the nearest bit of surface."
-            ));
-        }
-        let mut reach = (0.5 * h).max(spread);
-        loop {
-            let found = self.cells.near(at, reach);
-            if !found.is_empty() || reach > 4.0 * self.longest {
-                return found;
-            }
-            reach *= 2.0;
-        }
-    }
-
     /// The forces of all loads on the corners, in newtons.
     fn push(&self, loads: &[Load], notes: &mut Vec<String>) -> Result<Push, String> {
         let corners = self.joints.at.len();
         let mut f = vec![0.0; 3 * corners];
         let mut pushed = vec![false; corners];
         let mut pressed = vec![false; corners];
-        let mass = loads
-            .iter()
-            .any(|l| {
-                matches!(
-                    l,
-                    Load::Weight { .. } | Load::Spin { .. } | Load::Accelerate { .. }
-                )
-            })
-            .then(|| self.masses())
-            .transpose()?;
-        let mass = mass.unwrap_or_default();
-        // The pull on each corner's share of the mass, mm/s2.
-        let mut pull = [[0.0; 3]; 1];
-        let mut spins: Vec<(P, P, f64)> = Vec::new();
-        for (i, load) in loads.iter().enumerate() {
-            let odd = |what: &str| Err(format!("Load {}, {what}", i + 1));
-            match load {
-                Load::Force {
-                    at,
-                    newtons,
-                    spread_mm,
-                } => {
-                    if at.iter().chain(newtons).any(|v| !v.is_finite()) {
-                        return odd("a push, needs proper numbers for where it is and how hard.");
-                    }
-                    let name = format!("Load {} pushes", i + 1);
-                    let spot = self.spot(
-                        at.map(|v| v as f64),
-                        (*spread_mm as f64).max(0.0),
-                        &name,
-                        notes,
-                    );
-                    let area: f64 = spot.iter().map(|p| p.area as f64).sum();
-                    for p in &spot {
-                        let share = p.area as f64 / area;
-                        self.put(p, newtons.map(|v| v as f64 * share), &mut f, &mut pushed);
-                    }
-                }
-                Load::Torque {
-                    at,
-                    newton_metres,
-                    spread_mm,
-                } => {
-                    if at.iter().chain(newton_metres).any(|v| !v.is_finite()) {
-                        return odd(
-                            "a turning push, needs proper numbers for where it is and how hard.",
-                        );
-                    }
-                    let name = format!("Load {} turns", i + 1);
-                    let spot = self.spot(
-                        at.map(|v| v as f64),
-                        (*spread_mm as f64).max(0.0),
-                        &name,
-                        notes,
-                    );
-                    let area: f64 = spot.iter().map(|p| p.area as f64).sum();
-                    let place = |p: &Patch| p.at.map(|v| v as f64);
-                    let mut middle = [0.0; 3];
-                    for p in &spot {
-                        let at = place(p);
-                        (0..3).for_each(|k| middle[k] += p.area as f64 / area * at[k]);
-                    }
-                    // Each bit pushes as if the spot were a disc being turned.
-                    let from = |p: &Patch| {
-                        let at = place(p);
-                        [0, 1, 2].map(|k| at[k] - middle[k])
-                    };
-                    let mut hard = [[0.0; 3]; 3];
-                    for p in &spot {
-                        let r = from(p);
-                        for a in 0..3 {
-                            hard[a][a] += p.area as f64 * dot(&r, &r);
-                            (0..3).for_each(|b| hard[a][b] -= p.area as f64 * r[a] * r[b]);
-                        }
-                    }
-                    let turn = small(hard, newton_metres.map(|v| [v as f64 * 1000.0]));
-                    let turn = turn.map(|v| v[0]);
-                    for p in &spot {
-                        let push = cross(turn, from(p)).map(|v| v * p.area as f64);
-                        self.put(p, push, &mut f, &mut pushed);
-                    }
-                }
-                Load::Pressure { lo, hi, pascals } => {
-                    if lo.iter().chain(hi).any(|v| v.is_nan()) || !pascals.is_finite() {
-                        return odd(
-                            "a pressure, needs proper numbers for where it is and how hard.",
-                        );
-                    }
-                    let spots = self
-                        .cells
-                        .inside(lo.map(|v| v as f64), hi.map(|v| v as f64));
-                    for p in &spots {
-                        // Pascals on mm2 are millionths of a newton.
-                        let by = -pascals * 1e-6 * p.area as f64;
-                        self.put(p, p.normal.map(|v| v as f64 * by), &mut f, &mut pressed);
-                    }
-                    if spots.is_empty() {
-                        return odd("a pressure, has none of the part's surface in its box.");
-                    }
-                }
-                Load::Weight { g } => {
-                    if !g.is_finite() {
-                        return odd("the part's weight, needs a proper number of g.");
-                    }
-                    pull[0][2] -= GRAVITY * g;
-                }
-                Load::Accelerate { m_s2 } => {
-                    if m_s2.iter().any(|v| !v.is_finite()) {
-                        return odd("speeding up, needs proper numbers.");
-                    }
-                    (0..3).for_each(|k| pull[0][k] -= 1000.0 * m_s2[k]);
-                }
-                Load::Spin { axis, centre, rpm } => {
-                    if !rpm.is_finite() || centre.iter().any(|v| !v.is_finite()) {
-                        return odd("spinning, needs proper numbers.");
-                    }
-                    spins.push((
-                        along(*axis)?,
-                        centre.map(|v| v as f64),
-                        (rpm * std::f64::consts::PI / 30.0).powi(2),
-                    ));
-                }
-            }
+        loads::check(&[&self.cells], loads)?;
+        for spot in loads::surface(&self.cells, loads, &|_| true, notes)? {
+            let touched = if spot.pushed {
+                &mut pushed
+            } else {
+                &mut pressed
+            };
+            self.put(&spot.patch, spot.force, &mut f, touched);
         }
-        if !mass.is_empty() {
-            let pulls = self.everywhere(|p| {
-                let mut a = pull[0];
-                for (axis, centre, fast) in &spins {
-                    let r = [0, 1, 2].map(|k| p[k] - centre[k]);
-                    let up = dot(&r, axis);
-                    (0..3).for_each(|k| a[k] += fast * (r[k] - up * axis[k]));
-                }
-                a
-            });
-            let body = self.weigh(&mass, &pulls);
+        let pull = loads::pull(loads)?;
+        if pull.any {
+            let pulls = self.everywhere(|p| pull.at(p));
+            let body = self.weigh(&self.masses()?, &pulls);
             f.iter_mut().zip(body).for_each(|(f, b)| *f += b);
         }
         if let Some(wind) = &self.options.wind {
             self.blow(wind, &mut f, &mut pressed)?;
         }
-        let mut total = [0.0; 3];
-        for v in f.chunks_exact(3) {
-            (0..3).for_each(|k| total[k] += v[k]);
-        }
-        Ok(Push {
-            f,
-            pushed,
-            pressed,
-            total,
-        })
+        Ok(Push { f, pushed, pressed })
     }
 
     /// The wind's pressure, straight in on all of the surface.
     fn blow(&self, wind: &Wind, f: &mut [f64], pressed: &mut [bool]) -> Result<(), String> {
-        let flow = wind.field;
-        if flow.data.len() != flow.dims.iter().product::<usize>()
-            || !(flow.cell.is_finite() && flow.cell > 0.0 && wind.pascals.is_finite())
-        {
-            return Err("The wind's flow is not a proper grid of cells.".into());
-        }
-        let mut reached = false;
-        // The pressure is read half a cell out from the surface.
-        let out = 0.5 * self.cells.grid.h.max(flow.cell as f64);
-        for patch in &self.cells.skin {
-            let mut cell = Some(0);
-            for k in (0..3).rev() {
-                let p = patch.at[k] as f64 + out * patch.normal[k] as f64;
-                let g = ((p - flow.origin[k] as f64) / flow.cell as f64).round();
-                let inside = g >= 0.0 && g < flow.dims[k] as f64;
-                cell = cell
-                    .filter(|_| inside)
-                    .map(|c| c * flow.dims[k] + g as usize);
-            }
-            let Some(cell) = cell else { continue };
-            reached = true;
-            let by = -flow.data[cell][3] as f64 * wind.pascals * 1e-6 * patch.area as f64;
-            if by != 0.0 {
-                self.put(patch, patch.normal.map(|v| v as f64 * by), f, pressed);
-            }
-        }
-        if !reached {
-            return Err(
-                "The wind's flow does not reach the part. Run the wind tunnel on this part first."
-                    .into(),
-            );
+        for spot in blown(&self.cells, wind)? {
+            self.put(&spot.patch, spot.force, f, pressed);
         }
         Ok(())
     }
@@ -1092,36 +985,18 @@ impl<'a> Part<'a> {
         cancel: &AtomicBool,
         progress: &(dyn Fn(f32) + Sync),
     ) -> Result<Answer, String> {
-        let (mut x, steps, settled) = net.solve(&push.f, TOLERANCE, cancel, progress)?;
-        // What the holds push back with: the pull of the cells on the held
-        // corners, less what was pushed straight onto them. At the other
-        // corners pull and push should cancel; the solver's own tally of that
-        // is not taken on trust.
+        let (mut x, _, settled) = net.solve(&push.f, TOLERANCE, cancel, progress)?;
+        // Where nothing holds, pull and push should cancel; the solver's own
+        // tally of that is not taken on trust.
         let pulls: Vec<P> = (0..self.joints.at.len())
             .into_par_iter()
             .map(|n| net.pull(n, &x))
             .collect();
-        let mut held_n = [0.0; 3];
         let (mut over, mut load) = (0.0, 0.0);
-        for (n, pull) in pulls.iter().enumerate() {
+        for (n, pull) in pulls.iter().enumerate().filter(|p| !self.held[p.0]) {
             for k in 0..3 {
-                let off = pull[k] - push.f[3 * n + k];
-                if self.held[n] {
-                    held_n[k] += off;
-                } else {
-                    over += off * off;
-                    load += push.f[3 * n + k].powi(2);
-                }
-            }
-        }
-        // The springs hold as well.
-        for (c, l) in self.joints.cells.iter().enumerate() {
-            let Some(k) = self.grips.get(c) else { continue };
-            let own = self.joints.of(&self.cells.grid, *l as usize);
-            for row in k {
-                for (by, n) in row.iter().zip(&own) {
-                    (0..3).for_each(|k| held_n[k] -= by * x[3 * n + k]);
-                }
+                over += (pull[k] - push.f[3 * n + k]).powi(2);
+                load += push.f[3 * n + k].powi(2);
             }
         }
         let settled = settled && over <= (10.0 * TOLERANCE).powi(2) * load;
@@ -1139,12 +1014,7 @@ impl<'a> Part<'a> {
                 }
             }
         }
-        Ok(Answer {
-            x,
-            steps,
-            settled,
-            held_n,
-        })
+        Ok(Answer { x, settled })
     }
 
     /// The strain put on a cell's corners and by heat, as a stress at places
@@ -1369,39 +1239,6 @@ impl<'a> Part<'a> {
         }
     }
 
-    /// The furthest any point moves, and where that is: over the corners
-    /// inside the part and the true surface.
-    fn furthest(&self, x: &[f64]) -> (f64, [f32; 3]) {
-        let grid = &self.cells.grid;
-        let mut best = (0.0, [0.0; 3]);
-        let whole = |l: usize| self.cells.shape[l] == FULL;
-        for (n, v) in x.chunks_exact(3).enumerate() {
-            let l = self.joints.at[n] as usize;
-            let around = self.joints.around[n];
-            let inside = (0..8).any(|a| around >> a & 1 == 1 && whole(l - grid.corner(a)));
-            let moved = length([v[0], v[1], v[2]]);
-            if inside && moved > best.0 {
-                best = (moved, grid.point(l).map(|v| v as f32));
-            }
-        }
-        for patch in &self.cells.skin {
-            let l = patch.cell as usize;
-            if whole(l) {
-                continue;
-            }
-            let p = grid.local(l, patch.at.map(|v| v as f64));
-            let mut v = [0.0; 3];
-            for (a, n) in self.joints.of(grid, l).into_iter().enumerate() {
-                let share = weight(a, p);
-                (0..3).for_each(|k| v[k] += share * x[3 * n + k]);
-            }
-            if length(v) > best.0 {
-                best = (length(v), patch.at);
-            }
-        }
-        best
-    }
-
     /// The cell where `number` is largest among those that touch no hold and
     /// no push at a point, and the largest among those that do.
     fn worst(&self, pushed: &[bool], number: impl Fn(usize) -> f64) -> [Option<(f64, usize)>; 2] {
@@ -1426,53 +1263,9 @@ impl<'a> Part<'a> {
             .centre(self.joints.cells[cell] as usize)
             .map(|v| v as f32)
     }
-
-    /// Whether the walls are too thin for the cells where the surface is
-    /// slanted or curved, in words.
-    fn coarse(&self) -> Option<String> {
-        let grid = &self.cells.grid;
-        let mut thick: Vec<f64> = Vec::new();
-        let (mut area, mut cut) = (0.0, 0.0);
-        for p in &self.cells.skin {
-            area += p.area;
-            let main = p.normal.iter().fold(0f32, |a, v| a.max(v.abs()));
-            if main > 0.999 {
-                continue;
-            }
-            cut += p.area;
-            // Straight in from the surface, half a cell at a time.
-            let mut far = 0.0;
-            loop {
-                let at =
-                    [0, 1, 2].map(|k| p.at[k] as f64 - (far + 0.25) * grid.h * p.normal[k] as f64);
-                let i = [0, 1, 2].map(|k| ((at[k] - grid.lo[k]) / grid.h).floor());
-                if far > 4.0 || (0..3).any(|k| i[k] < 0.0 || i[k] >= grid.m[k] as f64) {
-                    break;
-                }
-                let l = (i[2] as usize * grid.m[1] + i[1] as usize) * grid.m[0] + i[0] as usize;
-                if !self.cells.solid(l) || self.cells.share(l) < 0.3 && far > 0.5 {
-                    break;
-                }
-                far += 0.5;
-            }
-            thick.push(far);
-        }
-        if cut < 0.1 * area || thick.is_empty() {
-            return None;
-        }
-        let middle = thick.len() / 2;
-        let thick = *thick
-            .select_nth_unstable_by(middle, |a, b| a.total_cmp(b))
-            .1;
-        (thick < 2.0).then(|| {
-            format!(
-                "About {:.0}% of the surface is slanted or curved, and the walls there are less than 2 cells thick. The stress in them can be out by a fifth or more. Use more cells.",
-                cut / area * 100.0
-            )
-        })
-    }
 }
 
+const FIRM_ONLY: &str = "Vibration, folding and bursting only take firm holds: the floor, or a box. Holds that slide, give or move are for the stress check.";
 const NOTHING_HOLDS: &str = "Nothing holds the part, so the first push would send it flying. Say where it is fixed: the floor it stands on, or a box around the place.";
 
 /// A stress on a surface nothing presses on: no part of it can pull or rub
@@ -1484,6 +1277,48 @@ fn bared(s: Six, normal: [f32; 3]) -> Six {
     let out = dot(&t, &n);
     let at = |i: usize, j: usize| full[i][j] - n[i] * t[j] - t[i] * n[j] + out * n[i] * n[j];
     [at(0, 0), at(1, 1), at(2, 2), at(0, 1), at(1, 2), at(2, 0)]
+}
+
+/// The wind's pressure, straight in on all of the surface.
+fn blown(cells: &Cells, wind: &Wind) -> Result<Vec<loads::Spot>, String> {
+    let flow = wind.field;
+    if flow.data.len() != flow.dims.iter().product::<usize>()
+        || !(flow.cell.is_finite() && flow.cell > 0.0 && wind.pascals.is_finite())
+    {
+        return Err("The wind's flow is not a proper grid of cells.".into());
+    }
+    let mut reached = false;
+    let mut spots = Vec::new();
+    // The pressure is read half a cell out from the surface.
+    let out = 0.5 * cells.grid.h.max(flow.cell as f64);
+    for patch in &cells.skin {
+        let mut cell = Some(0);
+        for k in (0..3).rev() {
+            let p = patch.at[k] as f64 + out * patch.normal[k] as f64;
+            let g = ((p - flow.origin[k] as f64) / flow.cell as f64).round();
+            let inside = g >= 0.0 && g < flow.dims[k] as f64;
+            cell = cell
+                .filter(|_| inside)
+                .map(|c| c * flow.dims[k] + g as usize);
+        }
+        let Some(cell) = cell else { continue };
+        reached = true;
+        let by = -flow.data[cell][3] as f64 * wind.pascals * 1e-6 * patch.area as f64;
+        if by != 0.0 {
+            spots.push(loads::Spot {
+                patch: *patch,
+                force: patch.normal.map(|v| v as f64 * by),
+                pushed: false,
+            });
+        }
+    }
+    if !reached {
+        return Err(
+            "The wind's flow does not reach the part. Run the wind tunnel on this part first."
+                .into(),
+        );
+    }
+    Ok(spots)
 }
 
 /// What the holds stop from moving: lattice points inside the part, and the
@@ -1511,6 +1346,7 @@ fn pinned(cells: &Cells, holds: &[Hold]) -> Result<(Vec<bool>, Vec<Patch>), Stri
         let (lo, hi) = match hold {
             Hold::Floor => ([f64::MIN; 3], [f64::MAX, f64::MAX, lowest + 1.001 * grid.h]),
             Hold::Box { lo, hi } => (lo.map(|v| v as f64), hi.map(|v| v as f64)),
+            _ => return Err(FIRM_ONLY.into()),
         };
         let within =
             |p: P, slack: f64| (0..3).all(|k| p[k] >= lo[k] - slack && p[k] <= hi[k] + slack);
@@ -1639,99 +1475,5 @@ pub fn run_with(
     cancel: &AtomicBool,
     progress: &(dyn Fn(f32) + Sync),
 ) -> Result<(Report, Field), String> {
-    let clock = Instant::now();
-    progress(0.0);
-    let part = Part::new(mesh, s, options, true)?;
-    let mut notes = part.notes.clone();
-    notes.extend(part.coarse());
-    let push = part.all_loads(&s.loads, &mut notes)?;
-    if push.f.iter().all(|v| *v == 0.0) {
-        if s.holds.is_empty() {
-            return Err(NOTHING_HOLDS.into());
-        }
-        return Err("Nothing pushes on the part. Give it a push, its own weight or wind.".into());
-    }
-    if cancel.load(Ordering::Relaxed) {
-        return Err(solve::STOPPED.into());
-    }
-    let net = part.net(Extra::default());
-    let answer = part.solve(&net, &push, cancel, progress)?;
-    let steps = answer.steps;
-    if !answer.settled {
-        notes.push(format!(
-            "The answer had not settled after {steps} steps, so do not rely on it. Long parts with thin walls take the most steps, and fewer cells take fewer."
-        ));
-    }
-    let (max_move, max_move_at) = part.furthest(&answer.x);
-    if max_move > 0.1 * part.longest {
-        notes.push(
-            "The part moves by more than a tenth of its size. That is further than this check is good for: it takes every movement to be small."
-                .into(),
-        );
-    }
-
-    let stress: Vec<f64> = part
-        .survey(&[&answer.x], &push.pressed, &|_, s| (von_mises(s[0]), ()))
-        .into_iter()
-        .map(|v| v.0)
-        .collect();
-    // Right at a hold or under a push at a point the stress is a quirk of
-    // holding and pushing at exact corners, so those cells do not count.
-    let [clear, quirk] = part.worst(&push.pushed, |c| stress[c]);
-    let worst = match (clear, quirk) {
-        (Some(clear), quirk) => {
-            if let Some(quirk) = quirk.filter(|q| q.0 > clear.0) {
-                notes.push(format!(
-                    "Right at the holds and under the pushes the stress reads up to {} MPa. That comes from holding and pushing at exact points and is left out of the highest stress.",
-                    figures(quirk.0)
-                ));
-            }
-            clear
-        }
-        (None, quirk) => {
-            notes.push(
-                "Every cell touches a hold or a push, so the highest stress is read right there, where it is not to be trusted. Use more cells."
-                    .into(),
-            );
-            quirk.unwrap_or((0.0, 0))
-        }
-    };
-    let stuff = &s.material;
-    let weakest = stuff.strength_mpa * stuff.across_layers;
-    // The cell worked hardest for what its heat leaves of its strength.
-    let load = match part.weak.is_empty() {
-        true => worst.0,
-        false => {
-            let [clear, quirk] = part.worst(&push.pushed, |c| stress[c] / part.weak[c]);
-            clear.or(quirk).map_or(0.0, |v| v.0)
-        }
-    };
-    if stuff.across_layers < 1.0 {
-        notes.push(format!(
-            "The part is taken as solid all through and as strong as {} is across its layers, {} MPa. Printed with sparse infill it is weaker and bends more.",
-            stuff.name,
-            figures(weakest)
-        ));
-    }
-    let field = part.field(&answer.x, |c| stress[c]);
-    progress(1.0);
-    let report = Report {
-        max_move_mm: max_move,
-        max_move_at,
-        max_stress_mpa: worst.0,
-        max_stress_at: part.middle(worst.1),
-        safety: weakest / load.max(weakest * 1e-6),
-        load_n: push.total,
-        held_n: answer.held_n,
-        grid: field.dims,
-        cell_mm: part.cells.grid.h,
-        steps,
-        settled: answer.settled,
-        seconds: clock.elapsed().as_secs_f64(),
-        notes,
-        move_error: None,
-        stress_error: None,
-        withheld: part.withheld.clone(),
-    };
-    Ok((report, field))
+    check::run(mesh, s, options, cancel, progress)
 }

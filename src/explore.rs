@@ -1045,7 +1045,7 @@ fn judge(base: &Arc<Model>, ask: &Ask, printing: &str) -> Result<Box<Judge>, Str
                     heat: warmth.as_ref().map(simulate::Warmth::on),
                 };
                 let on = |p: f32| progress(part_way + (1.0 - part_way) * p);
-                let (r, _) = stress::run_with(&job.mesh, &job.settings, &options, cancel, &on)?;
+                let (r, _) = job.run(&options, cancel, &on)?;
                 Ok::<_, String>((stressdata::withheld(&r, &job), r))
             })();
             match r {

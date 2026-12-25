@@ -1085,7 +1085,7 @@ impl App {
                 wind,
                 heat: warm.as_ref().map(simulate::Warmth::on),
             };
-            stress::run_with(&job.mesh, &job.settings, &options, stop, &|p| {
+            job.run(&options, stop, &|p| {
                 if mine() {
                     lock(&self.stress).progress = p;
                 }
@@ -2171,13 +2171,7 @@ impl Workshop for Bench {
             wind: None,
             heat: warm.as_ref().map(simulate::Warmth::on),
         };
-        let (r, _) = stress::run_with(
-            &job.mesh,
-            &job.settings,
-            &options,
-            &AtomicBool::new(false),
-            &|_| {},
-        )?;
+        let (r, _) = job.run(&options, &AtomicBool::new(false), &|_| {})?;
         let withheld = stressdata::withheld(&r, &job);
         Ok(stressdata::describe(&r, &job, &withheld))
     }
