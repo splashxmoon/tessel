@@ -52,6 +52,22 @@ impl Window {
     fn build(&self, src: &str) -> Value {
         self.call("build", json!({"script": src}))["model"].clone()
     }
+    /// The project that is open, as the window learns of it.
+    fn start(&self) -> Value {
+        self.call("work_start", json!({}))
+    }
+    /// What the window keeps a moment after every change.
+    fn keep(&self, id: &Value, src: &str, settings: Value) {
+        let a = json!({"id": id, "script": src, "cut": null, "at": "", "settings": settings});
+        self.call("work_keep", a);
+    }
+    fn keep_as(&self, id: &Value, src: &str, settings: Value, path: &Path) -> Value {
+        let a = json!({"id": id, "script": src, "cut": null, "at": "", "settings": settings, "path": path, "material": "PLA"});
+        self.call("work_save", a)
+    }
+    fn open(&self, path: &Path) -> Value {
+        self.call("work_open", json!({"path": path, "how": ""}))
+    }
     fn refused(&self, src: &str) -> String {
         let r = self.try_call("build", json!({"script": src}));
         r.err().unwrap_or_else(|| panic!("it built: {src}"))
@@ -84,12 +100,6 @@ impl Window {
         self.call("save", a);
         std::fs::read(to).unwrap()
     }
-    fn example(&self, name: &str) -> String {
-        let s = self.call("start", json!({}));
-        let all = s["examples"].as_array().unwrap();
-        let one = all.iter().find(|e| e["name"] == name).unwrap();
-        one["script"].as_str().unwrap().into()
-    }
 }
 
 fn num(v: &Value) -> f64 {
@@ -109,9 +119,12 @@ fn bed(machine: &str) -> Value {
 #[test]
 fn a_beginner_prints_a_phone_stand() {
     let w = window();
-    let first = w.call("start", json!({}));
-    assert!(first["script"].is_null(), "nothing was here before");
-    let src = w.example("Phone stand");
+    let first = w.start();
+    assert_eq!(
+        first["name"], "Phone stand",
+        "there is something to begin with"
+    );
+    let src = first["script"].as_str().unwrap().to_string();
     let m = w.build(&src);
     let width = |m: &Value| num(&m["max"][2]) - num(&m["min"][2]);
     close(width(&m), 70.0, 0.1);
@@ -139,9 +152,11 @@ fn a_beginner_prints_a_phone_stand() {
     let more = bed("Prusa MK4");
     assert_eq!(&w.save("stand.3mf", "3mf", more)[..2], b"PK");
 
-    // The next day it is as it was left.
-    let again = at(&w.dir);
-    assert_eq!(again.call("start", json!({}))["script"], json!(src));
+    // The next day it is as it was left, though it was never saved.
+    w.keep(&first["id"], &src, json!({"material": "PLA"}));
+    let dir = w.dir.clone();
+    drop(w);
+    assert_eq!(at(&dir).start()["script"], json!(src));
 }
 
 const BRACKET: &str = r#"let wide = param("width", 60.0, 40.0, 120.0);
@@ -182,10 +197,12 @@ fn a_machine_designer_makes_a_bracket_for_a_shop() {
     for g in goals.as_array().unwrap() {
         assert_eq!(g["state"], "pass", "{g}");
     }
-    assert!(w.call("making", json!({}))["parts"][0].is_object());
+    let shop = w.call("making", json!({}));
+    let ways = shop["pieces"][0]["ways"].as_array().unwrap();
+    assert!(ways.iter().any(|w| w["process"] == "mill"), "{shop}");
 
     // The drawing sees the size the model has, and follows a change.
-    let ask = json!({"do": "views", "views": [{"spec": {"view": "front"}, "pins": []}]});
+    let ask = json!({"do": "views", "views": [{"spec": {"right": [1, 0, 0], "up": [0, 0, 1]}, "pins": []}]});
     let d = w.call("drawing", ask);
     close(num(&d["max"][0]) - num(&d["min"][0]), 60.0, 0.01);
     let stamp = |w: &Window| w.call("drawing", json!({"do": "stamp"}))["stamp"].clone();
@@ -295,6 +312,173 @@ fn someone_opens_a_customers_file() {
     assert!(w.try_call("import_open", json!({"path": bad})).is_err());
 }
 
+const TRAY: &str = r#"let deep = param("depth", 20.0, 10.0, 40.0);
+let s = sheet_metal(rect(100, 60), 2, #{ radius: 2, k: 0.4 });
+s = s.flange([50, 0, 0], deep);
+s = s.flange([-50, 0, 0], deep);
+s = s - cylinder(3, 10).move(0, 0, -4);
+part("tray", s);
+made_of("tray", "5052");"#;
+
+#[test]
+fn a_sheet_metal_designer_gets_a_flat_pattern() {
+    let w = window();
+    let m = w.build(TRAY);
+    close(num(&m["max"][2]), 20.0, 1e-3);
+    let flat = |w: &Window| {
+        let f = w.call("making_flat", json!({"part": 0}));
+        let wide = |k: usize| num(&f["hi"][k]) - num(&f["lo"][k]);
+        [wide(0), wide(1)]
+    };
+    // Two legs of 20 and a base of 100 outside, less two bends: each takes
+    // away 2 (r + t) - pi / 2 (r + k t), the usual bend deduction.
+    let less = 2.0 * 4.0 - std::f64::consts::FRAC_PI_2 * (2.0 + 0.4 * 2.0);
+    let [long, wide] = flat(&w);
+    close(long, 140.0 - 2.0 * less, 0.01);
+    close(wide, 60.0, 0.01);
+    // The slider moves the flat pattern with it.
+    w.build(&TRAY.replace("20.0, 10.0", "30.0, 10.0"));
+    close(flat(&w)[0], 160.0 - 2.0 * less, 0.01);
+    let dxf = w.call("flat_pattern", json!({"part": 0}));
+    assert!(dxf.as_str().unwrap().contains("SECTION"));
+    let shop = w.call("making", json!({}));
+    assert_eq!(shop["pieces"][0]["best"], "sheet", "{shop}");
+    // A flange with nowhere to stand is refused, and says which.
+    let e = w.refused(&TRAY.replace("[50, 0, 0], deep", "[50, 0, 0], 1"));
+    assert!(e.len() > 20, "{e}");
+}
+
+const MOTOR_MOUNT: &str = r#"let t = 6.0;
+let holes = [[-15, -15, t], [15, -15, t], [-15, 15, t], [15, 15, t]];
+part("plate", box(50, 50, t).hole(holes, [0, 0, 1], 4.5));
+made_of("plate", "6061");
+for i in 0..4 {
+  let p = holes[i];
+  part(`screw ${i + 1}`, stock("ISO 4762", "M4x16").move(p[0], p[1], t));
+}
+goal("weight < 60 g");
+goal("weight < 60 g", #{ part: "plate" });"#;
+
+/// One count of bought parts, wherever it is read.
+#[test]
+fn bought_parts_are_the_same_in_every_list() {
+    let w = window();
+    let m = w.build(MOTOR_MOUNT);
+    assert_eq!(m["parts"].as_array().unwrap().len(), 5);
+    let bill = w.call("assembly", json!({"do": "bill"}));
+    let text = bill.to_string();
+    let bought: Vec<&Value> = find_rows(&bill)
+        .into_iter()
+        .filter(|r| r["kind"] == "bought")
+        .collect();
+    assert_eq!(bought.len(), 1, "{text}");
+    assert_eq!(bought[0]["count"], 4, "{text}");
+    let table = w.call("drawing", json!({"do": "parts"}));
+    let rows = table["parts"].as_array().unwrap();
+    let screws = rows.iter().find(|r| r["aid"] == true).unwrap();
+    assert_eq!(screws["quantity"], 4, "{table}");
+    assert_eq!(screws["grams"], bought[0]["grams"]);
+    // The printer gets the plate alone, and so does the shop.
+    let bed = w.call("plate", bed("Prusa MK4"));
+    assert_eq!(bed["bodies"].as_array().unwrap().len(), 1, "{bed}");
+    let shop = w.call("making", json!({}));
+    assert_eq!(shop["pieces"].as_array().unwrap().len(), 1);
+    assert_eq!(shop["skipped"].as_array().unwrap().len(), 4);
+    // Goals weigh what is made, and say so in the report.
+    let goals = w.call("goals", json!({"material": "PLA"}));
+    assert_eq!(goals[0]["figure"], goals[1]["figure"], "{goals}");
+    let page = w.call(
+        "report_page",
+        json!({"paper": {}, "script": MOTOR_MOUNT, "material": "PLA"}),
+    );
+    let page = page["html"].as_str().unwrap();
+    assert!(
+        page.contains("ISO 4762") && page.contains("M4"),
+        "no screws in the report"
+    );
+}
+fn find_rows(v: &Value) -> Vec<&Value> {
+    match v {
+        Value::Array(l) => l.iter().flat_map(find_rows).collect(),
+        Value::Object(o) if o.contains_key("count") && o.contains_key("kind") => vec![v],
+        Value::Object(o) => o.values().flat_map(find_rows).collect(),
+        _ => Vec::new(),
+    }
+}
+
+/// Plates, painted places and goals that were checked come back from a file,
+/// here and on another computer; another project in between takes nothing.
+#[test]
+fn a_project_comes_back_whole() {
+    let w = window();
+    let id = w.start()["id"].clone();
+    w.build(BAR);
+    w.call("goals_run", json!({"material": "PLA"}));
+    w.done(&["goals"]);
+    let settings = json!({"machine": "Prusa MK4", "material": "PLA",
+        "plan": {"pieces": {"bar": {"copies": 3, "turn": [[1, 0, 0], [0, 1, 0], [0, 0, 1]]}}, "scale": 1.0, "apart": false},
+        "extras": {"dabs": [{"body": "bar", "at": [0, 0, 5], "r": 4, "what": "prop"}], "pauses": [{"z": 4.0, "what": "pause"}],
+            "tools": {}, "more": [], "purge": 0}});
+    let file = w.dir.join("bar.tessel");
+    w.keep_as(&id, BAR, settings.clone(), &file);
+    let state = |w: &Window| w.call("goals", json!({"material": "PLA"}))[0]["state"].clone();
+    assert_eq!(state(&w), "pass");
+
+    // Something else, then back.
+    let other = w.call(
+        "work_new",
+        json!({"name": "Other", "script": "box(5, 5, 5)"}),
+    );
+    assert_ne!(other["id"], id);
+    w.build("box(5, 5, 5)");
+    assert_eq!(w.call("goals", json!({"material": "PLA"})), json!([]));
+    let back = w.open(&file);
+    assert_eq!((&back["id"], &back["settings"]), (&id, &settings), "{back}");
+    w.build(back["script"].as_str().unwrap());
+    assert_eq!(state(&w), "pass", "its test came back with it");
+    let mut ask = bed("Prusa MK4");
+    ask["plan"] = back["settings"]["plan"].clone();
+    assert_eq!(w.call("plate", ask)["bodies"][0]["key"], "bar");
+
+    let far = window();
+    far.start();
+    let there = far.open(&file);
+    assert_eq!(there["settings"], settings);
+    far.build(there["script"].as_str().unwrap());
+    assert_eq!(state(&far), "pass");
+}
+
+/// Another program saves the file while it is open here.
+#[test]
+fn a_file_changed_underneath_costs_neither_side() {
+    let w = window();
+    let id = w.start()["id"].clone();
+    let file = w.dir.join("part.rhai");
+    let mine = "part(\"a\", box(10, 10, 10));";
+    w.keep_as(&id, mine, json!({}), &file);
+    assert!(w.call("work_watch", json!({}))["outside"].is_null());
+    let theirs = "part(\"a\", box(20, 20, 20)); // theirs";
+    std::fs::write(&file, theirs).unwrap();
+    assert_eq!(w.call("work_watch", json!({}))["outside"], "changed");
+    // Saving over it asks first.
+    let own = "part(\"a\", box(10, 10, 11));";
+    assert_eq!(w.keep_as(&id, own, json!({}), &file)["conflict"], true);
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), theirs);
+    // Taking theirs leaves mine among the unsaved work.
+    let now = w.call("work_open", json!({"path": file, "how": "saved"}));
+    assert_eq!(now["script"], theirs);
+    let list = w.call("work_list", json!({})).to_string();
+    let kept = now["versions"].to_string() + list.as_str();
+    assert!(
+        kept.contains("not saved") || kept.contains("box(10, 10, 11)"),
+        "{kept}"
+    );
+    // Gone altogether is noticed too, and nothing here is lost.
+    std::fs::remove_file(&file).unwrap();
+    assert_eq!(w.call("work_watch", json!({}))["outside"], "gone");
+    assert_eq!(w.start()["script"], theirs);
+}
+
 // ---- what goes wrong ----
 
 /// Whatever is typed, there is an answer: a sound model, or words that say
@@ -389,13 +573,18 @@ fn nonsense_gets_an_answer() {
 #[test]
 fn a_mistake_does_not_cost_the_model() {
     let w = window();
+    let id = w.start()["id"].clone();
     w.build("part(\"a\", box(10, 10, 10));");
     let e = w.refused("part(\"a\", box(10, 10, ));");
     assert!(e.contains("line 1"), "{e}");
     let f = w.call("facts", json!({}));
     close(num(&f["volume_mm3"]), 1000.0, 1e-6);
-    let kept = at(&w.dir).call("start", json!({}))["script"].clone();
-    assert_eq!(kept, "part(\"a\", box(10, 10, 10));");
+    // What was typed is kept too, mistake and all.
+    w.keep(&id, "part(\"a\", box(10, 10, ));", json!({}));
+    let dir = w.dir.clone();
+    drop(w);
+    let back = at(&dir);
+    assert_eq!(back.start()["script"], "part(\"a\", box(10, 10, ));");
 }
 
 #[test]
@@ -522,6 +711,25 @@ fn five_hundred_parts_stay_workable() {
     assert!(took < 40.0, "{took:.0} s");
 }
 
+/// Copies that never meet used to be joined one after another: a sheet of
+/// 1600 holes took a minute and a half and then gave up.
+#[test]
+fn patterns_of_many_copies_are_quick_and_whole() {
+    let w = window();
+    let began = Instant::now();
+    let m = w.build("box(410, 410, 5) - cylinder(2, 9).move(0, 0, -2).grid(40, 40, 10, 10)");
+    let v = num(&m["volume"]);
+    let pi = std::f64::consts::PI;
+    close(v, 410.0 * 410.0 * 5.0 - 1600.0 * 4.0 * pi * 5.0, 1500.0);
+    // Copies that do meet become one body, and nothing is counted twice.
+    let m = w.build("box(10, 10, 10).repeat(200, 5, 0, 0)");
+    close(num(&m["volume"]), 100.0 * 1005.0, 0.1);
+    let f = w.call("facts", json!({}));
+    assert_eq!(f["parts"][0]["loose"], json!([]));
+    let took = began.elapsed().as_secs_f64();
+    assert!(took < 20.0, "{took:.0} s");
+}
+
 const BAR: &str = r#"part("bar", box(100, 10, 10)); made_of("bar", "6061");
 let held = #{ part: "bar", detail: "quick",
   holds: [#{ Box: #{ lo: [-51, -6, -1], hi: [-50, 6, 11] } }],
@@ -634,8 +842,6 @@ fn the_last_of_many_builds_is_the_one_on_show() {
     });
     let m = w.build("part(\"a\", box(99, 1, 1));");
     close(num(&m["volume"]), 99.0, 1e-6);
-    let kept = std::fs::read_to_string(w.dir.join("session.rhai")).unwrap();
-    assert!(kept.contains("99"), "{kept}");
     close(num(&w.call("facts", json!({}))["volume_mm3"]), 99.0, 1e-6);
 }
 
