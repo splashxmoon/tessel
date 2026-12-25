@@ -53,7 +53,7 @@ import { engineAsk, type EngineAnswer, type EngineSetup, type EngineState } from
 import { FAST, fastAsk, type FastAnswer } from "@/lib/fast";
 import { flowStore } from "@/lib/flowview";
 import { useSim } from "@/lib/useSim";
-import { bin, bytes, call, DEFAULTS, handed, inApp, keep, openUrl, recall, pickOpen, pickSave, reveal, tone, type Account, type Attached, type ChatItem, type Check, type ModelInfo, type Param, type Poll, type Prefs, type Skill, type Start } from "@/lib/api";
+import { bin, bye, bytes, call, DEFAULTS, handed, inApp, keep, openUrl, recall, pickOpen, pickSave, reveal, tone, type Account, type Attached, type ChatItem, type Check, type ModelInfo, type Param, type Poll, type Prefs, type Skill, type Start } from "@/lib/api";
 import { Viewport, type Camera, type From, type Handle, type Mode, type Unit } from "@/lib/viewport";
 import type { DropdownMenuItem } from "@/components/ui/dropdown-menu";
 import { blank, COMMANDS, Engine, type Doc } from "@/draft/commands.ts";
@@ -947,7 +947,7 @@ export function App() {
   };
   useEffect(() => hear<string>("menu", (id) => chooseMenu.current(id)), []);
   // The window is about to close: the last word typed goes in too.
-  useEffect(() => hear("closing", () => void proj.flush()), []); // eslint-disable-line
+  useEffect(() => hear("closing", () => void proj.flush().then(bye, bye)), []); // eslint-disable-line
 
   // Next things to ask for: only what fits the workspace on screen.
   const ideas: Idea[] = error || (flat ? !engine.doc.ents.length : !model?.parts.length) ? [] : flat ? [
@@ -1302,7 +1302,7 @@ export function App() {
 
       {mode === "design" && <Ribbon t={tools} locked={locked || !model} />}
       <div className="tools" data-flat={flat || undefined}>
-        <WorkBar work={proj} onSave={() => void attempt(() => proj.save({ as: true }))} />
+        <WorkBar work={proj} say={say} onSave={() => void attempt(() => proj.save({ as: true }))} />
         {versus && <CompareKey c={versus} unit={unit} onClose={endVersus} />}
         {cut !== null && !locked && <div className="float rolled" role="status"><i>{Icons.undo}</i><p><b>Rolled back.</b> {model?.extra.rolled ? `${model.extra.rolled.replace(/^Rolled back: t/, "T").replace(/ out of this model$/, " out")}${mode === "design" ? "" : ", here too"}.` : "The steps below the bar are left out."}</p><Button size="sm" variant="secondary" onClick={() => roll(null)}>Roll forward</Button></div>}
         {locked && poll && <LiveBar poll={poll} name={live.current.name} items={poll.chat.work?.id === poll.chat.id ? items : []} onStop={stop} />}

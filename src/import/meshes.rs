@@ -1,6 +1,8 @@
 //! OBJ, PLY, OFF and AMF: meshes from modellers, scanners and older printers.
 use super::*;
 
+type Color = Option<[u8; 3]>;
+
 /// Triangles by group on their way in. Files often cut one closed surface into
 /// groups by face or by colour, and only sometimes by part.
 #[derive(Default)]
@@ -36,8 +38,8 @@ impl Pile {
     pub fn parts(self, name: &str) -> Result<Vec<Imported>, String> {
         let deepest = self.groups.iter().map(|g| g.0.len()).max().unwrap_or(0);
         let split = |deep: usize, color: bool| {
-            let mut out: Vec<(Vec<String>, Option<[u8; 3]>, usize, Mesh)> = Vec::new();
-            let mut at: HashMap<(Vec<String>, Option<[u8; 3]>), usize> = HashMap::new();
+            let mut out: Vec<(Vec<String>, Color, usize, Mesh)> = Vec::new();
+            let mut at: HashMap<(Vec<String>, Color), usize> = HashMap::new();
             for (names, c, l) in &self.groups {
                 if l.mesh.tris.is_empty() {
                     continue;
@@ -62,9 +64,8 @@ impl Pile {
                 .map(|(names, c, _, m)| (names, c, welded(m)))
                 .collect::<Vec<_>>()
         };
-        let closed = |l: &[(Vec<String>, Option<[u8; 3]>, Mesh)]| {
-            l.par_iter().all(|p| faults(&p.2).open_edges == 0)
-        };
+        let closed =
+            |l: &[(Vec<String>, Color, Mesh)]| l.par_iter().all(|p| faults(&p.2).open_edges == 0);
         let mut chosen = None;
         let ways = (0..=deepest).rev().flat_map(|d| [(d, true), (d, false)]);
         for (deep, color) in ways {
@@ -607,7 +608,7 @@ struct AmfObject {
     name: String,
     color: Option<[u8; 3]>,
     verts: Vec<[f64; 3]>,
-    volumes: Vec<(String, Option<[u8; 3]>, Vec<[u32; 3]>)>,
+    volumes: Vec<(String, Color, Vec<[u32; 3]>)>,
 }
 
 pub(super) fn amf(

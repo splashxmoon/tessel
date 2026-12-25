@@ -159,7 +159,7 @@ fn glb(change: impl Fn(&mut serde_json::Value)) -> Vec<u8> {
     });
     change(&mut v);
     let mut json = v.to_string().into_bytes();
-    while json.len() % 4 != 0 {
+    while !json.len().is_multiple_of(4) {
         json.push(b' ');
     }
     let mut out = b"glTF".to_vec();

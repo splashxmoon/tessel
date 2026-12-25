@@ -65,7 +65,7 @@ export function WorkDialogs({ work, locked, say }: { work: Work; locked: boolean
 }
 
 /** Lines at the top of the view while something is wrong with where the work is kept. */
-export function WorkBar({ work, onSave }: { work: Work; onSave: () => void }) {
+export function WorkBar({ work, say, onSave }: { work: Work; say: (t: string, bad?: boolean) => void; onSave: () => void }) {
   if (work.stuck) return (
     <div className="float rolled work-bar" role="alert"><i>{Icons.warn}</i><p><b>Your changes are not being kept.</b> {work.stuck.replace(/ The file that was there is unchanged\./, "")} Tessel tries again by itself.</p><Button size="sm" variant="secondary" onClick={onSave}>Save somewhere else</Button></div>
   );
@@ -74,6 +74,6 @@ export function WorkBar({ work, onSave }: { work: Work; onSave: () => void }) {
   return work.outside === "gone" ? (
     <div className="float rolled work-bar" role="status"><i>{Icons.warn}</i><p><b>{name} was moved or deleted.</b> Your work is still here.</p><Button size="sm" variant="ghost" onClick={() => void work.goOn()}>Not now</Button><Button size="sm" variant="secondary" onClick={onSave}>Save again</Button></div>
   ) : (
-    <div className="float rolled work-bar" role="status"><i>{Icons.warn}</i><p><b>{name} was changed outside Tessel.</b> You have changes of your own here.</p><Button size="sm" variant="ghost" onClick={() => void work.goOn()}>Keep mine</Button><Button size="sm" variant="secondary" onClick={() => void work.open(work.path!, "saved").catch(() => {})}>Load the file</Button></div>
+    <div className="float rolled work-bar" role="status"><i>{Icons.warn}</i><p><b>{name} was changed outside Tessel.</b> You have changes of your own here.</p><Button size="sm" variant="ghost" onClick={() => void work.goOn()}>Keep mine</Button><Button size="sm" variant="secondary" onClick={() => void work.open(work.path!, "saved").catch((e) => say((e as Error).message, true))}>Load the file</Button></div>
   );
 }

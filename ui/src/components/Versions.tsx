@@ -63,7 +63,7 @@ export function Versions({ work, locked, onGo, say }: { work: Work; locked: bool
     {all.length >= 280 && <p className="note small">Past 300, the oldest versions without a name make room.</p>}
     <Dialog open={!!edit} onOpenChange={(o) => !o && setEdit(null)} size="sm" title="Name and note" footer={<><Button variant="secondary" onClick={() => setEdit(null)}>Cancel</Button><Button onClick={() => void keep()}>Save</Button></>}>
       <form className="form" onSubmit={(e) => { e.preventDefault(); void keep(); }}>
-        <TextField label="Name" autoFocus maxLength={120} value={edit?.name ?? ""} hint="A named version is never thinned out" onChange={(e) => setEdit((o) => o && { ...o, name: e.target.value })} />
+        <TextField label="Name" autoFocus maxLength={120} value={edit?.name ?? ""} hint="A version with a name is always kept" onChange={(e) => setEdit((o) => o && { ...o, name: e.target.value })} />
         <TextArea label="Note" minRows={3} maxLength={4000} value={edit?.note ?? ""} placeholder="What is good about it, or what to try next" onChange={(e) => setEdit((o) => o && { ...o, note: e.target.value })} />
       </form>
     </Dialog>

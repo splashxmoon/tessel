@@ -39,6 +39,8 @@ export const openUrl = (url: string) => shell<null>("open_url", { url });
 export const reveal = (path: string) => shell<null>("reveal", { path });
 /** Files the computer asked Tessel to open since the last time this was asked. */
 export const handed = () => shell<string[] | null>("opened", {}).then((l) => l ?? []);
+/** Everything is kept: the window may close. */
+export const bye = () => { if (inApp) void shell("closed", {}); };
 /** Colour what is behind the page like the page. */
 export const tone = (dark: boolean) => { if (inApp) void shell("tone", { dark }); };
 /** Small things this window remembers, like the width of a panel. */

@@ -377,13 +377,15 @@ fn is_gltf(data: &[u8]) -> bool {
     data.windows(7).take(1 << 26).any(|w| w == b"\"asset\"")
 }
 
+/// A part, and what was done to it in words, or why nothing could be.
+pub type Mended = (String, Result<Vec<String>, String>);
 /// Mends the parts that are no closed solids, when a person asked for it: a
 /// new file, and what was done to each part in words.
 pub fn mended(
     file: &Import,
     cancel: &AtomicBool,
     progress: Progress,
-) -> Result<(Import, Vec<(String, Result<Vec<String>, String>)>), String> {
+) -> Result<(Import, Vec<Mended>), String> {
     let (mut out, mut told) = (file.clone(), Vec::new());
     let n = out.parts.iter().filter(|p| p.solid.is_none()).count();
     for p in out.parts.iter_mut().filter(|p| p.solid.is_none()) {

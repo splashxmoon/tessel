@@ -687,3 +687,37 @@ fn full_disk() {
     drop(a);
     assert_eq!(start(&app(&at.join("app")))["script"], long);
 }
+
+#[test]
+fn a_project_goes_into_another_model_with_its_files() {
+    let dir = scratch("peek");
+    let stl = dir.join("cube.stl");
+    let m = tessel::script::build(
+        "box(10, 10, 10)",
+        &Default::default(),
+        Arc::new(AtomicBool::new(false)),
+    );
+    std::fs::write(&stl, tessel::export::stl(&m.unwrap().mesh)).unwrap();
+    let here = app(&dir.join("here"));
+    let id = start(&here)["id"].clone();
+    call(&here, "import_open", json!({"path": stl}));
+    let kept = call(&here, "import_keep", json!({}));
+    let src = format!("import_part({kept})");
+    let file = dir.join("cube.tessel");
+    save(&here, &id, &src, &file);
+
+    // Looked into elsewhere: the script comes, and what it is made of too.
+    let there = app(&dir.join("there"));
+    let open = start(&there)["id"].clone();
+    assert_eq!(call(&there, "work_peek", json!({"path": file})), src);
+    let kept = dir.join("there/files").join(kept.as_str().unwrap());
+    assert!(kept.exists(), "{}", kept.display());
+    assert_eq!(
+        start(&there)["id"],
+        open,
+        "what was open there is still open"
+    );
+    std::fs::write(&file, b"PK\x03\x04 nothing").unwrap();
+    let e = there.call("work_peek", &json!({"path": file})).unwrap_err();
+    assert!(e.contains("cube.tessel did not open"), "{e}");
+}
