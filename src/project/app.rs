@@ -550,7 +550,7 @@ impl App {
                     return Ok(json!({"busy": true, "name": name}));
                 };
                 if w.unsaved() && how != "saved" {
-                    if w.outside().is_none() && path.exists() {
+                    if w.outside(true).is_none() && path.exists() {
                         let when = w.s.changed;
                         self.turn_to(w)?;
                         return self.told(json!({"unsaved": when}));
@@ -833,7 +833,7 @@ impl App {
             if !share
                 && a["over"] != true
                 && w.s.path.as_ref() == Some(&path)
-                && w.outside() == Some("changed")
+                && w.outside(true) == Some("changed")
             {
                 return Ok(json!({"conflict": true}));
             }
@@ -905,7 +905,7 @@ impl App {
     fn watch_work(&self, a: &Value) -> Result<Value, String> {
         let mut d = lock(&self.desk);
         let w = d.work.as_mut().ok_or("Nothing is open.")?;
-        let mut out = w.outside();
+        let mut out = w.outside(false);
         // The person has seen it and goes on with their own.
         if a["seen"] == true && out == Some("changed") {
             w.s.mark = w.s.path.as_deref().and_then(Mark::of);

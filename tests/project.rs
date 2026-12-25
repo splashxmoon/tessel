@@ -84,7 +84,9 @@ fn typist() {
     };
     for n in 0..1_000_000 {
         keep(&a, &w["id"], &format!("box({n}, 1, 1)"));
-        std::fs::write(dir.join("typed"), n.to_string()).unwrap();
+        // Swapped in, or the kill can leave it empty.
+        std::fs::write(dir.join("typing"), n.to_string()).unwrap();
+        std::fs::rename(dir.join("typing"), dir.join("typed")).unwrap();
         if file.is_ok() {
             std::thread::sleep(Duration::from_millis(20));
         }
@@ -118,7 +120,6 @@ fn typing(dir: &Path, file: Option<&Path>) -> Child {
 #[test]
 fn killed_while_it_keeps_the_work() {
     let dir = scratch("kill");
-    let mut last = 0u64;
     for round in 0..12u64 {
         let c = typing(&dir, None);
         std::thread::sleep(Duration::from_millis(15 + round * 13));
@@ -126,14 +127,13 @@ fn killed_while_it_keeps_the_work() {
         let typed: u64 = std::fs::read_to_string(dir.join("typed"))
             .unwrap()
             .parse()
-            .unwrap_or(last);
+            .unwrap();
         let a = app(&dir);
         let w = start(&a);
         assert_eq!(w["recovered"], true, "{w}");
         let s = w["script"].as_str().unwrap();
         let n: u64 = s[4..].split(',').next().unwrap().parse().unwrap();
         assert!(n == typed || n == typed + 1, "typed {typed}, got back {s}");
-        last = n;
         // A build that went well counts as a good start.
         call(&a, "build", json!({"script": "box(1, 1, 1)"}));
         std::fs::remove_file(dir.join("typed")).unwrap();
@@ -228,6 +228,26 @@ fn a_file_that_changes_outside() {
     assert_eq!(watch()["outside"], "gone");
     save(&a, id, "box(7, 7, 7)", &f);
     assert_eq!(watch()["outside"], Value::Null);
+}
+
+#[test]
+fn a_change_that_keeps_the_length_and_the_date() {
+    let dir = scratch("date");
+    let a = app(&dir.join("app"));
+    start(&a);
+    let f = dir.join("part.rhai");
+    let old = std::time::SystemTime::now() - Duration::from_secs(1000);
+    let put = |s: &str| {
+        std::fs::write(&f, s).unwrap();
+        let h = std::fs::File::options().write(true).open(&f).unwrap();
+        h.set_modified(old).unwrap();
+    };
+    put("box(1, 1, 1)");
+    let w = open(&a, &f, "");
+    put("box(9, 9, 9)");
+    // Nothing shows it from outside, and still it is not written over.
+    assert_eq!(save(&a, &w["id"], "box(2, 1, 1)", &f)["conflict"], true);
+    assert_eq!(std::fs::read_to_string(&f).unwrap(), "box(9, 9, 9)");
 }
 
 #[test]

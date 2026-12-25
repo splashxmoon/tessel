@@ -328,14 +328,17 @@ impl Work {
     }
 
     /// "changed" or "gone" when the file is no longer what was read from it
-    /// or written to it.
-    pub fn outside(&mut self) -> Option<&'static str> {
+    /// or written to it. Its length and date are enough for a look now and then,
+    /// unless it was written moments ago: a second change can carry the same
+    /// date. Be `sure` before anything is written over it.
+    pub fn outside(&mut self, sure: bool) -> Option<&'static str> {
         let (path, mark) = (self.s.path.as_ref()?, self.s.mark.as_ref()?);
         let Ok(m) = std::fs::metadata(path) else {
             return Some("gone");
         };
         let g = Mark::glance(&m);
-        if (g.len, g.modified) == (mark.len, mark.modified) {
+        let fresh = now() < g.modified.saturating_add(3000);
+        if !sure && !fresh && (g.len, g.modified) == (mark.len, mark.modified) {
             return None;
         }
         // Only touched, or written again with the same in it.
