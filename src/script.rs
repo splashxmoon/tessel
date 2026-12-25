@@ -1276,12 +1276,8 @@ fn engine(state: Arc<Mutex<State>>, set: HashMap<String, f64>, cancel: Arc<Atomi
     e.register_fn("made_of", move |name: &str, stuff: &str| -> Res<()> {
         let m = crate::engineering::material(stuff).ok_or_else(|| {
             format!(
-                "Tessel does not know the material \"{stuff}\"; it knows {}",
-                crate::engineering::MATERIALS
-                    .iter()
-                    .map(|m| m.name)
-                    .collect::<Vec<_>>()
-                    .join(", ")
+                "Tessel does not know the material \"{stuff}\". {}",
+                crate::engineering::meant(stuff)
             )
         });
         let m = m.or_else(err)?;
@@ -1291,6 +1287,7 @@ fn engine(state: Arc<Mutex<State>>, set: HashMap<String, f64>, cancel: Arc<Atomi
     features::add(&mut e, &state);
     moving(&mut e, &state);
     must(&mut e, &state);
+    crate::calc::add(&mut e);
     // A mark the app puts around a piece to find it in the model again.
     e.register_fn("keep__", |id: i64, d: Dynamic| -> Dynamic {
         let Some(s) = d.clone().try_cast::<Solid>() else {
@@ -1866,7 +1863,7 @@ fn must(e: &mut Engine, state: &Arc<Mutex<State>>) {
 }
 
 /// A value of the script as JSON.
-fn plain(d: &Dynamic) -> Res<serde_json::Value> {
+pub(crate) fn plain(d: &Dynamic) -> Res<serde_json::Value> {
     if let Some(m) = d.read_lock::<Map>() {
         let all = m.iter().map(|(k, v)| Ok((k.to_string(), plain(v)?)));
         return Ok(serde_json::Value::Object(all.collect::<Res<_>>()?));
@@ -2454,7 +2451,10 @@ pub fn build_upto(
         log: st.log,
         motion: st.motion,
         goals: st.goals,
-        extra: st.extra,
+        extra: features::Extra {
+            stuff: crate::materials::changes(),
+            ..st.extra
+        },
     })
 }
 

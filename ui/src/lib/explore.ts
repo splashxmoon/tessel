@@ -3,26 +3,28 @@
 import * as C from "./configs.ts";
 import { askOf, figure, heatAsk, lacking, missing, type HeatSetup, type StressSetup } from "./sim.ts";
 
-export type What = "weight" | "stress" | "bend" | "safety" | "temperature";
+export type What = "weight" | "stress" | "bend" | "safety" | "temperature" | "cost";
 export const WHAT: Record<What, { name: string; unit: string; in: string }> = {
   weight: { name: "Weight", unit: "g", in: "weight" }, stress: { name: "Highest stress", unit: "MPa", in: "stress" }, bend: { name: "Bend", unit: "mm", in: "bend" },
   safety: { name: "Safety factor", unit: "", in: "safety factor" }, temperature: { name: "Hottest spot", unit: "°C", in: "temperature" },
+  cost: { name: "Material price", unit: "USD", in: "price" },
 };
 export const told = (what: What, v: number) => `${what === "safety" && v >= 100 ? "Over 100" : figure(v)}${WHAT[what].unit && ` ${WHAT[what].unit}`}`;
 
 export type Span = { name: string; min: number; max: number; whole: boolean; now: number };
-export type Met = { name: string; met: boolean | null; value: number | null; most: number | null; least: number | null };
-export type Version = { sizes: number[]; figures: Partial<Record<What, number>>; withheld: string[]; goals: Met[]; error: string | null; seconds: number };
+export type Met = { name: string; met: boolean | null; value: number | null; most: number | null; least: number | null; /** From a goal() line of the script. */ script?: boolean; close?: boolean; /** Its test is too slow to run for every version. */ skipped?: boolean; why?: string };
+export type Judged = { figures: Partial<Record<What, number>>; withheld: string[]; goals: Met[] };
+export type Version = { sizes: number[]; figures: Partial<Record<What, number>>; withheld: string[]; goals: Met[]; error: string | null; seconds: number; /** Every test again in full, once it was chosen. */ checked?: Judged | null };
 export type Aim = { what: What; large?: boolean };
-export type Ask = { sizes: { name: string }[]; aims: Aim[]; goals: { what: What; most?: number; least?: number }[]; stress?: unknown; heat?: unknown; runs?: number | null; minutes?: number | null };
+export type Ask = { sizes: { name: string }[]; aims: Aim[]; goals: { what: What; most?: number; least?: number }[]; stress?: unknown; heat?: unknown; runs?: number | null; minutes?: number | null; script_goals?: boolean | null };
 export type Search = { id: string; script: string; ask: Ask; sizes: Span[]; versions: Version[]; /** Places in `versions`, by the first aim. */ best: number[]; seconds: number; ended: string | null };
 /** How the search stands. The versions are fetched once for every `rev`. */
-export type ExplorePoll = { running: boolean; waiting: boolean; /** How far the version at work is. */ part: number; error: string | null; rev: number; tested: number; progress: number };
+export type ExplorePoll = { running: boolean; waiting: boolean; /** The version that is being tested in full. */ checking?: number | null; /** How far the version at work is. */ part: number; error: string | null; rev: number; tested: number; progress: number };
 export type Past = { id: string; aims: Aim[]; sizes: string[]; tested: number; best: number };
 
 /** What is chosen in the panel. A goal that is off keeps its number. */
-export type Setup = { off: string[]; first: What; second: What | ""; goals: Record<"safety" | "bend" | "temperature", { on: boolean; at: number }>; by: "runs" | "minutes"; runs: number; minutes: number; detail: string };
-let setup: Setup = { off: [], first: "weight", second: "stress", goals: { safety: { on: true, at: 2 }, bend: { on: false, at: 0.5 }, temperature: { on: false, at: 60 } }, by: "runs", runs: 40, minutes: 30, detail: "quick" };
+export type Setup = { off: string[]; first: What; second: What | ""; goals: Record<"safety" | "bend" | "temperature", { on: boolean; at: number }>; by: "runs" | "minutes"; runs: number; minutes: number; detail: string; /** The goals written in the script count too. */ script: boolean };
+let setup: Setup = { off: [], first: "weight", second: "stress", goals: { safety: { on: true, at: 2 }, bend: { on: false, at: 0.5 }, temperature: { on: false, at: 60 } }, by: "runs", runs: 40, minutes: 30, detail: "quick", script: true };
 const heard = new Set<() => void>();
 /** Kept while the panel is away. */
 export const exploreStore = {
@@ -34,24 +36,29 @@ export const exploreStore = {
 const STRESSED: What[] = ["stress", "bend", "safety"];
 /** The figures a search needs, from its aims and the goals that are on. */
 export const needs = (s: Setup): What[] => [...new Set([s.first, ...(s.second ? [s.second] : []), ...(["safety", "bend", "temperature"] as const).filter((g) => s.goals[g].on)])];
+/** The goals in the script have holds and pushes, or heat, of their own. They serve where the Stress tab has none. */
+const brings = (s: Setup, stress: StressSetup, heat: HeatSetup, brought: string[], test: "stress" | "heat") =>
+  s.script && brought.includes(test) && !!(test === "heat" ? lacking("heat", stress, heat) : stress.wind || stress.moment !== null || missing({ ...stress, wind: false }));
+/** Which test the script's own goals run in place of the Stress tab's, for a word about it. */
+export const own = (s: Setup, stress: StressSetup, heat: HeatSetup, brought: string[]) => needs(s).some((w) => (STRESSED.includes(w) && brings(s, stress, heat, brought, "stress")) || (w === "temperature" && brings(s, stress, heat, brought, "heat")));
 /** What is still missing before it can start, and where to put it right. */
-export function lacks(s: Setup, names: string[], stress: StressSetup, heat: HeatSetup): { why: string; at: "here" | "stress" } | null {
+export function lacks(s: Setup, names: string[], stress: StressSetup, heat: HeatSetup, brought: string[] = []): { why: string; at: "here" | "stress" } | null {
   const n = needs(s);
   if (!names.length) return { why: "Choose at least one size that may change.", at: "here" };
   if (names.length > 12) return { why: "Choose twelve sizes at most. Fewer give an answer sooner.", at: "here" };
-  if (n.some((w) => STRESSED.includes(w))) {
+  if (n.some((w) => STRESSED.includes(w)) && !brings(s, stress, heat, brought, "stress")) {
     if (stress.wind || stress.moment !== null) return { why: "The wind and the loads of a movement change with the shape, so a search cannot use them. Put a push there instead.", at: "stress" };
     const m = missing({ ...stress, wind: false });
     if (m) return { why: `${m} The search takes the holds and pushes from the Stress tab.`, at: "stress" };
   }
-  if (n.includes("temperature") || (stress.heat && n.some((w) => STRESSED.includes(w)))) {
+  if ((n.includes("temperature") && !brings(s, stress, heat, brought, "heat")) || (stress.heat && n.some((w) => STRESSED.includes(w)) && !brings(s, stress, heat, brought, "stress"))) {
     const m = lacking("heat", stress, heat);
     if (m) return { why: `${m} The search takes the heat from the Stress tab.`, at: "stress" };
   }
   return null;
 }
-export function askFor(s: Setup, names: string[], stress: StressSetup, heat: HeatSetup): Ask {
-  const n = needs(s), loads = n.some((w) => STRESSED.includes(w)), warm = n.includes("temperature") || (loads && stress.heat);
+export function askFor(s: Setup, names: string[], stress: StressSetup, heat: HeatSetup, brought: string[] = []): Ask {
+  const n = needs(s), loads = n.some((w) => STRESSED.includes(w)) && !brings(s, stress, heat, brought, "stress"), warm = (n.includes("temperature") && !brings(s, stress, heat, brought, "heat")) || (loads && stress.heat);
   // Heat that goes in through a face is chosen in watts, and stays that much on a larger face.
   const h = heatAsk({ ...stress, detail: s.detail }, heat), watts = heat.spots.filter((x) => x.kind === "watts").map((x) => x.value);
   const surfaces = h.surfaces.map((x) => ("Flux" in x && x.Flux ? { Flux: { ...x.Flux, watts: watts.shift() } } : x));
@@ -62,17 +69,22 @@ export function askFor(s: Setup, names: string[], stress: StressSetup, heat: Hea
       ...(s.goals.temperature.on ? [{ what: "temperature" as const, most: s.goals.temperature.at }] : []),
     ],
     ...(loads ? { stress: askOf({ ...stress, detail: s.detail }) } : {}), ...(warm ? { heat: { ...h, surfaces } } : {}),
-    ...(s.by === "runs" ? { runs: s.runs } : { minutes: s.minutes }),
+    ...(s.by === "runs" ? { runs: s.runs } : { minutes: s.minutes }), script_goals: s.script,
   };
 }
 
+/** Its goals, from the check in full where there was one. */
+export const goalsOf = (v: Version): Met[] => (v.checked ?? v).goals;
 /** It was built, every aim is known, and every goal is known to be met. */
-export const good = (v: Version, aims: Aim[]) => !v.error && aims.every((a) => v.figures[a.what] !== undefined) && v.goals.every((g) => g.met === true);
+export const good = (v: Version, aims: Aim[]) => !v.error && aims.every((a) => v.figures[a.what] !== undefined) && goalsOf(v).every((g) => g.met === true || g.skipped);
 /** How one came out, in a word or two. Unknown is never a pass. */
 export function standing(v: Version, aims: Aim[]): { level: "good" | "warn" | "bad"; text: string } {
   if (v.error) return { level: "bad", text: "Does not build" };
-  if (v.goals.some((g) => g.met === false)) return { level: "bad", text: "Misses a goal" };
-  return good(v, aims) ? { level: "good", text: "Meets every goal" } : { level: "warn", text: "Not known" };
+  const goals = goalsOf(v);
+  if (goals.some((g) => g.met === false)) return { level: "bad", text: "Misses a goal" };
+  if (!good(v, aims)) return { level: "warn", text: "Not known" };
+  if (goals.some((g) => g.skipped)) return { level: "warn", text: "Meets all that was tested" };
+  return goals.some((g) => g.close) ? { level: "warn", text: "Meets every goal, one too close to be sure" } : { level: "good", text: "Meets every goal" };
 }
 
 /** What stands up the chart: the second aim, or else the first other figure there is. */

@@ -172,6 +172,8 @@ pub struct App {
     printer: Mutex<Machine>,
     /// The search through versions.
     explore: explore::Desk,
+    /// Versions side by side.
+    compare: Arc<crate::compare::Table>,
 }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -250,6 +252,7 @@ impl App {
     pub fn new(dir: PathBuf, secrets: Secrets) -> Arc<App> {
         let _ = std::fs::create_dir_all(&dir);
         files::look_in(files::folder(&dir));
+        crate::materials::load(&dir);
         let mut printer: Option<bambu::Printer> = std::fs::read(dir.join("printer.json"))
             .ok()
             .and_then(|b| serde_json::from_slice(&b).ok());
@@ -289,6 +292,7 @@ impl App {
                 ..Default::default()
             }),
             explore: Default::default(),
+            compare: Default::default(),
         })
     }
 
@@ -465,6 +469,27 @@ impl App {
                 let m = self.model()?;
                 let pair: Option<[usize; 2]> = arg(a, "pair")?;
                 Ok(json!(inspect::clearance(&m, arg(a, "least")?, pair)?))
+            }
+            n if n.starts_with("materials_") => crate::materials::call(n, a, &self.dir),
+            n if n.starts_with("compare_") => self.compare.call(n, a),
+            n if n.starts_with("report_") => {
+                let m = self.model()?;
+                let printing = a["material"].as_str().unwrap_or("");
+                let have = crate::report::Have {
+                    model: &m,
+                    script: a["script"].as_str().unwrap_or(""),
+                    printing,
+                    goals: self.goals.list(&m, printing),
+                    tests: [self.goals.tests(&m, printing), self.tested(&m)]
+                        .into_iter()
+                        .flatten()
+                        .collect(),
+                };
+                crate::report::call(n, a, &have)
+            }
+            n if n.starts_with("calc_") => {
+                let m = self.model().ok();
+                crate::calc::call(n, a, m.as_deref(), a["printing"].as_str().unwrap_or(""))
             }
             // Everything about a sketch, asked by the window it is drawn in.
             "sketch" => script::drawn::call(a),
@@ -1460,9 +1485,17 @@ impl App {
             // Whole meshes are held against each other, so once a model.
             if s.fits.is_none_or(|f| f.0 != now.0) {
                 let same = s.of.as_ref().zip(now.1).is_some_and(|(of, m)| {
+                    let asked = s.ask.as_ref().is_some_and(|a| !a.material.is_empty());
                     of.parts.len() == m.parts.len()
+                        && crate::materials::stands(
+                            of.extra.stuff,
+                            m.extra.stuff,
+                            &json!(s.material.as_ref().map(|k| &k.name)),
+                        )
                         && (s.parts.iter())
                             .all(|i| of.parts[*i].mesh.verts == m.parts[*i].mesh.verts)
+                        && (s.parts.iter())
+                            .all(|i| asked || of.parts[*i].material == m.parts[*i].material)
                 });
                 s.fits = Some((now.0, same));
             }
@@ -1498,6 +1531,73 @@ impl App {
             self.lab.poll((now.0, now.1.as_ref()))
         };
         json!({"slice": slice, "flow": flow, "stress": stress, "sims": sims, "goals": self.goals.poll(), "chat": chat, "printer": self.printer_json(), "explore": self.explore.poll(&self.dir)})
+    }
+
+    /// Every test as it was last run, for a report.
+    fn tested(&self, m: &Arc<Model>) -> Vec<crate::report::Ran> {
+        // Asking how things stand holds each against the model on show.
+        let now = self.poll(0, None);
+        let mut out = Vec::new();
+        {
+            let s = lock(&self.stress);
+            let mut report = json!(s.report);
+            if s.report.is_some() {
+                report["withheld"] = json!(s.withheld);
+                let notes = [&s.careful[..], &s.notes].concat();
+                report["notes"] = json!(notes);
+            }
+            let mut ask = json!(s.ask);
+            if let Some(made) = s.material.as_ref().filter(|_| ask.is_object()) {
+                ask["material"] = json!(made.name);
+            }
+            out.push(crate::report::Ran {
+                kind: "stress".into(),
+                running: s.running,
+                fits: now["stress"]["fits"] == true,
+                error: s.error.clone(),
+                report,
+                ask,
+                what: s.what.clone(),
+                shown: s.shown.clone().map(|f| (f, s.parts.clone())),
+                goals: Vec::new(),
+            });
+        }
+        for kind in simulate::KINDS {
+            let (s, report) = (
+                &now["sims"][kind],
+                self.lab.report(kind).unwrap_or_default(),
+            );
+            let parts: Vec<usize> =
+                serde_json::from_value(report["parts"].clone()).unwrap_or_default();
+            let mut ask = s["ask"].clone();
+            if let Some(made) = report["material"].as_str().filter(|_| ask.is_object()) {
+                ask["material"] = json!(made);
+            }
+            out.push(crate::report::Ran {
+                kind: kind.into(),
+                running: s["running"] == true,
+                fits: s["fits"] == true,
+                error: s["error"].as_str().map(String::from),
+                what: report["what"].as_str().unwrap_or("").into(),
+                shown: self.lab.shown(kind).map(|f| (f, parts)),
+                report,
+                ask,
+                goals: Vec::new(),
+            });
+        }
+        let f = lock(&self.flow);
+        out.push(crate::report::Ran {
+            kind: "flow".into(),
+            running: f.running,
+            fits: (f.mesh.as_ref()).is_some_and(|k| k.verts == m.mesh.verts),
+            error: f.error.clone(),
+            report: json!(f.report),
+            ask: json!(f.settings),
+            what: String::new(),
+            shown: None,
+            goals: Vec::new(),
+        });
+        out
     }
 
     fn printer_json(&self) -> Value {

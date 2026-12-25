@@ -23,6 +23,12 @@ import { GoalsPanel } from "@/components/GoalsPanel";
 import { MotionPanel } from "@/components/MotionPanel";
 import { StressPanel } from "@/components/StressPanel";
 import { ExplorePanel } from "@/components/ExplorePanel";
+import { CalcPanel } from "@/components/CalcPanel";
+import { ComparePanel } from "@/components/ComparePanel";
+import { MaterialsPanel } from "@/components/MaterialsPanel";
+import { ReportPanel } from "@/components/ReportPanel";
+import type { Given } from "@/lib/compare";
+import { madeOf } from "@/lib/materials";
 import { PrintPanel } from "@/components/PrintPanel";
 import { MakeHead, MakePanel } from "@/components/MakePanel";
 import { Edge, Palette, Shortcuts, type Action } from "@/components/Shell";
@@ -130,6 +136,11 @@ export function App() {
   /** How far the parts are pulled apart, for looking. */
   const [apart, setApart] = useState(0);
   const [table, setTable] = useState(false);
+  /** The calculators or the materials, in place of the side panel. */
+  const [aside, setAside] = useState<"calc" | "materials" | null>(null);
+  const [report, setReport] = useState(false);
+  /** Versions to set side by side: some to choose from, or a few already chosen. */
+  const [compared, setCompared] = useState<{ from: (Given & { about?: string })[]; start: number[] | null } | null>(null);
   /** The STEP, STL or 3MF file being opened. */
   const [cad, setCad] = useState<Job | null>(null);
   const [naming, setNaming] = useState<{ cam: Camera; name: string; at: number | null } | null>(null);
@@ -329,6 +340,7 @@ export function App() {
     build(v.src, { cut: v.cut });
   };
   const travel = (d: number) => goTo(past.at + d);
+  const showAside = (k: "calc" | "materials") => { if (mode === "draft") setMode("design"); setPanels({ showRight: true }); setAside(k); };
 
   // ---- Start ----
 
@@ -938,6 +950,11 @@ export function App() {
     if (h.includes("engine")) setMode("engine");
     if (h.includes("explore")) setMode("explore");
     if (h.includes("goals")) setMode("goals");
+    if (h.includes("calc")) showAside("calc");
+    if (h.includes("materials")) showAside("materials");
+    if (h.includes("report")) setReport(true);
+    if (h.includes("compare")) comparePast();
+    if (h.includes("inches")) setUnitState("in");
     // #flow&spin=propeller,6000 turns a part about its thin way.
     const [, turns, rpm] = h.match(/spin=([^,&]+),(-?\d+)/) ?? [];
     if (turns) setChosen([{ name: turns, axis: [0, 0, 1], centre_mm: [0, 0, 0], rpm: +rpm, inertia_kg_m2: null }]);
@@ -1011,6 +1028,9 @@ export function App() {
     return () => removeEventListener("keydown", key);
   });
 
+  /** The part a material goes on: the chosen one, or the only one. */
+  const only = model?.parts[part]?.name ?? (model?.parts.length === 1 ? model.parts[0].name : null);
+  const comparePast = () => setCompared({ from: past.list.map((v, i) => ({ name: v.label, script: v.src, about: `${i === past.at ? "On show, " : ""}${new Date(v.at).toLocaleTimeString("en", { hour: "2-digit", minute: "2-digit" })}` })).reverse(), start: null });
   const actions = useMemo<Action[]>(() => !asking ? [] : [
     { group: "Do", label: "Ask the agent", icon: Icons.spark, keys: "⌘J", words: "chat claude codex", run: write },
     { group: "Do", label: "New chat", icon: Icons.plus, words: "agent conversation", run: () => void attempt(async () => { await call("chat_new"); await turned(); write(); }) },
@@ -1062,6 +1082,10 @@ export function App() {
     { group: "File", label: "Export STEP", icon: Icons.save, off: !model, run: () => void save("step") },
     { group: "File", label: "Export 3MF", icon: Icons.save, off: !model, run: () => void save("3mf") },
     { group: "File", label: "Export STL", icon: Icons.save, off: !model, run: () => void save("stl") },
+    { group: "File", label: "Make a report", icon: Icons.file, words: "pdf html customer goals tests document", off: !model || locked, run: () => setReport(true) },
+    { group: "Go to", label: "Compare versions", icon: Icons.table, words: "side by side difference history changed", off: !model, run: comparePast },
+    { group: "Go to", label: "Calculators", icon: Icons.sizes, words: "beam bolt shaft bearing gear spring press fit belt o-ring heat sink formula", run: () => showAside("calc") },
+    { group: "Go to", label: "Materials", icon: Icons.layers, words: "metal plastic filament wood composite strength density price choose", run: () => showAside("materials") },
     { group: "File", label: "Export picture", icon: Icons.save, words: "png image", off: !model, run: () => void save("png") },
     ...recent.map((p) => ({ group: "Recent", label: plain(p)!, about: p.split("/").slice(-2, -1)[0], icon: Icons.file, off: locked, run: () => void openAt(p) })),
     ...(boot?.examples ?? []).map((x) => ({ group: "Examples", label: x.name, icon: Icons.cube, off: locked, run: () => { example(x); setMode("design"); } })),
@@ -1124,6 +1148,10 @@ export function App() {
             { label: "Export 3MF", description: "For slicers, keeps parts and colours", disabled: !model, onSelect: () => save("3mf") },
             { label: "Export STL", disabled: !model, onSelect: () => save("stl") },
             { label: "Export picture", disabled: !model, onSelect: () => save("png") },
+            { label: "Make a report", icon: Icons.file, description: "Goals, tests and sources, as PDF or web page", divider: true, disabled: !model || locked, onSelect: () => setReport(true) },
+            { label: "Compare versions", icon: Icons.table, disabled: !model, onSelect: comparePast },
+            { label: "Calculators", icon: Icons.sizes, onSelect: () => showAside("calc") },
+            { label: "Materials", icon: Icons.layers, onSelect: () => showAside("materials") },
           ]} />
         </div>
         <SegmentedControl aria-label="Workspace" value={isTest(mode) ? "sim" : mode} onChange={(m) => setMode(m === "sim" ? test : m)}
@@ -1132,6 +1160,12 @@ export function App() {
           <Tooltip content="Undo" shortcut="⌘Z"><IconButton icon={Icons.undo} label="Undo" size="sm" disabled={locked || (board ? !board.canUndo : past.at < 1)} onClick={() => (board ? board.undo() : travel(-1))} /></Tooltip>
           <Tooltip content="Redo" shortcut="⇧⌘Z"><IconButton icon={Icons.redo} label="Redo" size="sm" disabled={locked || (board ? !board.canRedo : past.at >= past.list.length - 1)} onClick={() => (board ? board.redo() : travel(1))} /></Tooltip>
           <Tooltip content="Search everything" shortcut="⌘K"><IconButton icon={Icons.search} label="Search everything" size="sm" onClick={() => setAsking(true)} /></Tooltip>
+          {vw - space.left - space.right >= 760 && <DropdownMenu aria-label="Calculators and materials" align="end" width={230} trigger={({ toggle, triggerProps }) => <Tooltip content="Calculators and materials"><IconButton icon={Icons.book} label="Calculators and materials" size="sm" {...triggerProps} onClick={toggle} /></Tooltip>}
+            items={[
+              { label: "Calculators", description: "Beam, bolt, shaft, bearing, gears and more", onSelect: () => showAside("calc") },
+              { label: "Materials", description: "Every figure with its source, and your own", onSelect: () => showAside("materials") },
+            ]} />}
+
           <DropdownMenu aria-label="Settings" align="end" width={220} trigger={({ toggle, triggerProps }) => <Tooltip content="Settings"><IconButton icon={Icons.gear} label="Settings" size="sm" {...triggerProps} onClick={toggle} /></Tooltip>}
             items={[
               ...([["system", "Match the Mac"], ["light", "Light"], ["dark", "Dark"]] as const).map(([v, label]) => ({ label, type: "radio" as const, checked: theme === v, onSelect: () => setTheme(v) })),
@@ -1185,7 +1219,7 @@ export function App() {
           onStress={(part, at) => { stressStore.set({ part, moment: +at.toFixed(3), holds: [], pushes: [], floor: false, wind: false, heat: false }); stressStore.test("load"); setMode("stress"); }} />
       )}
       {panels.showRight && mode === "goals" && (
-        <GoalsPanel head={<TestHead at="goals" onTest={setMode} />} goals={goals} check={poll?.goals ?? null} busy={locked || !model} onRun={() => void judge()} onStop={() => void call("goals_stop")} onAsk={(t) => { setDraft(t); write(); }} />
+        <GoalsPanel head={<TestHead at="goals" onTest={setMode} />} goals={goals} check={poll?.goals ?? null} busy={locked || !model} onRun={() => void judge()} onStop={() => void call("goals_stop")} onAsk={(t) => { setDraft(t); write(); }} onReport={() => setReport(true)} />
       )}
       {panels.showRight && mode === "engine" && (
         <EnginePanel head={<TestHead at="engine" onTest={setMode} />} engine={jet} at={engineAt} setup={engineSetup} stale={!!burnt && !poll?.sims.engine.fits} busy={locked || !model}
@@ -1202,8 +1236,11 @@ export function App() {
 
       {panels.showRight && mode === "explore" && (
         <ExplorePanel head={<TestHead at="explore" onTest={setMode} />} script={script} model={model} poll={poll?.explore ?? null} material={prefs.material} busy={locked || !model || cut !== null} look={look}
-          onStress={() => { stressStore.test("load"); setMode("stress"); }} onShow={(src, done) => (src === null ? restore() : trial(src, done))} onTake={change} />
+          onStress={() => { stressStore.test("load"); setMode("stress"); }} onShow={(src, done) => (src === null ? restore() : trial(src, done))} onTake={change}
+          goals={goals?.map((g) => g.test) ?? []} onCompare={(from) => setCompared({ from, start: from.map((_, i) => i) })} />
       )}
+      {panels.showRight && !flat && aside === "calc" && <CalcPanel rev={rev} model={!!model} part={part} name={only} material={prefs.material} inches={unit === "in"} onClose={() => setAside(null)} onCopy={copy} />}
+      {panels.showRight && !flat && aside === "materials" && <MaterialsPanel part={only} busy={locked || !!error} onClose={() => setAside(null)} onUse={(m) => { if (only) { change(madeOf(script, only, m), `Made ${only} of ${m}`); say(`${only} is now made of ${m}`); } }} onChanged={() => { if (model && !locked) build(script, { cut }); }} />}
 
       {mode === "design" && <Ribbon t={tools} locked={locked || !model} />}
       <div className="tools" data-flat={flat || undefined}>
@@ -1233,6 +1270,8 @@ export function App() {
       <MenuAt at={menu} items={menu?.items ?? []} label={menu?.label ?? ""} onClose={() => setMenu(null)} />
       <PartDialogs parts={parts} />
       <Import job={cad} model={!!model?.parts.length && !error} onClose={() => setCad(null)} onAdd={insertScript} onNew={(src, name, at) => { openScript(src, name, null); if (at) remember(at); }} />
+      <ReportPanel open={report} onClose={() => setReport(false)} name={plain(path) ?? "Untitled"} script={script} material={prefs.material} inches={unit === "in"} goals={goals ?? []} checking={!!poll?.goals.running} onCheck={() => void judge()} say={say} />
+      <ComparePanel open={!!compared} onClose={() => setCompared(null)} from={compared?.from ?? []} start={compared?.start ?? null} material={prefs.material} inches={unit === "in"} locked={locked} onTake={(g) => change(g.script, `Took "${g.name}"`)} />
       <Configs open={table} onClose={() => setTable(false)} model={model} script={script} onChange={change} say={say} />
       <Dialog open={!!naming} onOpenChange={(o) => !o && setNaming(null)} title={naming?.at === null ? "Save this view" : "Rename the view"} size="sm" footer={<><Button variant="secondary" onClick={() => setNaming(null)}>Cancel</Button><Button disabled={!naming?.name.trim()} onClick={nameView}>Save</Button></>}>
         <form className="form" onSubmit={(e) => { e.preventDefault(); nameView(); }}><TextField label="Name" autoFocus value={naming?.name ?? ""} onFocus={(e) => e.target.select()} onChange={(e) => setNaming((o) => o && { ...o, name: e.target.value })} hint={naming?.at === null ? `It goes under Views. ⌥${Math.min(9, cams.length + 1)} goes back to it` : undefined} /></form>

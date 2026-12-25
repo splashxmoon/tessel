@@ -54,14 +54,25 @@ pub struct Job {
 
 /// The names of the materials that can be checked.
 pub fn materials() -> Vec<&'static str> {
-    engineering::MATERIALS.iter().map(|m| m.name).collect()
+    engineering::names()
+        .into_iter()
+        .filter(|n| stress::material(n).is_some())
+        .collect()
 }
 
-fn stuff(name: &str) -> Result<Material, String> {
+/// What a strength test needs to know of a material, by its name. An error
+/// that says why where it can't be tested, not only where it isn't known.
+pub(crate) fn stuff(name: &str) -> Result<Material, String> {
+    if let Some((m, why)) = engineering::material(name).and_then(|m| Some((m, m.unfit?))) {
+        return Err(format!(
+            "There are no strength figures to test {} with: {why}.",
+            m.name
+        ));
+    }
     stress::material(name).ok_or_else(|| {
         format!(
-            "There are no strength figures for \"{name}\". Choose one of {}.",
-            materials().join(", ")
+            "There are no strength figures for \"{name}\". {}",
+            engineering::meant(name)
         )
     })
 }
@@ -388,7 +399,7 @@ mod tests {
         made_of("arm", "6061"); box(1, 1, 1)"#;
 
     #[test]
-    fn a_part_brings_its_own_material_and_a_wrong_name_lists_the_right_ones() {
+    fn a_part_brings_its_own_material_and_a_wrong_name_is_told_what_is_near() {
         let m = build_simple(TWO).unwrap();
         let one = |ask: &str| job(&m, &asked(ask), "PETG");
         let arm = one(r#"{"part": "Arm"}"#).unwrap();
@@ -399,7 +410,9 @@ mod tests {
         let said = |r: Result<Job, String>| r.err().unwrap();
         assert!(said(one("{}")).contains("different materials"));
         assert!(said(one(r#"{"part": "leg"}"#)).contains("arm, post"));
-        assert!(said(one(r#"{"part": "arm", "material": "cheese"}"#)).contains("PETG"));
+        let near = said(one(r#"{"part": "arm", "material": "PETG+"}"#));
+        assert!(near.contains("Did you mean PETG"), "{near}");
+        assert!(said(one(r#"{"part": "arm", "material": "cheese"}"#)).contains("\"cheese\""));
         assert!(said(one(r#"{"part": "arm", "detail": "best"}"#)).contains("quick"));
         let all = one(r#"{"material": "PLA"}"#).unwrap();
         assert!(all.whole && all.notes[0].contains("as one piece"));

@@ -697,12 +697,8 @@ pub fn add(e: &mut Engine) {
         let m = crate::engineering::material(name)
             .ok_or_else(|| {
                 format!(
-                    "Tessel does not know \"{name}\"; it knows {}",
-                    crate::engineering::MATERIALS
-                        .iter()
-                        .map(|m| m.name)
-                        .collect::<Vec<_>>()
-                        .join(", ")
+                    "Tessel does not know the material \"{name}\". {}",
+                    crate::engineering::meant(name)
                 )
             })
             .or_else(err)?;

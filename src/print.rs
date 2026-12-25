@@ -232,7 +232,7 @@ fn ray(tris: &[(V3, V3, V3)], from: V3, dir: V3) -> f32 {
 
 /// The thinnest wall that covers a meaningful share of the surface, so that
 /// a knife edge or a corner does not count as a thin wall.
-fn thinnest(mesh: &Mesh) -> (f64, Vec<(usize, f32)>) {
+pub(crate) fn thinnest(mesh: &Mesh) -> (f64, Vec<(usize, f32)>) {
     let tris: Vec<_> = (0..mesh.tris.len())
         .map(|t| {
             let [a, b, c] = mesh.corners(t);

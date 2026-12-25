@@ -125,8 +125,13 @@ ENGINEERING FITS AND MATERIALS (for parts that are machined, moulded or bought, 
                         Holes D E F G H JS, shafts d e f g h js k m n p, grades 5 to 11, up to 500 mm. Common: H7/g6 sliding, H7/h6
                         locating, H7/k6 transition, H7/p6 press, H8/f7 running, H11/d11 loose
   made_of("bracket", "6061")   what a part is made of: its weight is measured in it. 6061 7075 5052 aluminium, 304 316 stainless,
-                        1018 4140 steel, cast iron, brass, titanium, POM (Delrin), PA6, PA12, PC, ABS, PEEK, PLA, PETG, ASA
+                        1018 4140 steel, cast iron, brass, titanium, POM (Delrin), PA6, PA12, PC, ABS, PEEK, PLA, PETG, ASA,
+                        A36 S355 17-4PH steel, copper, magnesium, zinc, PP, HDPE, acrylic, PVC, PTFE, TPU, carbon filled filament, pine,
+                        fir, oak, plywood, MDF, G10, carbon fibre, and the person's own by name. Wood and laminates have no strength test
   material_data("6061")   gives .name .density (g/cm3) .e_gpa .yield_mpa .made, for working out stiffness and strength
+  calc("beam", #{ ... })   a quick sum from a textbook, to size a part before it is tested: beam bolt shaft bearing gears spring press belt
+                        oring heatsink. What is left out has a usual value; a wrong name in the map is answered with the right ones.
+                        Gives a map with each figure by name; .withheld lists those it cannot give, and why
 
 AIR (noses point to -x, the air goes to +x)
   naca("2412", chord)   a sketch, leading edge at x = 0, chord along +x, thickness along y; 4 or 5 digits. Your own section: a list of
@@ -202,6 +207,9 @@ GOALS (what the design must do. They change nothing in the shape; Tessel checks 
   hottest < 60 C   coldest > 5 C                   heat run: part, watts, sources, surfaces, start_c, seconds, material, detail
   ringing > 120 Hz      the lowest speed at which it rings: part, holds, loads, material, detail
   folding >= 3          how many times the load could grow before a thin part folds: as for safety
+  wall >= 1.2 mm        the thinnest wall, measured at once    cost < 5 USD   the material of the solid part, at a rough price
+  ringing margin > 20 %     how far every speed at which it rings stays from those in avoid: [50, 120] (Hz); else as for ringing
+  drag < 2 N   lift > 5 N   downforce > 5 N        wind tunnel, minutes long: speed (m/s), direction "+x", fluid "air" or "water", ground, cells
   no collisions         the movement of the joints under MOTION; seconds if not motion_time()
   holds: "Floor" (its lowest face) or #{ Box: #{ lo: [x, y, z], hi: [x, y, z] } } round the held patch of surface, a little larger than it
   loads: #{ Force: #{ at: [x, y, z], newtons: [x, y, z], spread_mm: r } } on the surface round a point   #{ Weight: #{ g: 1 } }

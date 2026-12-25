@@ -308,9 +308,12 @@ fn piece(model: &Model, i: usize) -> Piece {
     let part = &model.parts[i];
     let known = engineering::material(&part.material);
     let family = known.map_or("", |m| {
-        // Plastics are the ones that melt out of a nozzle or bend easily:
-        // nothing metal in the table is under 40 GPa, no plastic over 10.
-        if m.e_gpa < 20.0 { "plastic" } else { "metal" }
+        // Wood and laminates are cut much as plastics are.
+        if m.kind == "metal" {
+            "metal"
+        } else {
+            "plastic"
+        }
     });
     let stuff = Stuff {
         plastic: family == "plastic",
