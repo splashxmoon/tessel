@@ -34,8 +34,7 @@
 //!   Landing is felt at the end of a step, so a bounce loses about 0.5 %.
 //!   Overlaps are looked for at the written-down moments only, at corners and
 //!   at points along edges; something quick or thin can slip through between.
-//!   `loads_at` leaves out how fast a part spins up, and gives sideways weight
-//!   and inertia as a push on the surface until stress::Load has Accelerate.
+//!   `loads_at` leaves out how fast a part spins up or slows its spin.
 use crate::engineering;
 use crate::script::Model;
 use crate::stress;
@@ -232,6 +231,9 @@ pub struct Moving {
     /// every gram of it is pulled by. By time.
     #[serde(skip)]
     pub pull: Vec<[f32; 3]>,
+    /// How it turns, rad/s about each of its own axes as built. By time.
+    #[serde(skip)]
+    pub turn: Vec<[f32; 3]>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -1082,6 +1084,7 @@ struct Written {
     joints: Vec<JointReport>,
     pushes: Vec<Push>,
     pull: Vec<Vec<[f32; 3]>>,
+    turn: Vec<Vec<[f32; 3]>>,
     drift: f64,
     notes: Vec<String>,
 }
@@ -1195,6 +1198,7 @@ fn follow(
             })
             .collect(),
         pull: vec![Vec::new(); n],
+        turn: vec![Vec::new(); n],
         drift: 0.0,
         notes,
     };
@@ -1231,6 +1235,10 @@ fn follow(
             if j.kind == Kind::Cylindrical {
                 r.slide_mm.push((read(true).0 * 1e3) as f32);
             }
+        }
+        for b in (1..m.bodies.len()).filter(|b| m.bodies[*b].moving) {
+            let own = turned_back(&p.rot[b], halves(&w[b]).1);
+            out.turn[b].push(small(turned(&matrix(m.bodies[b].built), own)));
         }
     }
     /// The forces around the moment last written down.
@@ -1790,6 +1798,7 @@ pub fn run(
         joints,
         pushes,
         mut pull,
+        mut turn,
         drift,
         notes: more,
     } = written;
@@ -1831,6 +1840,7 @@ pub fn run(
             kg: b.kg,
             centre_mm: scale(b.centre, 1e3),
             pull: std::mem::take(&mut pull[i + 1]),
+            turn: std::mem::take(&mut turn[i + 1]),
         })
         .collect();
     let track = Track {
@@ -1942,11 +1952,11 @@ fn overlaps(
 }
 
 /// What pushes on a part at one moment, for the stress check: the joints,
-/// springs, contacts and loads on it, and its own weight and inertia, in the
-/// part's axes as built. A moment is given as a pair of opposite pushes. The
-/// weight and inertia along the part's z go in as `Weight`; what pulls it
-/// sideways is spread over its surface as a push. How fast it spins up is not
-/// in there, so the holds of the stress check take up that small moment.
+/// springs, contacts and loads on it, its weight and how it speeds up
+/// (together one `Accelerate`), and how it spins, in the part's axes as
+/// built. They balance each other, so the check needs no holds. How fast it
+/// spins up is not in there; the check says so when that leaves the loads
+/// more than a little out of balance.
 pub fn loads_at(
     model: &Model,
     track: &Track,
@@ -1971,11 +1981,6 @@ pub fn loads_at(
     let (lo, hi) = p.mesh.bounds();
     let long = [0, 1, 2].map(|i| hi[i] - lo[i]);
     let patch = 0.1 * size(long);
-    let force = |at: [f32; 3], newtons: [f32; 3], spread_mm: f32| stress::Load::Force {
-        at,
-        newtons,
-        spread_mm,
-    };
     let mut out = Vec::new();
     for push in report.pushes.iter().filter(|q| q.part == part) {
         let (at, f, t) = (
@@ -1984,41 +1989,32 @@ pub fn loads_at(
             mix(&push.newton_metres),
         );
         if size(f) > 1e-6 {
-            out.push(force(at, f, patch));
+            out.push(stress::Load::Force {
+                at,
+                newtons: f,
+                spread_mm: patch,
+            });
         }
         if size(t) > 1e-6 {
-            // Two pushes across the moment, as far apart as the part is long.
-            let way = (0..3)
-                .map(|i| {
-                    let mut e = [0.0; 3];
-                    e[i] = 1.0;
-                    let n = scale(t.map(f64::from), 1.0 / f64::from(size(t)));
-                    let e = sub(e, scale(n, dot(e, n)));
-                    let e = if len(e) > 0.3 {
-                        scale(e, 1.0 / len(e))
-                    } else {
-                        [0.0; 3]
-                    };
-                    scale(e, f64::from(long[i]) / 4.0)
-                })
-                .max_by(|a, b| len(*a).total_cmp(&len(*b)))
-                .unwrap();
-            // N m over mm.
-            let f = scale(cross(t.map(f64::from), way), 500.0 / dot(way, way));
-            for s in [1.0, -1.0] {
-                let at = add(at.map(f64::from), scale(way, s));
-                out.push(force(small(at), small(scale(f, s)), patch));
-            }
+            out.push(stress::Load::Torque {
+                at,
+                newton_metres: t,
+                spread_mm: patch,
+            });
         }
     }
     if let Some(b) = report.parts.iter().find(|b| b.name == part) {
-        let pull = mix(&b.pull);
-        out.push(stress::Load::Weight {
-            g: f64::from(-pull[2]) / 9.80665,
+        out.push(stress::Load::Accelerate {
+            m_s2: mix(&b.pull).map(|x| f64::from(-x)),
         });
-        let side = [pull[0], pull[1], 0.0].map(|x| x * b.kg as f32);
-        if size(side) > 1e-6 {
-            out.push(force(small(b.centre_mm), side, 2.0 * size(long)));
+        let turn = mix(&b.turn);
+        let rpm = f64::from(size(turn)) * 30.0 / std::f64::consts::PI;
+        if rpm > 1e-3 {
+            out.push(stress::Load::Spin {
+                axis: turn,
+                centre: small(b.centre_mm),
+                rpm,
+            });
         }
     }
     out

@@ -53,3 +53,13 @@ test("long charts keep their peaks, and one long touch is one mark", () => {
   const hit = (time: number, depth_mm: number, b = "arm") => ({ a: "stop", b, time, depth_mm });
   assert.deepEqual(M.touches([hit(1, 0.1), hit(1.01, 0.3), hit(1.02, 0.2), hit(1.015, 0.1, "rod"), hit(2, 0.1)], 0.02).map((t) => [t.b, t.time, t.until, t.depth_mm]), [["arm", 1, 1.02, 0.3], ["rod", 1.015, 1.015, 0.1], ["arm", 2, 2, 0.1]]);
 });
+
+test("a track is read as the core packs it", () => {
+  const nums = [0, 0.5, ...Array.from({ length: 28 }, (_, i) => i)], data = new ArrayBuffer(8 + nums.length * 4);
+  new Uint32Array(data, 0, 2).set([2, 2]);
+  new Float32Array(data, 8).set(nums);
+  const t = M.readTrack(data, ["a", "b"]);
+  assert.deepEqual(t.times, [0, 0.5]);
+  assert.deepEqual(t.poses[1][0], [14, 15, 16, 17, 18, 19, 20]);
+  assert.throws(() => M.readTrack(data, ["a"]));
+});

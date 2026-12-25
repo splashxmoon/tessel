@@ -26,6 +26,7 @@ pub mod motion;
 pub mod print;
 pub mod raster;
 pub mod script;
+pub mod simulate;
 pub mod sketch;
 pub mod skills;
 pub mod slicer;

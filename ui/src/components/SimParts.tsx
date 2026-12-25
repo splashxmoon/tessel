@@ -12,7 +12,7 @@ export const force = (n: number) => {
   const [k, unit, d] = a >= 1 ? [1, "N", 2] : a >= 0.001 ? [1000, "mN", a >= 0.01 ? 0 : 1] : [1e6, "µN", 0];
   return { value: n * (k as number), unit: unit as string, digits: d as number };
 };
-export const said = (n: number) => { const f = force(n); return `${f.value.toFixed(f.digits).replace("-", "−")} ${f.unit}`; };
+export const said = (n: number) => { if (!n) return "0 N"; const f = force(n); return `${f.value.toFixed(f.digits).replace("-", "−")} ${f.unit}`; };
 /** A force as the weight of something in the hand. */
 export const weight = (n: number) => {
   const g = (Math.abs(n) / 9.81) * 1000;

@@ -31,7 +31,7 @@ export type Look = {
 };
 export const LOOK: Look = { lines: "tubes", seed: "around", count: 48, rake: F.RAKE, slice: "speed", axis: "y", at: 0.5, bands: true, skin: true, skinOf: "pressure", cores: false, core: 0.5 };
 /** The wind of the run on show, for scales in real units. */
-export type Wind = { speed: number; fluid: string; q: number };
+export type Wind = { speed: number; fluid: string; q: number; /** Through a duct there is no wind: the stream as it leaves is what counts. */ duct?: boolean };
 /** The slice's reach and place in mm along its axis, and which way that is for the wind. */
 export type Cut = { from: number; to: number; at: number; way: "along" | "up" | "across" };
 type State = { look: Look; wind: Wind | null; /** The rake's ends in mm, when there is a flow to put it in. */ ends: [V3, V3] | null; cut: Cut | null; /** Frames a second, when asked to measure. */ fps: number | null };
@@ -50,7 +50,7 @@ export const flowStore = {
   get: () => state,
   subscribe: (f: () => void) => { watchers.add(f); return () => { watchers.delete(f); }; },
   look: (l: Partial<Look>) => { put({ look: { ...state.look, ...l } }); keep("flow-look", state.look); },
-  wind: (w: Wind | null) => { if (w?.speed !== state.wind?.speed || w?.fluid !== state.wind?.fluid || w?.q !== state.wind?.q) put({ wind: w }); },
+  wind: (w: Wind | null) => { if (w?.speed !== state.wind?.speed || w?.fluid !== state.wind?.fluid || w?.q !== state.wind?.q || w?.duct !== state.wind?.duct) put({ wind: w }); },
 };
 
 /** Speeds are drawn up to this many times the wind. */
@@ -507,11 +507,11 @@ export class FlowView {
     const speedSkin = l.skin && l.skinOf === "speed", pressSkin = l.skin && l.skinOf !== "speed";
     if (l.lines !== "off" || l.slice === "speed" || l.cores || speedSkin) {
       const name = speedSkin && l.lines === "off" && l.slice !== "speed" ? "Air speed by the surface" : "Air speed";
-      rows.push(w ? scale(name, "m/s", F.SPEED, even(TOP * w.speed), `Wind ${F.short(w.speed)} m/s, in ${w.fluid}${speedSkin ? ". The surface shows the air just off it." : ""}`) : scale(name, "× wind", F.SPEED, even(TOP)));
+      rows.push(w ? scale(name, "m/s", F.SPEED, even(TOP * w.speed), `${w.duct ? "Leaves at" : "Wind"} ${F.short(w.speed)} m/s${w.duct ? "" : `, in ${w.fluid}`}${speedSkin ? ". The surface shows the air just off it." : ""}`) : scale(name, "× wind", F.SPEED, even(TOP)));
     }
     if (pressSkin || l.slice === "pressure") {
-      const pa = (cp: number) => (w ? ` <span>${F.short(cp * w.q, w.q)} Pa</span>` : "");
-      rows.push(scale(pressSkin ? "Pressure on the surface" : "Pressure", "Cp", F.PRESSURE, [[0, `−${P_LO}${pa(-P_LO)}`], [0.5, "0"], [1, `+${P_HI}${pa(P_HI)}`]], "Blue pulls, red pushes. Cp is pressure over the wind's own."));
+      const pa = (cp: number) => (w?.q ? ` <span>${F.short(cp * w.q, w.q)} Pa</span>` : "");
+      rows.push(scale(pressSkin ? "Pressure on the surface" : "Pressure", "Cp", F.PRESSURE, [[0, `−${P_LO}${pa(-P_LO)}`], [0.5, "0"], [1, `+${P_HI}${pa(P_HI)}`]], "Blue pulls, red pushes. Cp is pressure over " + (w?.duct ? "that of the stream as it leaves." : "the wind's own.")));
     }
     if (l.slice === "spin") {
       const top = this.u.spinTop.value * (w ? w.speed * 1000 : 1);

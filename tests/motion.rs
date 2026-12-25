@@ -4,7 +4,7 @@ use std::f64::consts::PI;
 use std::sync::atomic::AtomicBool;
 use tessel::motion::{self, Report, Track};
 use tessel::script::{Model, build_simple};
-use tessel::stress::Load;
+use tessel::stress::{self, Load};
 
 const G: f64 = 9.80665;
 /// 6061 in kg per mm3.
@@ -330,14 +330,75 @@ fn block_on_a_slope() {
     for l in motion::loads_at(&m, &t, &r, "block", 0.25) {
         match l {
             Load::Force { newtons, .. } => (0..3).for_each(|k| sum[k] += f64::from(newtons[k])),
-            Load::Weight { g } => sum[2] -= g * 40.0 * 40.0 * 20.0 * ALU * G,
-            #[allow(unreachable_patterns)]
-            _ => {}
+            Load::Accelerate { m_s2 } => {
+                (0..3).for_each(|k| sum[k] -= m_s2[k] * 40.0 * 40.0 * 20.0 * ALU)
+            }
+            Load::Spin { rpm, .. } => within("turns, rpm", rpm, 0.0, 1e-2),
+            Load::Torque { .. } => {}
+            _ => panic!("a load the motion does not make"),
         }
     }
     for s in sum {
         within("loads for the stress check add up to, N", s, 0.0, 1e-3);
     }
+}
+
+/// A bar whirled round by a motor: the pin pulls it in with m r w^2, holds up
+/// its weight and carries the moment of it, and the bar is told to spin. That
+/// is all in balance, so the stress check takes it with nothing holding it,
+/// and finds the pull the formula gives halfway along.
+#[test]
+fn a_whirled_bar_hands_its_loads_to_the_stress_check() {
+    let (m, r, t) = run(r#"
+        part("bar", box(100, 10, 10).move(50, 0, 0)); made_of("bar", "6061");
+        hinge("pin", "ground", "bar", [0, 0, 5], [0, 0, 1]); motor_speed("pin", 3000); start_speed("pin", 3000);
+        motion_time(0.05, 200);"#);
+    let (kg, w) = (100.0 * 10.0 * 10.0 * ALU, 3000.0 * PI / 30.0);
+    let loads = motion::loads_at(&m, &t, &r, "bar", 0.02);
+    let mut sum = [0.0f64; 3];
+    for l in &loads {
+        match l {
+            Load::Force { newtons, .. } => {
+                near(
+                    "pin pulls in, N",
+                    -newtons[0] as f64,
+                    kg * 0.05 * w * w,
+                    1e-3,
+                );
+                (0..3).for_each(|k| sum[k] += f64::from(newtons[k]));
+            }
+            Load::Torque { newton_metres, .. } => {
+                near(
+                    "pin carries the droop, N m",
+                    -newton_metres[1] as f64,
+                    kg * G * 0.05,
+                    1e-2,
+                );
+            }
+            Load::Accelerate { m_s2 } => (0..3).for_each(|k| sum[k] -= m_s2[k] * kg),
+            Load::Spin { axis, rpm, centre } => {
+                near("spins at, rpm", *rpm, 3000.0, 1e-4);
+                assert!(axis[2] > 0.999 * w as f32 && centre[0] == 50.0);
+            }
+            _ => panic!("a load the motion does not make"),
+        }
+    }
+    assert_eq!(loads.len(), 4);
+    for s in sum {
+        within("out of balance, N", s, 0.0, 0.05);
+    }
+    let s = stress::Settings {
+        cells: 40,
+        material: stress::material("6061").unwrap(),
+        holds: Vec::new(),
+        loads,
+    };
+    let (_, f) = stress::run(&m.parts[0].mesh, &s, None, &AtomicBool::new(false), &|_| {}).unwrap();
+    // Halfway along: density w^2 (L^2 - x^2) / 2 pulls, and a little bending.
+    let want = 2700.0 * w * w * (0.01 - 0.0025) / 2.0 * 1e-6;
+    let i = |k: usize, mm: f32| ((mm - f.origin[k]) / f.cell).round() as usize;
+    let at = (i(2, 5.0) * f.dims[1] + i(1, 0.0)) * f.dims[0] + i(0, 50.0);
+    near("stress halfway, MPa", f.data[at][3] as f64, want, 0.05);
 }
 
 /// A four-bar linkage swinging freely for 10 s keeps its energy and its joints.

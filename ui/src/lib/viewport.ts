@@ -9,7 +9,7 @@ import { FlowView, flowStore } from "./flowview";
 import { length, Overlay } from "./overlay";
 import { StressView } from "./stressview";
 import type { Mover } from "./motion";
-import type { StressState } from "./sim";
+import type { Told } from "./stressview";
 import type { Spot as Laid } from "./plate";
 import { PlateView, type PlateHit } from "./plateview";
 import { bendOf, draftOf } from "./measure";
@@ -18,7 +18,7 @@ import { catches, type Spot } from "./spots";
 
 /** Draft is flat and draws itself; the 3D view waits behind it. */
 type Hit = { p: THREE.Vector3; /** The same place on the part as it was built, before it was moved for show. */ own?: THREE.Vector3; i: number; x: number; y: number; t: number; far: number; line?: THREE.LineSegments };
-export type Mode = "draft" | "design" | "print" | "flow" | "stress";
+export type Mode = "draft" | "design" | "print" | "flow" | "stress" | "motion" | "engine";
 export type Look = "edges" | "plain" | "xray" | "wire";
 export type Axis = "x" | "y" | "z";
 /** The handles on a chosen part: move, turn or scale it. */
@@ -1360,7 +1360,7 @@ export class Viewport {
   // ---- Stress: drawn by stressview.ts ----
 
   /** An answer of the core about these parts, or none. */
-  setStress(data: ArrayBuffer | null, told: StressState | null = null) {
+  setStress(data: ArrayBuffer | null, told: Told | null = null) {
     const get = (g: THREE.BufferGeometry, name: string) => g.getAttribute(name).array as Float32Array;
     this.stress.setField(data, told, (told?.parts ?? []).flatMap((i) => { const p = this.pieces[i]; return p ? [{ pos: get(p.mesh.geometry, "position"), normal: get(p.mesh.geometry, "normal"), edges: get(p.line.geometry, "position"), ink: p.ink }] : []; }));
   }

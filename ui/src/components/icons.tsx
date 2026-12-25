@@ -80,6 +80,8 @@ export const Icons = {
   around: icon(<><circle cx="12" cy="5" r="2" /><circle cx="18.500" cy="9.500" r="2" /><circle cx="16" cy="17.500" r="2" /><circle cx="8" cy="17.500" r="2" /><circle cx="5.500" cy="9.500" r="2" /></>),
   align: icon(<path d="M4 3.500v17M8 7h11v3.500H8zM8 14h7v3.500H8z" />),
   spread: icon(<path d="M4 4v16M20 4v16M9.500 7.500h5v9h-5z" />),
+  pulse: icon(<path d="M3 12h3.500l2.500-7 5 14 2.500-7H21" />),
+  fold: icon(<path d="M7 3h10M7 21h10M12 3c0 5 5 5.500 5 9s-5 4-5 9" />),
   bed: icon(<path d="M3 20h18M12 4v11m0 0-4-4m4 4 4-4" />),
   pointer: icon(<path d="m5 4 5.500 15 2.300-6.200L19 10.500z" />),
   pieces: icon(<path d="M4 4h7v7H4zM13 13h7v7h-7zM13 7.500h3.500V11M7.500 13v3.500H11" />),

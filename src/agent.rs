@@ -154,6 +154,10 @@ pub trait Workshop: Sync {
     fn stress(&self, _ask: &str) -> Result<String, String> {
         Err("Stress cannot be checked here.".into())
     }
+    /// Any other test on the last built model, by its kind, as asked in JSON.
+    fn simulate(&self, _kind: &str, _ask: &str) -> Result<String, String> {
+        Err("That test cannot be run here.".into())
+    }
     /// Run commands in the drawing window; also saves a picture of it.
     fn draw(&self, _commands: &str, _picture: &Path) -> Result<String, String> {
         Err("There is no drawing window here.".into())
@@ -804,14 +808,46 @@ struct Test {
 
 const TESTS: &[Test] = &[
     Test {
+        kind: "motion",
+        step: "Motion",
+        line: "Moving the parts",
+        status: "Working out the movement",
+        says: "Motion run",
+        run: |shop, ask| shop.simulate("motion", ask),
+        how: r#"Run the movement of the last model that built: one sentence, then a ```motion block with JSON such as {"seconds": 1}. The joints, motors, springs and loads come from the script (see MOTION in the language); seconds is how long to run, and {} keeps the script's own motion_time(). It takes seconds. You get, for every joint, how far and how fast it goes, the force and torque through it, what its motor must give, and every collision with its time and depth."#,
+        trust: "- Run the movement whenever parts are meant to turn, slide or be driven, before you finish: it proves that the joints let it move, that nothing collides through the whole cycle, and how large the motor must be. Give moving parts their material first, as weight sets the torque. A COLLISION is a fault to fix unless the parts are meant to touch; then say so with contact(). Take the hardest moment of a part to the stress check with \"moment\".
+- It takes parts as rigid and joints as without play, and friction as one figure; quick or thin parts can slip through each other between two pictures, so ask for more frames when a clearance is close. Choose a motor with half again the torque and power it gives, at least.",
+    },
+    Test {
         kind: "flow",
         step: "Airflow",
         line: "In the wind tunnel",
         status: "Running the wind tunnel",
         says: "Wind tunnel",
         run: |shop, ask| shop.flow(ask),
-        how: r#"Test airflow on the last model that built: one sentence, then a ```flow block with JSON such as {"direction": "+x", "speed": 20, "fluid": "air", "ground": false}. direction is where the air goes: +x, -x, +y, -y, +z, -z. speed is in m/s: up to 340 in air and 10 in water; fluid is air or water. It takes from seconds to a minute. Add "sweep": {"kind": "angle", "from": -4, "to": 12, "steps": 5} for a table of Cl, Cd, Cm and L/D over angle of attack (degrees), "yaw" (degrees) or "speed" (m/s); each step is a full run, so keep steps to 5 or fewer. Use it when shape and airflow matter to the request."#,
-        trust: "- Airflow figures are for comparing shapes at the same settings. Never give them as proven drag, lift, thrust or stall. Above 100 m/s the air compresses, which is corrected for up to 240 m/s (Mach 0.7); past that there are shock waves the tunnel does not model, and it withholds the forces. In a sweep, do not quote a row that had not settled.",
+        how: r#"Test airflow on the last model that built: one sentence, then a ```flow block with JSON such as {"direction": "+x", "speed": 20, "fluid": "air", "ground": false}. direction is where the air goes: +x, -x, +y, -y, +z, -z. speed is in m/s: up to 340 in air and 10 in water; fluid is air or water. It takes from seconds to a minute. Add "sweep": {"kind": "angle", "from": -4, "to": 12, "steps": 5} for a table of Cl, Cd, Cm and L/D over angle of attack (degrees), "yaw" (degrees) or "speed" (m/s); each step is a full run, so keep steps to 5 or fewer. Propellers, fans, turbines and wheels turn when you add "spinners": [{"name": "prop", "axis": [0, 0, 1], "centre_mm": [0, 0, 0], "rpm": 6000}]: name is a part's name, rpm is right-handed about the axis, and "inertia_kg_m2" lets the air drive it from that speed. You get thrust, torque, shaft power and the whole force for each; the drag and lift are then those of the parts that stand still. "cells": 60 asks for finer cells than Tessel picks (up to 160), for thin blades. "fast": true is a rough preview that leaves out the model of the air next to the surface. Use it when shape and airflow matter to the request."#,
+        trust: "- Airflow figures are for comparing shapes at the same settings. Never give them as proven drag, lift, thrust or stall. Above 100 m/s the air compresses, which is corrected for up to 240 m/s (Mach 0.7); past that there are shock waves the tunnel does not model, and it withholds the forces: use ```gas there. In a sweep, do not quote a row that had not settled.
+- To see what a propeller or fan gives, turn it as its own part in the airflow test instead of judging its shape. Thin blades need many cells: when thrust is withheld for that, ask for more cells. A fast run is for a first look only: say that it was one, and run it without fast before you give its figures.",
+    },
+    Test {
+        kind: "gas",
+        step: "Fast air",
+        line: "In the fast air",
+        status: "Running the fast air",
+        says: "Fast air run",
+        run: |shop, ask| shop.simulate("gas", ask),
+        how: r#"Run fast air, where it squeezes together and shock waves form, on the last model that built: one sentence, then a ```gas block with JSON such as {"way": "through", "part": "nozzle", "direction": "+z", "inlet_pressure_pa": 300000, "inlet_temperature_k": 300}. way "through" is for ducts and nozzles: model the walls as a part, closed all round, with two flat ends across the direction, and the room inside is found by itself; the pressure and temperature are those of the gas at rest before the inlet, "inlet_mach" is for gas that comes in faster than sound. way "past" blows air past the whole model at "speed" m/s: use it from Mach 0.7, about 240 m/s, up. "pressure_pa" and "temperature_k" are the air outside. "friction": true lets it rub along the walls. "cells" is 64 along the longest side, up to 160. It takes from seconds to some minutes. You get, through: Mach number, speed, pressure and temperature at the outlet, mass flow, pressure lost and the push of the stream; past: lift, side force and, where it can be trusted, drag."#,
+        trust: "- Use the fast air run for ducts, nozzles and speeds past Mach 0.7; the airflow test for everything slower. Ducts and nozzles without friction are good to about 1%, wall friction to 10%, pressures on bodies in supersonic air to a few percent. When it says NOT CONVERGED quote nothing at all from it; subsonic air round blunt ends often does that. Never offer its push as the thrust of an engine: it is one duct's stream alone. For a whole engine use the engine estimate.",
+    },
+    Test {
+        kind: "engine",
+        step: "Engine",
+        line: "Working out the engine",
+        status: "Working out the engine",
+        says: "Engine estimate",
+        run: |shop, ask| shop.simulate("engine", ask),
+        how: r#"Estimate what a jet engine or ducted fan gives, from the shape of its parts in the last model that built: one sentence, then a ```engine block with JSON such as {"throttle": 1, "altitude_m": 0, "mach": 0, "inputs": {"rpm": 100000, "turbine_inlet": 950}}. It takes a second. Parts are told apart by their names (fan, compressor, impeller, stator, combustor, turbine, turbine vanes, nozzle, tail cone, duct, casing), so name them so. inputs are what is known of the real engine: mass_flow kg/s, pressure_ratio, bypass_ratio, turbine_inlet K, rpm, fan_power W and more; "technology" is 1945-65, 1965-85, 1985-2005, 2005-25 or hobby. "axis" is the shaft, only when it is not found by itself. You get thrust, fuel, the pressure and heat at every station, warnings, and which inputs were measured, given or assumed."#,
+        trust: "- The engine estimate is for jet engines and ducted fans as whole machines; the airflow test cannot see burning or a whole engine. It is only as good as its inputs: name the assumed ones that matter and ask for the real ones. Expect a tenth either way on thrust for a large engine whose cycle is known, and more for small ones. ALWAYS say with the figures that fuel burn came out 21% too low against the one small engine it was held against (AMT Olympus HP), and that away from its design point (part throttle, height, speed) it has never been compared with a real engine, so those are trends. No engine is to be built, run or stood beside on the strength of it.",
     },
     Test {
         kind: "stress",
@@ -820,11 +856,42 @@ const TESTS: &[Test] = &[
         status: "Checking the stress",
         says: "Stress check",
         run: |shop, ask| shop.stress(ask),
-        how: r#"Check whether the last model that built holds a load, and how far it bends: one sentence, then a ```stress block with JSON such as {"part": "bracket", "holds": [{"Box": {"lo": [-25, -1, 0], "hi": [25, 0.5, 50]}}], "loads": [{"Force": {"at": [0, -40, 5], "newtons": [0, 0, -50], "spread_mm": 6}}, {"Weight": {"g": 1}}]}. All places are in the model's own axes, mm. part is one part's name; leave it out to check the only part, or all of them joined as one piece. holds says where it cannot move, each a Box that takes in the held patch of surface, or "Floor" for everything at its lowest point. loads push: Force puts newtons along x, y, z on the surface within spread_mm of a point, so make spread_mm the size of the patch that really carries it; Weight is its own weight times g. "wind": true adds the pressure of your last ```flow run. The material is the part's made_of(), or the printing material; "material" overrides it. "detail" is quick, normal or fine: seconds, up to half a minute, a minute or more. You get the safety factor, the highest stress and where, and the movement."#,
+        how: r#"Check whether the last model that built holds a load, and how far it bends: one sentence, then a ```stress block with JSON such as {"part": "bracket", "holds": [{"Box": {"lo": [-25, -1, 0], "hi": [25, 0.5, 50]}}], "loads": [{"Force": {"at": [0, -40, 5], "newtons": [0, 0, -50], "spread_mm": 6}}, {"Weight": {"g": 1}}]}. All places are in the model's own axes, mm. part is one part's name; leave it out to check the only part, or all of them joined as one piece. holds says where it cannot move, each a Box that takes in the held patch of surface, or "Floor" for everything at its lowest point. loads push: Force puts newtons along x, y, z on the surface within spread_mm of a point, so make spread_mm the size of the patch that really carries it; Weight is its own weight times g. "wind": true adds the pressure of your last ```flow run. "heat": true adds what your last ```heat run on the same part does: it swells, softens and weakens. "moment": 0.25 adds what the part bears that many seconds into your last ```motion run, with its weight and how it speeds up and turns; it needs part, and no holds or Weight. The material is the part's made_of(), or the printing material; "material" overrides it. "detail" is quick, normal or fine: seconds, up to half a minute, a minute or more. You get the safety factor, the highest stress and where, and the movement."#,
         trust: "- Use the stress check whenever the request names a load, a weight to carry or a stiffness, and after thinning a part that carries something. Size it first with material_data() and plain formulas (bending stress = M c / I; a cantilever bends F L^3 / (3 E I)), then check; if the two are far apart, find out why before you believe either.
 - Hold only what is really held (the screw holes or the clamped face, not the whole back), and say in your finish what you held, what you pushed with and the material.
 - It is good to 2 or 3% for straight walls along the axes. Slanted, curved or thin walls can be 10 to 30% out, and a peak beside a small hole reads up to a fifth too low: ask for fine when it is close. Aim for a safety factor of 2 for a steady, known load in metal, 3 or more for a print, and more for shocks or anything people rely on.
-- It takes the part as solid, and does not see sparse infill, layers peeling, buckling of slender parts, wear, repeated loading (fatigue), heat, or creep in plastic under a steady load. Say which of these matters here. Its answer is a calculation, never proof or certification.",
+- It takes the part as solid, and does not see sparse infill, layers peeling, wear, repeated loading (fatigue), or creep in plastic under a steady load. Say which of these matters here. Its answer is a calculation, never proof or certification.
+- A slender or thin part under a push along it can fold long before the material gives way: run ```buckle on it too, with the same holds and loads.",
+    },
+    Test {
+        kind: "heat",
+        step: "Heat",
+        line: "Following the heat",
+        status: "Working out the heat",
+        says: "Heat run",
+        run: |shop, ask| shop.simulate("heat", ask),
+        how: r#"Work out how warm a part of the last model that built gets: one sentence, then a ```heat block with JSON such as {"part": "sink", "watts": 0, "sources": [{"lo": [-5, -5, 0], "hi": [5, 5, 2], "watts": 10}], "surfaces": [{"Film": {"on": "All", "w_m2k": 8, "celsius": 25}}]}. watts is heat made evenly all through it; sources is heat made in what lies inside a box. surfaces say what happens at the outside, on "All" or on {"Box": {"lo": [x, y, z], "hi": [x, y, z]}}: Film is air or water running along it (still air 5 to 10 W/m2K, a fan 20 to 100, water hundreds to thousands), Fixed {"on", "celsius"} is kept at a temperature, Radiate {"on", "emissivity", "celsius"} glows (0.05 polished metal, 0.9 paint and plastic), Flux {"on", "w_m2"} puts heat in. Without "seconds" you get the temperatures in the end; with "seconds": 60 those after a minute, from "start_c". part, material and detail are as in ```stress. It takes seconds."#,
+        trust: "- Use the heat run when a part carries, makes or sits beside heat. The conduction is good to under 1%; what goes in is not: a film figure for air is easily out by a third, so give a range from two runs, and say which figure you assumed. It does not follow the air, joints between parts are taken as perfect, and melting takes no heat. Hold the hottest spot against the material's limits yourself.",
+    },
+    Test {
+        kind: "shake",
+        step: "Vibration",
+        line: "Finding how it shakes",
+        status: "Finding how it shakes",
+        says: "Vibration check",
+        run: |shop, ask| shop.simulate("shake", ask),
+        how: r#"Find the speeds at which a part of the last model that built rings: one sentence, then a ```shake block with JSON such as {"part": "arm", "holds": ["Floor"], "count": 6}. part, material, holds, loads, moment, heat and detail are as in ```stress; loads are only needed when they pull it taut or press it slack. For a part that turns add "turning": {"axis": [0, 0, 1], "centre_mm": [0, 0, 0], "rpm": 6000, "nudges": 5}: rpm is the fastest it runs, nudges how many times a turn something disturbs it, such as vanes it passes; you then also get the speeds to avoid. It takes from seconds to a few minutes."#,
+        trust: "- Run the vibration check for anything a motor, engine, propeller or wheel shakes, and for slender arms. Keep the lowest ringing speed a fifth or more away from what shakes it. It gives where it rings, never how far it swings: that takes damping, which is not in it. Real holds give a little, so real parts ring somewhat lower than this says.",
+    },
+    Test {
+        kind: "buckle",
+        step: "Folding",
+        line: "Seeing if it folds",
+        status: "Checking if it folds",
+        says: "Folding check",
+        run: |shop, ask| shop.simulate("buckle", ask),
+        how: r#"Check whether a thin part of the last model that built folds sideways under its load (buckling): one sentence, then a ```buckle block with JSON such as {"part": "strut", "holds": ["Floor"], "loads": [{"Force": {"at": [0, 0, 200], "newtons": [0, 0, -100], "spread_mm": 5}}]}. All of it is as in ```stress, without wind. You get how many times the load could grow before it folds. It takes from seconds to a few minutes."#,
+        trust: "- The folding figure is for a perfectly straight part pushed perfectly straight. Real ones fold sooner: ask for 3 or more, and more still for thin shells, which can fold at a fifth of it. It says nothing about the material giving way, so run ```stress as well.",
     },
 ];
 
@@ -1677,13 +1744,19 @@ mod tests {
             let from = t.how.find('{').unwrap();
             let mut example = serde_json::Deserializer::from_str(&t.how[from..]).into_iter();
             let ask: serde_json::Value = example.next().unwrap().unwrap();
+            assert!(
+                ["flow", "stress"].contains(&t.kind) || crate::simulate::KINDS.contains(&t.kind)
+            );
             if t.kind == "stress" {
                 serde_json::from_value::<crate::stressdata::Ask>(ask).unwrap();
             }
             let part = format!("Trying.\n```{}\n{{", t.kind);
             assert_eq!(writing(&part), ("Trying.", Some((t.kind, "{"))));
         }
-        let (act, end) = (s.find("\n5. Act on"), s.find("\n6. Finish"));
+        let (act, end) = (
+            s.find(&format!("\n{}. Act on", TESTS.len() + 3)),
+            s.find(&format!("\n{}. Finish", TESTS.len() + 4)),
+        );
         assert!(act.is_some() && act < end);
         assert!(s.contains("never a number for it"));
     }

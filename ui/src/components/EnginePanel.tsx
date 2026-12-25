@@ -1,16 +1,18 @@
-import type { ReactNode } from "react";
+import { useState, type ReactNode } from "react";
 import { Button } from "@/components/ui/button";
-import { lineOf, surgeWords, type EngineReport, type EngineState, type Input, type Origin, type Point, type Station } from "@/lib/engine";
+import { Select } from "@/components/ui/select";
+import { TextField } from "@/components/ui/text-field";
+import { inputName, lineOf, surgeWords, type EngineAnswer, type EngineReport, type EngineSetup, type EngineState, type Input, type Origin, type Point, type Station, type Take } from "@/lib/engine";
 import { figure, heldBack } from "@/lib/sim";
 import { Icons } from "./icons";
 import { Section } from "./Section";
 import { Chart, Notice, said, Withheld } from "./SimParts";
 import { Slider } from "./Slider";
 
-type Props = { head: ReactNode; engine: EngineState | null; at: Point; stale: boolean; busy: boolean; onAt: (p: Point) => void; onRun: () => void; onStop: () => void };
+type Props = { head: ReactNode; engine: EngineState | null; at: Point; setup: EngineSetup; stale: boolean; busy: boolean; onAt: (p: Point) => void; onSetup: (s: EngineSetup) => void; onRun: () => void; onStop: () => void };
 
-export function EnginePanel({ head, engine, at, stale, busy, onAt, onRun, onStop }: Props) {
-  const run = !!engine?.running, r = run || stale ? null : engine?.report ?? null;
+export function EnginePanel({ head, engine, at, setup, stale, busy, onAt, onSetup, onRun, onStop }: Props) {
+  const run = !!engine?.running, a = !run && !stale && engine?.report ? (engine as EngineAnswer) : null, r = a?.report ?? null;
   return (
     <section className="panel side" aria-label="Engine">
       {head}
@@ -21,14 +23,18 @@ export function EnginePanel({ head, engine, at, stale, busy, onAt, onRun, onStop
           <Slider label="Height" unit="m" value={at.altitude_m} min={0} max={15000} step={100} onCommit={(v) => onAt({ ...at, altitude_m: v })} />
           <Slider label="Flying at Mach" value={at.mach} min={0} max={2} step={0.05} onCommit={(v) => onAt({ ...at, mach: v })} />
           <p className="note small">Mach 1 is the speed of sound. Nought is an engine on a test stand.</p>
+          <Select label="Its shaft runs" size="sm" value={setup.axis || "*"} onChange={(v) => onSetup({ ...setup, axis: v === "*" ? "" : v })} options={[{ value: "*", label: "Found from its parts" }, { value: "x", label: "Left to right (x)" }, { value: "y", label: "Front to back (y)" }, { value: "z", label: "Up and down (z)" }]} />
+          <Select label="Built in the way of" size="sm" value={setup.technology || "*"} onChange={(v) => onSetup({ ...setup, technology: v === "*" ? "" : v })} options={ERAS.map(([value, label]) => ({ value, label }))} />
+          {/* Here, not with the inputs: a value that stops a run must still be there to take out. */}
+          {Object.entries(setup.inputs).map(([k, v]) => { const x = engine?.report ? engine.takes.find((y) => y.name === k) : undefined; return <div className="pick" key={k}><span>{inputName(x ?? { name: k, what: "" })}<small>given: {v} {x?.unit}</small></span><button type="button" className="link quiet" aria-label={`Forget ${k}`} onClick={() => { const { [k]: _, ...inputs } = setup.inputs; onSetup({ ...setup, inputs }); }}>Remove</button></div>; })}
         </Section>
         {run && <p className="note" role="status">Working out the engine…</p>}
         {stale && !run && engine?.report && <Notice level="warn">The model changed after this run. Run it again for current numbers.</Notice>}
         {r && <>
-          <EngineResult r={r} />
+          <EngineResult r={r} limits={a!.limits} away={a!.away} />
           <Section id="engine-stations" title="Through the engine"><Stations r={r} /></Section>
-          <OperatingLine engine={engine!} />
-          <Inputs inputs={r.inputs} />
+          <OperatingLine line={a!.line} />
+          <Inputs inputs={r.inputs} given={setup.inputs} onGive={(inputs) => onSetup({ ...setup, inputs })} takes={a!.takes} />
           {r.rows.length > 0 && <Section id="engine-rows" title="Blade rows" closed><Rows r={r} /></Section>}
         </>}
       </div>
@@ -40,7 +46,9 @@ export function EnginePanel({ head, engine, at, stale, busy, onAt, onRun, onStop
   );
 }
 
-function EngineResult({ r }: { r: EngineReport }) {
+const ERAS: [string, string][] = [["*", "Whatever its size suggests"], ["hobby", "Palm-sized hobby engines"], ["1945-65", "1945 to 1965"], ["1965-85", "1965 to 1985"], ["1985-2005", "1985 to 2005"], ["2005-25", "2005 to 2025"]];
+
+function EngineResult({ r, limits, away }: { r: EngineReport; limits: string[]; away: boolean }) {
   const no = (...n: string[]) => heldBack(r.withheld, ...n), noThrust = no("thrust_n", "thrust"), noSurge = no("surge_margin");
   /** A figure, the reason it is held back, or that this engine has none. */
   const fact = (name: string, about: string, key: string, v: number | null, say: (n: number) => string) => {
@@ -52,7 +60,9 @@ function EngineResult({ r }: { r: EngineReport }) {
   return (
     <Section id="engine-result" title="Result">
       {noThrust ? <Withheld what="Thrust" why={noThrust} /> : <div className="pull"><b>{said(r.thrust_n)}</b><p>of thrust: the push it gives{r.rpm !== null && !no("rpm") && `, at ${Math.round(r.rpm).toLocaleString("en")} turns a minute`}.</p></div>}
-      {r.warnings.map((w) => <Notice key={w} level="warn">{w}</Notice>)}
+      {r.warnings.map((w) => <Notice key={w} level="warn">{w[0].toUpperCase() + w.slice(1)}{/[.!?]$/.test(w) ? "" : "."}</Notice>)}
+      {/* How it did against real engines goes with the figures, not under a fold. */}
+      {limits.slice(0, away ? 2 : 1).map((l) => <Notice key={l} level="warn">{l}</Notice>)}
       <dl className="facts">
         {fact("Fuel", "Burned each second", "fuel_kg_s", r.fuel_kg_s, (n) => `${figure(n * 1000)} g/s`)}
         {fact("Fuel for its thrust", "Fuel burned in an hour for each newton of thrust: lower is better", "sfc_kg_n_h", r.sfc_kg_n_h, (n) => `${figure(n)} kg/N h`)}
@@ -64,6 +74,7 @@ function EngineResult({ r }: { r: EngineReport }) {
       </dl>
       {surge && (surge.level === "good" ? <p className="note small">Room before stalling: {surge.about[0].toLowerCase() + surge.about.slice(1)}</p> : <Notice level={surge.level}>{surge.about}</Notice>)}
       {[...new Set(others)].map((why) => <p key={why} className="note small">Withheld: {why}</p>)}
+      {limits.slice(away ? 2 : 1).map((l) => <p key={l} className="note small">{l}</p>)}
       {guessed > 0 && <p className="note small">{guessed} of its {r.inputs.length} inputs {guessed === 1 ? "is a usual value" : "are usual values"} nobody measured or gave, listed below. Take the figures as a first estimate.</p>}
       {r.notes.map((n) => <p key={n} className="note small">{n[0].toUpperCase() + n.slice(1)}{/[.!?]$/.test(n) ? "" : "."}</p>)}
     </Section>
@@ -104,12 +115,13 @@ export function Stations({ r }: { r: EngineReport }) {
   );
 }
 
-function OperatingLine({ engine }: { engine: EngineState }) {
-  const { points, lost } = lineOf(engine.line, (w) => !!heldBack(w, "thrust_n", "thrust"));
+function OperatingLine({ line }: { line: EngineAnswer["line"] }) {
+  const { points, lost } = lineOf(line, (w) => !!heldBack(w, "thrust_n", "thrust"));
   if (points.length < 2 && !lost.length) return null;
   return (
     <Section id="engine-line" title="Over the throttle">
       <Chart lines={[{ name: "Thrust", points, dots: true }]} x="Throttle, %" y="Thrust, N" zero />
+      <p className="note small">A trend: part throttle was never compared with a real engine.</p>
       {lost.map((l) => <p key={l} className="note small">Could not run at {l}</p>)}
     </Section>
   );
@@ -117,16 +129,34 @@ function OperatingLine({ engine }: { engine: EngineState }) {
 
 const FROM = { measured: ["Measured", "Read from the shape of your parts."], given: ["Given", "Set by you or the agent."], assumed: ["Assumed", "Nobody said, so a usual value was taken. Give the real ones for better numbers."] } as const;
 /** Every input and where it came from; the assumed ones first, since they decide how far to trust the rest. */
-export function Inputs({ inputs: all }: { inputs: Input[] }) {
+export function Inputs({ inputs: all, given = {}, onGive, takes = [] }: { inputs: Input[]; given?: Record<string, number>; onGive?: (v: Record<string, number>) => void; takes?: Take[] }) {
   const count = (f: Origin) => all.filter((v) => v.from === f).length;
   if (!all.length) return null;
   return (
     <Section id="engine-inputs" title="What it was worked out from" closed summary={`${count("measured")} measured, ${count("given")} given, ${count("assumed")} assumed.`}>
       {(["assumed", "given", "measured"] as const).map((f) => {
         const l = all.filter((v) => v.from === f);
-        return l.length > 0 && <div className="field" key={f}><span className="field-name">{FROM[f][0]}</span><p className="note small">{FROM[f][1]}</p><dl className="facts">{l.map((v, i) => <div key={i}><dt>{v.what[0]?.toUpperCase() + v.what.slice(1)}</dt><dd>{!v.unit && Number.isInteger(v.value) ? v.value : figure(v.value)} {v.unit}</dd></div>)}</dl></div>;
+        return l.length > 0 && <div className="field" key={f}><span className="field-name">{FROM[f][0]}</span><p className="note small">{FROM[f][1]}</p><dl className="facts">{l.map((v, i) => <div key={i}><dt>{inputName(v)}</dt><dd>{!v.unit && Number.isInteger(v.value) ? v.value : figure(v.value)} {v.unit}</dd></div>)}</dl></div>;
       })}
+      {onGive && <Give takes={takes} given={given} onGive={onGive} now={all} />}
     </Section>
+  );
+}
+
+/** Put in what is known of the real engine, one figure at a time. */
+function Give({ takes, given, onGive, now }: { takes: Take[]; given: Record<string, number>; onGive: (v: Record<string, number>) => void; now: Input[] }) {
+  const [pick, setPick] = useState(""), [text, setText] = useState("");
+  const t = takes.find((x) => x.name === (pick || takes[0]?.name));
+  if (!t) return null;
+  const n = Number(text), bad = text.trim() !== "" && !(n >= t.lo && n <= t.hi);
+  const was = now.find((v) => v.name === t.name);
+  const add = () => { if (text.trim() && !bad) { onGive({ ...given, [t.name]: n }); setText(""); } };
+  return (
+    <form className="field" onSubmit={(e) => { e.preventDefault(); add(); }}>
+      <Select label="What you know of it" size="sm" value={t.name} onChange={(v) => { setPick(v); setText(""); }} options={takes.map((x) => ({ value: x.name, label: inputName(x) }))} />
+      <TextField label={t.unit ? `Value, ${t.unit}` : "Value"} inputMode="decimal" value={text} placeholder={was ? figure(was.value) : ""} onChange={(e) => setText(e.target.value)} error={bad ? `From ${t.lo} to ${t.hi}.` : undefined} />
+      <Button type="submit" variant="secondary" size="sm" disabled={!text.trim() || bad}>Use this value</Button>
+    </form>
   );
 }
 
@@ -145,7 +175,7 @@ function Rows({ r }: { r: EngineReport }) {
             <div><dt>Tip speed</dt><dd>Mach {x.tip_mach.toFixed(2)}</dd></div>
             <div><dt>Efficiency</dt><dd>{figure(x.efficiency * 100)}%</dd></div>
           </dl>
-          {x.warnings.map((w) => <Notice key={w} level="warn">{w}</Notice>)}
+          {x.warnings.map((w) => <Notice key={w} level="warn">{w[0].toUpperCase() + w.slice(1)}</Notice>)}
         </div>
       ))}
     </>
