@@ -1,15 +1,16 @@
 //! STEP (ISO 10303-21, AP214) for engineers' CAD programs: SolidWorks,
 //! Fusion, Inventor, Creo, FreeCAD and Onshape all open it.
 //!
-//! Tessel's shapes are triangle meshes, so each part becomes a solid of flat
-//! faces: triangles lying in one plane are joined into one face, so boxes,
-//! plates and pockets come out as the plain faces they are, while curved
-//! surfaces stay faceted. Every part keeps its name and colour; a closed
-//! hollow becomes a void in its solid.
+//! With the `exact` feature each part goes in with its true cylinders and
+//! curves, made from the steps of the script (see `exact`). A part with a step
+//! that can't be followed, and every part without the feature, becomes a solid
+//! of flat faces: triangles lying in one plane are joined into one face, so
+//! boxes, plates and pockets come out as the plain faces they are, while curved
+//! surfaces stay faceted, and a closed hollow becomes a void in its solid.
 //!
-//! Exact shapes (the `exact` feature) are written by `exact`, with their true
-//! cylinders and curves. Each file says in its description which of the two
-//! it holds.
+//! Every part keeps its name and colour. Several parts are an assembly, each a
+//! product of its own. The file says in its description which parts have true
+//! curves and which have facets.
 use crate::script::Part;
 use std::collections::HashMap;
 use std::fmt::Write;
@@ -377,66 +378,113 @@ const FLAT: &str = "Faces are flat: curved surfaces are approximated by facets";
 #[cfg(feature = "exact")]
 const TRUE: &str = "Faces are exact: curved surfaces are true curves";
 
-/// The solids written so far, each with its colour.
-type Made = Vec<(usize, [u8; 3])>;
+/// A part as written: its name and colour, and its solids.
+struct Group {
+    name: String,
+    color: [u8; 3],
+    solids: Vec<usize>,
+}
 
-/// The whole model as one STEP file, each part a named, coloured solid.
+/// The whole model as one STEP file, each part a named, coloured solid of flat
+/// faces.
 pub fn step(parts: &[Part], name: &str) -> Vec<u8> {
     let made = file(name, "1.E-04", |o| {
-        let mut made = Vec::new();
-        parts.iter().for_each(|p| flat(o, p, &mut made));
+        let made = parts.iter().map(|p| flat(o, p)).collect();
         Ok((made, FLAT.into()))
     });
     // Nothing above can fail.
     made.unwrap_or_default()
 }
 
-/// A model as a STEP file, and which of its parts have true curves in it:
-/// those that are imported parts, unchanged. The others are flat facets.
-pub fn model(m: &crate::script::Model, name: &str) -> (Vec<u8>, Vec<bool>) {
+/// A model as a STEP file, and for each part why it is flat facets in it, or
+/// None where it has its true curves.
+pub fn model(m: &crate::script::Model, name: &str) -> (Vec<u8>, Vec<Option<String>>) {
     #[cfg(feature = "exact")]
-    {
-        // Opened before anything is written: one that fails goes in as facets.
-        let shapes: Vec<_> = m
-            .curves
-            .iter()
-            .map(|c| c.as_ref().filter(|c| c.exact()))
-            .map(|c| c.and_then(|c| c.shape().and_then(|s| s.step_files()).ok()))
-            .collect();
-        let exact: Vec<bool> = shapes.iter().map(Option::is_some).collect();
-        let n = exact.iter().filter(|e| **e).count();
-        if n > 0 {
-            let says = if n == exact.len() {
-                TRUE.to_string()
-            } else {
-                let names = m.parts.iter().zip(&exact).filter(|p| !p.1);
-                let names: Vec<_> = names.map(|p| text(&p.0.name)).collect();
-                format!(
-                    "{n} of {} parts are exact, with true curves. Curved surfaces are approximated by facets in: {}",
-                    exact.len(),
-                    names.join(", ")
-                )
-            };
-            let fine = if n == exact.len() { "1.E-06" } else { "1.E-04" };
-            let made = file(name, fine, |o| {
-                let mut made = Vec::new();
-                for (part, files) in m.parts.iter().zip(&shapes) {
-                    match files {
-                        Some(f) => curved(o, &part.name, part.color, f, &mut made)?,
-                        None => flat(o, part, &mut made),
-                    }
-                }
-                Ok((made, says))
-            });
-            if let Ok(d) = made {
-                return (d, exact);
-            }
-        }
+    if let Ok(made) = crate::exact::run::parts(m, &Default::default(), &|_| {}) {
+        return with(m, name, &made);
     }
-    (step(&m.parts, name), vec![false; m.parts.len()])
+    let why = "this copy of Tessel has no exact shapes";
+    let all = m.parts.iter().map(|_| Some(why.into())).collect();
+    (step(&m.parts, name), all)
 }
 
-fn flat(o: &mut Out, part: &Part, made: &mut Made) {
+/// Which parts of a STEP file have true curves and which don't, and why.
+pub fn told(m: &crate::script::Model, whys: &[Option<String>]) -> String {
+    let flat = m.parts.iter().zip(whys);
+    let flat: Vec<String> = flat
+        .filter_map(|(p, w)| Some(format!("{} ({})", p.name, w.as_ref()?)))
+        .collect();
+    match (flat.len(), whys.len()) {
+        (0, _) => "STEP: every part is exact, with true curves.".into(),
+        (a, b) if a == b => format!(
+            "STEP: curved surfaces are flat facets in {}.",
+            flat.join(", ")
+        ),
+        _ => format!(
+            "STEP: exact, except for flat facets in {}.",
+            flat.join(", ")
+        ),
+    }
+}
+
+/// The same, from the exact parts as they were built.
+#[cfg(feature = "exact")]
+pub fn with(
+    m: &crate::script::Model,
+    name: &str,
+    built: &[crate::exact::run::Built],
+) -> (Vec<u8>, Vec<Option<String>>) {
+    // Opened before anything is written: one that fails goes in as facets.
+    let shapes: Vec<Result<Vec<Vec<u8>>, String>> = built
+        .iter()
+        .map(|b| {
+            b.as_ref()
+                .map_err(String::clone)?
+                .shape
+                .open()?
+                .step_files()
+        })
+        .collect();
+    let whys: Vec<Option<String>> = shapes.iter().map(|s| s.as_ref().err().cloned()).collect();
+    let n = whys.iter().filter(|w| w.is_none()).count();
+    if n == 0 {
+        return (step(&m.parts, name), whys);
+    }
+    let whole = n == whys.len();
+    let says = if whole {
+        TRUE.to_string()
+    } else {
+        let flat = m.parts.iter().zip(&whys);
+        let flat: Vec<_> = flat
+            .filter_map(|(p, w)| Some(format!("{} ({})", text(&p.name), text(w.as_ref()?))))
+            .collect();
+        format!(
+            "{n} of {} parts are exact, with true curves. Curved surfaces are approximated by facets in: {}",
+            whys.len(),
+            flat.join(", ")
+        )
+    };
+    let made = file(name, if whole { "1.E-06" } else { "1.E-04" }, |o| {
+        let mut made = Vec::new();
+        for (part, files) in m.parts.iter().zip(&shapes) {
+            made.push(match files {
+                Ok(f) => curved(o, &part.name, part.color, f)?,
+                Err(_) => flat(o, part),
+            });
+        }
+        Ok((made, says))
+    });
+    match made {
+        Ok(d) => (d, whys),
+        Err(e) => {
+            let all = whys.iter().map(|w| w.clone().or(Some(e.clone())));
+            (step(&m.parts, name), all.collect())
+        }
+    }
+}
+
+fn flat(o: &mut Out, part: &Part) -> Group {
+    let mut made = Vec::new();
     let all = shells(part);
     let (outer, voids): (Vec<Shell>, Vec<Shell>) = all.into_iter().partition(|s| s.volume() >= 0.0);
     // Each hollow goes in the smallest solid around it.
@@ -473,7 +521,12 @@ fn flat(o: &mut Out, part: &Part, made: &mut Made) {
                 .collect();
             o.add(format!("BREP_WITH_VOIDS('{label}',#{sh},({}))", refs(&hs)))
         };
-        made.push((solid, part.color));
+        made.push(solid);
+    }
+    Group {
+        name: part.name.clone(),
+        color: part.color,
+        solids: made,
     }
 }
 
@@ -489,24 +542,17 @@ pub struct Exact<'a> {
 #[cfg(feature = "exact")]
 pub fn exact(parts: &[Exact], name: &str) -> Result<Vec<u8>, String> {
     file(name, "1.E-06", |o| {
-        let mut made = Vec::new();
-        for p in parts {
-            curved(o, p.name, p.color, &p.shape.step_files()?, &mut made)?;
-        }
-        Ok((made, TRUE.into()))
+        let one = |p: &Exact| curved(o, p.name, p.color, &p.shape.step_files()?);
+        let made: Result<_, String> = parts.iter().map(one).collect();
+        Ok((made?, TRUE.into()))
     })
 }
 
 /// An exact shape as the engine wrote it, each solid in a file of its own.
 #[cfg(feature = "exact")]
-fn curved(
-    o: &mut Out,
-    name: &str,
-    color: [u8; 3],
-    files: &[Vec<u8>],
-    made: &mut Made,
-) -> Result<(), String> {
+fn curved(o: &mut Out, name: &str, color: [u8; 3], files: &[Vec<u8>]) -> Result<Group, String> {
     use crate::brep::part21::File;
+    let mut made = Vec::new();
     for (k, data) in files.iter().enumerate() {
         // The engine writes each solid as a file of its own. Only the
         // solid is taken from it, and numbered on from here.
@@ -537,16 +583,31 @@ fn curved(
             }
             o.add(line.trim());
         }
-        made.push((to[&solid] as usize, color));
+        made.push(to[&solid] as usize);
     }
-    Ok(())
+    Ok(Group {
+        name: name.into(),
+        color,
+        solids: made,
+    })
+}
+
+/// A product with nothing in it yet: its definition, and what its shape hangs on.
+fn product(o: &mut Out, [pc, pdc]: [usize; 2], id: &str, name: &str) -> [usize; 2] {
+    let product = o.add(format!("PRODUCT('{id}','{name}','',(#{pc}))"));
+    o.add(format!(
+        "PRODUCT_RELATED_PRODUCT_CATEGORY('part',$,(#{product}))"
+    ));
+    let form = o.add(format!("PRODUCT_DEFINITION_FORMATION('','',#{product})"));
+    let pd = o.add(format!("PRODUCT_DEFINITION('design','',#{form},#{pdc})"));
+    [pd, o.add(format!("PRODUCT_DEFINITION_SHAPE('','',#{pd})"))]
 }
 
 /// A file around the solids that `solids` writes, and what it says of them.
 fn file(
     name: &str,
     fine: &str,
-    solids: impl FnOnce(&mut Out) -> Result<(Made, String), String>,
+    solids: impl FnOnce(&mut Out) -> Result<(Vec<Group>, String), String>,
 ) -> Result<Vec<u8>, String> {
     let name = text(name);
     let mut o = Out {
@@ -557,17 +618,13 @@ fn file(
     o.add(format!(
         "APPLICATION_PROTOCOL_DEFINITION('international standard','automotive_design',2000,#{app})"
     ));
-    let pc = o.add(format!("PRODUCT_CONTEXT('',#{app},'mechanical')"));
-    let product = o.add(format!("PRODUCT('{name}','{name}','',(#{pc}))"));
-    o.add(format!(
-        "PRODUCT_RELATED_PRODUCT_CATEGORY('part',$,(#{product}))"
-    ));
-    let form = o.add(format!("PRODUCT_DEFINITION_FORMATION('','',#{product})"));
-    let pdc = o.add(format!(
-        "PRODUCT_DEFINITION_CONTEXT('part definition',#{app},'design')"
-    ));
-    let pd = o.add(format!("PRODUCT_DEFINITION('design','',#{form},#{pdc})"));
-    let shape = o.add(format!("PRODUCT_DEFINITION_SHAPE('','',#{pd})"));
+    let about = [
+        o.add(format!("PRODUCT_CONTEXT('',#{app},'mechanical')")),
+        o.add(format!(
+            "PRODUCT_DEFINITION_CONTEXT('part definition',#{app},'design')"
+        )),
+    ];
+    let [pd, shape] = product(&mut o, about, &name, &name);
     let mm = o.add("(LENGTH_UNIT()NAMED_UNIT(*)SI_UNIT(.MILLI.,.METRE.))");
     let rad = o.add("(NAMED_UNIT(*)PLANE_ANGLE_UNIT()SI_UNIT($,.RADIAN.))");
     let sr = o.add("(NAMED_UNIT(*)SI_UNIT($,.STERADIAN.)SOLID_ANGLE_UNIT())");
@@ -584,7 +641,10 @@ fn file(
     let world = o.add(format!("AXIS2_PLACEMENT_3D('',#{zero},#{z},#{x})"));
     let mut styles = Vec::new();
     let (made, says) = solids(&mut o)?;
-    for (solid, color) in &made {
+    let solids = made
+        .iter()
+        .flat_map(|g| g.solids.iter().map(|s| (s, g.color)));
+    for (solid, color) in solids {
         let [r, g, b] = color.map(|c| real(c as f64 / 255.0));
         let c = o.add(format!("COLOUR_RGB('',{r},{g},{b})"));
         let fc = o.add(format!("FILL_AREA_STYLE_COLOUR('',#{c})"));
@@ -596,12 +656,59 @@ fn file(
         styles.push(o.add(format!("STYLED_ITEM('color',(#{psa}),#{solid})")));
     }
     let mut items = vec![world];
-    items.extend(made.iter().map(|m| m.0));
-    let rep = o.add(format!(
-        "ADVANCED_BREP_SHAPE_REPRESENTATION('{name}',({}),#{ctx})",
-        refs(&items)
-    ));
-    o.add(format!("SHAPE_DEFINITION_REPRESENTATION(#{shape},#{rep})"));
+    if let [one] = made.as_slice() {
+        items.extend(&one.solids);
+        let rep = o.add(format!(
+            "ADVANCED_BREP_SHAPE_REPRESENTATION('{name}',({}),#{ctx})",
+            refs(&items)
+        ));
+        o.add(format!("SHAPE_DEFINITION_REPRESENTATION(#{shape},#{rep})"));
+    } else {
+        // An assembly: every part a product, used once where it was drawn.
+        let mut parts = Vec::new();
+        for (k, g) in made.iter().enumerate() {
+            let label = text(&g.name);
+            let id = if made[..k].iter().any(|o| o.name == g.name) {
+                format!("{label} ({})", k + 1)
+            } else {
+                label.clone()
+            };
+            let [pd, shape] = product(&mut o, about, &id, &label);
+            let rep = o.add(format!(
+                "ADVANCED_BREP_SHAPE_REPRESENTATION('{label}',({}),#{ctx})",
+                refs(&[&[world], &g.solids[..]].concat())
+            ));
+            o.add(format!("SHAPE_DEFINITION_REPRESENTATION(#{shape},#{rep})"));
+            let spot = o.add(format!("AXIS2_PLACEMENT_3D('',#{zero},#{z},#{x})"));
+            items.push(spot);
+            parts.push((label, pd, rep, spot));
+        }
+        let whole = o.add(format!(
+            "SHAPE_REPRESENTATION('{name}',({}),#{ctx})",
+            refs(&items)
+        ));
+        o.add(format!(
+            "SHAPE_DEFINITION_REPRESENTATION(#{shape},#{whole})"
+        ));
+        for (k, (label, part, rep, spot)) in parts.into_iter().enumerate() {
+            let used = o.add(format!(
+                "NEXT_ASSEMBLY_USAGE_OCCURRENCE('{}','{label}','',#{pd},#{part},$)",
+                k + 1
+            ));
+            let is = o.add(format!("PRODUCT_DEFINITION_SHAPE('','',#{used})"));
+            let by = o.add(format!(
+                "ITEM_DEFINED_TRANSFORMATION('','',#{world},#{spot})"
+            ));
+            let r = o.add(format!(
+                "(REPRESENTATION_RELATIONSHIP('','',#{rep},#{whole})\
+                 REPRESENTATION_RELATIONSHIP_WITH_TRANSFORMATION(#{by})\
+                 SHAPE_REPRESENTATION_RELATIONSHIP())"
+            ));
+            o.add(format!(
+                "CONTEXT_DEPENDENT_SHAPE_REPRESENTATION(#{r},#{is})"
+            ));
+        }
+    }
     if !styles.is_empty() {
         o.add(format!(
             "MECHANICAL_DESIGN_GEOMETRIC_PRESENTATION_REPRESENTATION('',({}),#{ctx})",

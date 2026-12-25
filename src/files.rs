@@ -189,11 +189,13 @@ impl Curves {
         self.place.even() && self.file.parts[self.part].exact.is_some()
     }
     #[cfg(feature = "exact")]
-    pub fn shape(&self) -> Result<crate::brep::Shape, String> {
+    pub(crate) fn stored(&self) -> Result<crate::brep::Stored, String> {
         let kept = self.file.parts[self.part].exact.as_ref();
-        kept.ok_or("it has no true curves")?
-            .within(&self.place)
-            .open()
+        Ok(kept.ok_or("it has no true curves")?.within(&self.place))
+    }
+    #[cfg(feature = "exact")]
+    pub fn shape(&self) -> Result<crate::brep::Shape, String> {
+        self.stored()?.open()
     }
 }
 

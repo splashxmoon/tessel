@@ -30,6 +30,6 @@ const names = (l: string[]) => (l.length > 3 ? `${l.slice(0, 3).join(", ")} and 
 export function curves(model: Pick<ModelInfo, "parts"> | null): { short: string; full: string } {
   const all = model?.parts ?? [], yes = all.filter((p) => p.exact).map((p) => p.name), no = all.filter((p) => !p.exact).map((p) => p.name);
   if (!yes.length) return { short: "curved surfaces become flat facets", full: "Curved surfaces are flat facets in it." };
-  if (!no.length) return { short: "exact, with true curves", full: "It is exact, with true curves." };
-  return { short: `${yes.length} of ${all.length} parts exact, the rest in flat facets`, full: `Exact, with true curves: ${names(yes)}. In flat facets: ${names(no)}.` };
+  if (!no.length) return { short: "with true curves", full: "It is exact, with true curves." };
+  return { short: `true curves in ${yes.length} of ${all.length} parts, flat facets in the rest`, full: `Exact, with true curves: ${names(yes)}. In flat facets: ${names(no)}.` };
 }

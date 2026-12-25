@@ -931,7 +931,6 @@ impl Place {
         }
     }
     /// Turned, mirrored and sized alike in every direction, or not at all.
-    #[cfg(feature = "exact")]
     pub(crate) fn even(&self) -> bool {
         let dot = |a: usize, b: usize| (0..3).map(|r| self.lin[r][a] * self.lin[r][b]).sum::<f64>();
         let k = dot(0, 0);

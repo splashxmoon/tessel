@@ -36,6 +36,7 @@ import { insert } from "@/lib/insert";
 import { heard, load as loadKeys } from "@/lib/keys";
 import { carryCut } from "@/lib/history";
 import { curves, isCad } from "@/lib/cad";
+import { type Exact, exported, making as shapesFor, stopMaking } from "@/lib/exact";
 import { usePlate } from "@/lib/plate";
 import type { Folded, HeatReport, Shaken } from "@/components/StressMore";
 import type { Goal } from "@/lib/goals";
@@ -102,6 +103,7 @@ export function App() {
   const [poll, setPoll] = useState<Poll | null>(null);
   const [items, setItems] = useState<ChatItem[]>([]);
   const [draft, setDraft] = useState("");
+  const [shaping, setShaping] = useState<{ done: number; of: number } | null>(null);
   const [toast, setToast] = useState<{ text: string; bad?: boolean; path?: string; id: number } | null>(null);
   const [layers, setLayers] = useState(0);
   const [layer, setLayerState] = useState(0);
@@ -678,11 +680,12 @@ export function App() {
     const name = path?.split("/").pop()?.replace(/\.\w+$/, "") ?? "model";
     const to = kind === "script" && path && !as ? path : await pickSave(`${name}.${ext}`);
     if (!to) return;
-    await call("save", { path: to, kind, script, ...(mode === "print" && { plan: bed.plan, machine: prefs.machine }) });
+    const write = () => call("save", { path: to, kind, script, ...(mode === "print" && { plan: bed.plan, machine: prefs.machine }) });
+    if (kind === "step") await shapesFor(write, setShaping); else await write();
     if (kind === "script") { setPath(to); setSaved(script); remember(to); }
     // The script is always saved whole; everything else holds what is on show.
     if (cut !== null && kind !== "script" && kind !== "png") return say(`Saved ${to.split("/").pop()}, without the steps that are rolled back. Roll forward to save the whole model.`, true, to);
-    say(`Saved ${to.split("/").pop()}${kind === "step" ? `. ${curves(model).full}` : ""}`, false, to);
+    say(`Saved ${to.split("/").pop()}${kind === "step" ? `. ${exported(await call<Exact>("exact"))}` : ""}`, false, to);
   });
   const openScript = (src: string, name: string, at: string | null) => { load(src, `Opened ${name}`); setPath(at); setSaved(at ? src : null); if (mode === "draft") setMode("design"); };
   const openDxf = (src: string, at: string | null) => {
@@ -1210,7 +1213,7 @@ export function App() {
         {cut !== null && !locked && <div className="float rolled" role="status"><i>{Icons.undo}</i><p><b>Rolled back.</b> {model?.extra.rolled ? `${model.extra.rolled.replace(/^Rolled back: t/, "T").replace(/ out of this model$/, " out")}${mode === "design" ? "" : ", here too"}.` : "The steps below the bar are left out."}</p><Button size="sm" variant="secondary" onClick={() => roll(null)}>Roll forward</Button></div>}
         {locked && poll && <LiveBar poll={poll} name={live.current.name} items={poll.chat.work?.id === poll.chat.id ? items : []} onStop={stop} />}
         {mode === "print" && !making && layers > 0 && !locked && <LayerBar pieces={bed.solid} setPieces={bed.setSolid} layers={layers} layer={layer} height={poll?.slice.summary?.height ?? prefs.slice.layer} each={each[layer - 1]} setLayer={(n) => { setLayerState(n); view.current?.setLayer(n); }} />}
-        {mode === "design" && !locked && model && (tools.tool ? <ToolBar key={tools.tool.id} t={tools} unit={unit} /> : (tools.chosen || tools.spots.length > 0) && <ChosenBar t={tools} unit={unit} handle={handle} setHandle={setHandle} drag={grab} onAsk={write} view={view.current} onCut={cutAt} />)}
+        {mode === "design" && !locked && model && (tools.tool ? <ToolBar key={tools.tool.id} t={tools} unit={unit} /> : (tools.chosen || tools.spots.length > 0) && <ChosenBar t={tools} unit={unit} model={model} handle={handle} setHandle={setHandle} drag={grab} onAsk={write} view={view.current} onCut={cutAt} />)}
         {mode === "design" && sel.length > 0 && !tools.owns && !locked && model && <PartBar parts={parts} sel={sel} handle={handle} setHandle={setHandle} snap={snap} setSnap={setSnap} unit={unit} drag={grab} view={view.current} locked={locked} color={sel.length === 1 ? model.parts[sel[0]]?.color ?? null : null} />}
         {!flat && <ViewBar eyes={eyes} set={setEyes} onView={(v) => view.current?.view(v, false, v === "iso" && mode === "design" && sel.length === 1 ? sel[0] : -1)} views={viewItems()} adds={null} refs={model?.extra.refs ?? []} across={view.current?.across ?? 100} unit={unit} design={mode === "design"} frame={mode === "design" ? (bar) => <CommandLine t={tools} locked={locked || !model}>{bar}</CommandLine> : undefined} />}
       </div>
@@ -1221,7 +1224,8 @@ export function App() {
       ) : !model && !error && !flat && <div className="starting" role="status"><Spinner size={18} /><p>{boot ? "Building the model" : "Starting"}</p></div>}
 
       {error && !locked && !flat && <div className="toast toast-bad" role="alert"><span>{Icons.warn}</span><p><strong>The script does not build yet.</strong> {error}</p><span className="row"><Button size="sm" variant="ghost" onClick={() => { setTab("script"); setMode("design"); setPanels({ showRight: true }); }}>Show</Button>{account?.ready && <Button size="sm" variant="secondary" icon={Icons.spark} onClick={fix}>Fix it</Button>}</span></div>}
-      {toast && !(error && !locked && !flat) && (
+      {shaping && <div className="toast" role="status"><span>{Icons.cube}</span><p>Making true curves for the STEP file{shaping.of > 1 ? `: ${shaping.done} of ${shaping.of} parts` : ""}</p><span className="row"><Button size="sm" variant="ghost" onClick={() => void stopMaking()}>Cancel</Button></span></div>}
+      {toast && !shaping && !(error && !locked && !flat) && (
         <div className={`toast ${toast.bad ? "toast-bad" : ""}`} role="status" key={toast.id}>
           <span>{toast.bad ? Icons.warn : Icons.check}</span><p>{toast.text}</p>
           {toast.path && <button className="link" onClick={() => void reveal(toast.path!)}>Show</button>}

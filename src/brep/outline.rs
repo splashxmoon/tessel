@@ -6,7 +6,7 @@ use cadrum::{Boundary, DVec3, Edge, Tessellation};
 type P2 = [f64; 2];
 
 #[derive(Clone, Debug)]
-enum Side<const N: usize> {
+pub(super) enum Side<const N: usize> {
     Line([f64; N], [f64; N]),
     /// From, through and to.
     Arc([f64; N], [f64; N], [f64; N]),
@@ -20,9 +20,9 @@ enum Side<const N: usize> {
 /// Where a flat outline lies in space.
 #[derive(Clone, Copy)]
 pub(super) struct Frame {
-    at: DVec3,
-    x: DVec3,
-    y: DVec3,
+    pub at: DVec3,
+    pub x: DVec3,
+    pub y: DVec3,
 }
 
 impl Frame {
@@ -86,7 +86,7 @@ fn edge<const N: usize>(
 
 /// A closed line in the plane.
 #[derive(Clone, Debug)]
-pub struct Outline(Vec<Side<2>>);
+pub struct Outline(pub(super) Vec<Side<2>>);
 
 /// An outline and the holes in it.
 #[derive(Clone, Debug)]
@@ -161,6 +161,20 @@ impl Outline {
     #[allow(clippy::should_implement_trait)]
     pub fn from(start: P2) -> Pen<2> {
         Pen::at(start)
+    }
+
+    /// `k` times as large about the origin.
+    pub(super) fn scaled(&self, k: f64) -> Outline {
+        let go = |p: &P2| p.map(|x| x * k);
+        let all = |l: &[P2]| l.iter().map(go).collect();
+        let one = |s: &Side<2>| match s {
+            Side::Line(a, b) => Side::Line(go(a), go(b)),
+            Side::Arc(a, m, b) => Side::Arc(go(a), go(m), go(b)),
+            Side::Curve(l) => Side::Curve(all(l)),
+            Side::Ring(l) => Side::Ring(all(l)),
+            Side::Circle(c, r) => Side::Circle(go(c), r * k),
+        };
+        Outline(self.0.iter().map(one).collect())
     }
 
     pub(super) fn edges(&self, f: &Frame) -> Result<Vec<Edge>, String> {
@@ -269,6 +283,76 @@ impl Path {
             .map(|s| edge(s, &place, DVec3::Z))
             .collect()
     }
+}
+
+/// The line a script sweeps along: smoothly through its points, by the same
+/// curve as the mesh, or straight with round bends.
+pub(super) fn spine(p: &[P], bend: Option<f64>) -> Result<Vec<Edge>, String> {
+    let at: Vec<DVec3> = p.iter().map(|p| DVec3::from_array(*p)).collect();
+    let n = at.len();
+    if n < 2 {
+        return Err("a sweep needs a path of two points or more".into());
+    }
+    let line = |a: DVec3, b: DVec3| engine("the path", || Edge::line(a, b));
+    if let Some(r) = bend {
+        let mut out = Vec::new();
+        let mut from = at[0];
+        for w in at.windows(3) {
+            let (a, b) = ((w[1] - w[0]).normalize(), (w[2] - w[1]).normalize());
+            let turn = a.angle_between(b);
+            if turn < 1e-6 {
+                continue;
+            }
+            let back = r * (turn / 2.0).tan();
+            let (s, e) = (w[1] - a * back, w[1] + b * back);
+            // The bend's middle lies on the line that halves the corner.
+            let mid = w[1] + (b - a).normalize() * (r / (turn / 2.0).cos() - r);
+            if from.distance(s) > 1e-6 {
+                out.push(line(from, s)?);
+            }
+            out.push(engine("the path", || Edge::arc_3pts(s, mid, e))?);
+            from = e;
+        }
+        if from.distance(at[n - 1]) > 1e-6 {
+            out.push(line(from, at[n - 1])?);
+        }
+        return Ok(out);
+    }
+    if n == 2 {
+        return Ok(vec![line(at[0], at[1])?]);
+    }
+    let ring = n > 4 && at[0].distance(at[n - 1]) < 1e-9;
+    let m = if ring { n - 1 } else { n };
+    let on = |i: isize| -> DVec3 {
+        if ring {
+            at[i.rem_euclid(m as isize) as usize]
+        } else if i < 0 {
+            at[0] * 2.0 - at[1]
+        } else if i as usize >= n {
+            at[n - 1] * 2.0 - at[n - 2]
+        } else {
+            at[i as usize]
+        }
+    };
+    let mut l = vec![at[0]];
+    for i in 0..(if ring { m } else { m - 1 }) as isize {
+        let (a, b, c, d) = (on(i - 1), on(i), on(i + 1), on(i + 2));
+        for k in 1..=16 {
+            let t = f64::from(k) / 16.0;
+            l.push(
+                b + (c - a) * (0.5 * t)
+                    + (a * 2.0 - b * 5.0 + c * 4.0 - d) * (0.5 * t * t)
+                    + (b * 3.0 - a - c * 3.0 + d) * (0.5 * t * t * t),
+            );
+        }
+    }
+    let end = if ring {
+        l.pop();
+        Boundary::Periodic
+    } else {
+        Boundary::NotAKnot
+    };
+    Ok(vec![engine("the path", || Edge::bspline(&l, end))?])
 }
 
 pub(super) enum Plane {

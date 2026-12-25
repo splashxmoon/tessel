@@ -390,6 +390,7 @@ fn printing(model: &Model, i: usize) -> Way {
     one.parts = vec![model.parts[i].clone()];
     one.solids = vec![model.solids[i].clone()];
     one.curves = vec![None];
+    one.bodies = vec![model.bodies[i].clone()];
     one.solid = model.solids[i].clone();
     one.mesh = model.parts[i].mesh.clone();
     let c = print::check(&one, &MACHINES[0], &MATERIALS[0]);
