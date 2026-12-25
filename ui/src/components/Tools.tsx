@@ -7,10 +7,14 @@ import { Select } from "@/components/ui/select";
 import { Tooltip } from "@/components/ui/tooltip";
 import { bin, bytes, call, type ModelInfo } from "@/lib/api";
 import { length } from "@/lib/overlay";
-import { closest, type Fact } from "@/lib/measure";
+import { closest, type Fact, settle } from "@/lib/measure";
+import { known, source, type Told, truths } from "@/lib/exact";
+import { left, mated, offers } from "@/lib/assemble";
 import * as P from "@/lib/pieces";
 import { facts, type Spot, type V3 } from "@/lib/spots";
 import * as T from "@/lib/tools";
+import { sum } from "@/lib/sums";
+import { readSvg } from "@/lib/svgfile";
 import type { Aim, Handle, Place, Unit, Viewport } from "@/lib/viewport";
 import { cap } from "./DesignPanel";
 import { Icons } from "./icons";
@@ -22,7 +26,7 @@ type Host = {
   script: string; rest: string; model: ModelInfo | null; rev: number; sel: number[]; hidden: number[]; locked: boolean; on: boolean; view: Viewport | null; unit: Unit; snap: boolean; handle: Handle;
   change: (src: string, label: string, pick?: string[]) => void;
   /** Shows what a script would make without keeping it; tells whether it could. */
-  trial: (src: string, done: (error: string | null) => void) => void;
+  trial: (src: string, done: (error: string | null, made?: ModelInfo) => void) => void;
   /** Back to the model as it is. */
   restore: () => void;
   setSel: (l: number[]) => void; say: (t: string, bad?: boolean) => void;
@@ -44,6 +48,8 @@ export function useTools(h: Host) {
   const [state, setState] = useState<{ ok: boolean; text: string } | null>(null);
   const [marks, setMarks] = useState<P.Mark[]>([]);
   const [placed, setPlaced] = useState<P.Placed[]>([]);
+  /** What the script's own sizes come to now, for sums in a field. */
+  const sizes = useMemo(() => Object.fromEntries(h.model?.extra.worked ?? []), [h.model]);
   /** The chosen piece: its mark, and which of its copies. */
   const [bit, setBit] = useState<{ id: number; nth: number } | null>(null);
   const [wanted, setWanted] = useState(false);
@@ -52,11 +58,11 @@ export function useTools(h: Host) {
   const tool = id ? T.toolOf(id) : null;
 
   const chosen = useMemo(() => { if (!bit) return null; const i = placed.findIndex((p, j) => p.id === bit.id && placed.slice(0, j).filter((q) => q.id === bit.id).length === bit.nth), mark = marks.find((m) => m.id === bit.id); return i < 0 || !mark ? null : { i, mark, placed: placed[i] }; }, [bit, placed, marks]);
-  const busy = () => { if (h.locked) h.say("The agent is working on the model. Change it when it is done, or stop it first.", true); return h.locked; };
+  const busy = () => { if (h.locked) h.say("You are looking at the agent's version. Go back to yours to change it.", true); return h.locked; };
 
   // What a click in the view chooses, for the tool in hand.
   const on = !!(chosen || h.sel.length || names.length === 1), also = tool && on ? tool.also?.(values) ?? null : null;
-  const mode: Aim = !tool ? aim : also ? also : tool.need === "face" || tool.need === "edge" || tool.need === "corner" ? tool.need : tool.need === "place" ? "place" : chosen ? "piece" : "part";
+  const mode: Aim = !tool ? aim : tool.aim ? tool.aim(values) : also ? also : tool.need === "face" || tool.need === "edge" || tool.need === "corner" ? tool.need : tool.need === "place" ? "place" : chosen ? "piece" : "part";
   useEffect(() => { h.view?.setAim(h.on ? mode : "part"); }, [h.view, mode, h.on]);
   useEffect(() => { h.view?.showSpots(h.on ? spots : []); }, [h.view, spots, h.on]);
   // A new model has new faces: what was picked on the old one is gone.
@@ -98,13 +104,13 @@ export function useTools(h: Host) {
   const onSpot = (s: Spot | null, add: boolean) => {
     if (!s) return void (tool || add || setSpots([]));
     // A tool on edges or faces collects them; clicking one again lets it go. To measure, a face goes with an edge or a corner.
-    const many = add || (!!tool && tool.id !== "SHELL"), most = also ? 1 : tool?.most ?? 1000;
-    setSpots((l) => (l.some((x) => x.key === s.key) ? l.filter((x) => x.key !== s.key) : many ? [...l.filter((x) => !tool || x.kind === s.kind), s].slice(-most) : [s]));
+    const many = add || !!tool, most = also ? 1 : tool?.most ?? 1000;
+    setSpots((l) => (l.some((x) => x.key === s.key) ? l.filter((x) => x.key !== s.key) : many ? [...l.filter((x) => !tool || !!tool.aim || x.kind === s.kind), s].slice(-most) : [s]));
   };
   /** What a box drawn over the view holds. */
   const onBox = (parts: number[], found: Spot[], add: boolean) => {
     if (mode === "part" || mode === "piece") { if (mode === "piece" && !tool) setAim("part"); return h.setSel(add || tool?.need === "parts" ? [...new Set([...h.sel, ...parts])] : parts); }
-    if (also || tool?.most || tool?.id === "SHELL") return;
+    if (also || tool?.most) return;
     setSpots((l) => (add || tool ? [...l, ...found.filter((s) => !l.some((x) => x.key === s.key))] : found));
     if (found.length >= 400) h.say("That is a lot at once. The first 400 are chosen.");
   };
@@ -116,7 +122,7 @@ export function useTools(h: Host) {
     const base = chosen ? chosen.placed.part : h.sel[0] ?? 0, frame = (part: number) => (t?.stands ? null : stood[t?.also?.(v) ? base : part] ?? null);
     const told = (s: Spot): Spot => { const w = frame(s.part); if (!w || (chosen && t?.also)) return s; const pts = new Float32Array(s.pts.length); for (let i = 0; i < pts.length; i += 3) pts.set(w.p([s.pts[i], s.pts[i + 1], s.pts[i + 2]]), i); return { ...s, p: w.p(s.p), n: w.n(s.n), pts }; };
     const w = at && v.how !== "new" ? stood[at.part] : null;
-    return { src: h.script, names, sel: h.sel, spots: spots.map(told), looks: spots.map((s) => s.n), at: at && w ? { ...at, p: w.p(at.p), n: w.n(at.n) } : at, piece: chosen, all: box, boxOf: (i) => h.view?.boxOf(i) ?? null,
+    return { src: h.script, names, sel: h.sel, spots: spots.map(told), looks: spots.map((s) => s.n), outs: spots.map((s) => { const o = s.kind === "edge" && s.part >= 0 ? h.view?.wayOf(s) : null; return (o && frame(s.part)?.n(o)) ?? o ?? s.n; }), at: at && w ? { ...at, p: w.p(at.p), n: w.n(at.n) } : at, piece: chosen, all: box, boxOf: (i) => h.view?.boxOf(i) ?? null,
       made: (i) => { const w = stood[i], b = w && h.view?.boxOf(i, (x, y, z) => w.p([x, y, z])); return w && b ? { box: b, in: w } : null; } };
   };
   const missing = (t: T.Tool, v: T.Values = values): string | null =>
@@ -126,7 +132,7 @@ export function useTools(h: Host) {
       : t.need === "face" && t.id !== "SHELL" && !spots.length ? "Click a face" : t.need === "edge" && !spots.length ? "Click one or more edges"
       : t.id === "SHELL" && !spots.length && !h.sel.length && names.length > 1 ? "Click a face to leave open" : t.need === "part" && !h.sel.length && !chosen && names.length > 1 ? "Choose a part"
         : t.need === "parts" && h.sel.length < 2 ? "Choose two or more parts"
-          : t.also?.(v) && !spots.length ? (t.id === "MIRROR" ? "Click the face or plane to mirror across" : t.also(v) === "edge" ? "Click the edge to follow" : "Click a round face, such as a hole, to go around") : null;
+          : t.also?.(v) && !spots.length ? (t.id === "MIRROR" ? "Click the face or plane to mirror across" : t.id === "SLICE" ? "Click the face or plane to cut along" : t.also(v) === "edge" ? "Click the edge to follow" : "Click a round face, such as a hole, to go around") : null;
 
   // Every change of a value or a pick shows at once, and is only kept with Enter.
   useEffect(() => {
@@ -136,7 +142,7 @@ export function useTools(h: Host) {
       try {
         const r = tool.run(ctx(), values);
         tried.current = true;
-        h.trial(r.src, (e) => setState(e ? { ok: false, text: plainly(e) } : { ok: true, text: "" }));
+        h.trial(r.src, (e, m) => setState(e ? { ok: false, text: plainly(e) } : { ok: true, text: tool.id === "MATE" && m ? left(m.extra.free, r.pick?.[0] ?? "") : "" }));
       } catch (e) { setState({ ok: false, text: (e as Error).message }); }
     }, 60);
     return () => clearTimeout(t);
@@ -177,19 +183,19 @@ export function useTools(h: Host) {
     setValues(v);
     setId(t.id);
   };
-  const recallValues = (t: T.Tool): T.Values => (last.current?.id === t.id ? { ...last.current.values, ...(t.id === "TEXT" ? {} : { t: undefined }) } as T.Values : {});
+  const recallValues = (t: T.Tool): T.Values => (last.current?.id === t.id ? { ...Object.fromEntries(Object.entries(last.current.values).filter(([k]) => k[0] !== "=")), ...(t.id === "TEXT" ? {} : { t: undefined }), ...(t.id === "MATE" && { kind: "auto", way: "" }) } as T.Values : {});
   const repeat = () => { if (last.current) start(last.current.id); };
   /** A line from the command box: a command, or numbers for the one in hand. */
   const typed = (line: string): string | null => {
     const s = line.trim();
     if (!s) { if (tool) apply(); else repeat(); return null; }
-    if (tool && /^[-+.\d]/.test(s)) {
-      const p = T.parse(`${tool.id} ${s}`, h.unit === "in" ? 25.4 : 1);
+    if (tool && (/^[-+.\d(]/.test(s) || Object.hasOwn(sizes, s.match(/^\w+/)?.[0] ?? ""))) {
+      const p = T.parse(`${tool.id} ${s}`, h.unit === "in" ? 25.4 : 1, sizes);
       if (!p) return "That does not fit this command.";
       setValues((v) => ({ ...v, ...p.values }));
       return null;
     }
-    const p = T.parse(s, h.unit === "in" ? 25.4 : 1);
+    const p = T.parse(s, h.unit === "in" ? 25.4 : 1, sizes);
     if (!p) return T.parse(s.split(/\s/)[0]) ? "Those values do not fit that command." : `There is no command "${s.split(/\s/)[0]}". Type a few letters to see what there is.`;
     if (tool) close();
     start(p.id, p.values, p.given);
@@ -215,7 +221,7 @@ export function useTools(h: Host) {
   const removePiece = () => { if (chosen) write(P.without(h.script, chosen.mark), `Deleted ${chosen.mark.label.toLowerCase()}`, false); };
 
   // The arrow that pulls a face, or the handles on a piece.
-  const round = tool?.id === "FILLET" || tool?.id === "CHAMFER", face = tool?.id === "PRESSPULL" || round ? spots.at(-1) : null, d = Number((round ? values.r : values.d) ?? 0);
+  const round = tool?.id === "FILLET" || tool?.id === "CHAMFER", face = tool?.id === "PRESSPULL" || tool?.id === "THICKEN" || round ? spots.at(-1) : null, d = Number((round ? values.r : values.d) ?? 0);
   const out = useMemo(() => (face && h.view ? (round ? h.view.wayOf(face) : face.n) : null), [face, round, h.view]);
   const carried = tool?.id === "MOVEFACE" ? spots.at(-1) ?? null : null, by = JSON.stringify(carried ? [values.x, values.y, values.z].map(Number) : 0);
   useEffect(() => {
@@ -269,13 +275,13 @@ export function useTools(h: Host) {
   };
   const label = chosen ? chosen.mark.label : spots.length ? (spots.length > 1 ? `${spots.length} ${spots.every((s) => s.kind === spots[0].kind) ? `${spots[0].kind}s` : "things"}` : spots[0].kind) : h.sel.length === 1 ? names[h.sel[0]] : h.sel.length ? `${h.sel.length} parts` : null;
 
-  return { aim, setAim, tool, values, setValues, spots, at, setAt, state, missing, start, apply, close, typed, repeat, escape, onSpot, onBox, setSpots, onPiece, onHandle, cycle, carry, chosen, marks, placed, pickPiece, pick: (m: P.Mark | null) => { setBit(m && { id: m.id, nth: 0 }); if (m) { h.setSel([]); hits.current = []; } }, pieceItems, removePiece, write, setWanted, tell, label, names, stood,
+  return { src: h.script, aim, setAim, tool, values, setValues, spots, at, setAt, state, missing, start, apply, close, typed, repeat, escape, onSpot, onBox, setSpots, choose: (i: number) => h.setSel([i]), onPiece, onHandle, cycle, carry, chosen, marks, placed, pickPiece, pick: (m: P.Mark | null) => { setBit(m && { id: m.id, nth: 0 }); if (m) { h.setSel([]); hits.current = []; } }, pieceItems, removePiece, write, setWanted, tell, label, names, stood, sizes, script: h.script,
     /** Tools, pieces, faces and edges have handles of their own. */
     owns: !!tool || aim !== "part" || !!chosen };
 }
 export type Tools = ReturnType<typeof useTools>;
 /** An error from the script, without where in the script it came from. */
-const plainly = (e: string) => cap(e.replace(/^Runtime error: /, "").replace(/ \(line \d+, position \d+\)$/, "").replace(/in call to function .*$/, "").trim());
+const plainly = (e: string) => cap(e.replace(/Variable not found: (\w+)/, "This part is made before $1 has a value in the script. Move that line further up, or type a number").replace(/^Runtime error: /, "").replace(/ \(line \d+, position \d+\)$/, "").replace(/in call to function .*$/, "").trim());
 
 // ---- The ribbon ----
 
@@ -297,56 +303,78 @@ export function Ribbon({ t, locked }: { t: Tools; locked: boolean }) {
 // ---- What the tool in hand wants to know ----
 
 /** A value that applies as it is typed. */
-function Value({ f, value, unit, onSet, onEnter, first }: { f: Exclude<T.Field, { kind: "choice" }>; value: number | string; unit: Unit; onSet: (v: number | string) => void; onEnter: () => void; first: boolean }) {
+function Value({ f, value, sizes, unit, onSet, onBad, onEnter, first }: { f: Exclude<T.Field, { kind: "choice" | "file" }>; value: number | string; sizes: Record<string, number>; unit: Unit; onSet: (v: number | string, text?: string | null) => void; /** Why what is typed is no value, or nothing when it is one. */ onBad: (why: string | null) => void; onEnter: () => void; first: boolean }) {
   const len = f.kind === "len", show = (v: number | string) => (typeof v === "string" ? v : String(+(len ? toUnit(v, unit) : v).toFixed(3)));
-  const [text, setText] = useState(show(value)), input = useRef<HTMLInputElement>(null), own = useRef(value);
-  useEffect(() => { if (own.current !== value) { own.current = value; setText(show(value)); } }, [value]); // eslint-disable-line
+  const [text, setText] = useState(show(value)), [bad, setBad] = useState<string | null>(null), [came, setCame] = useState(false), input = useRef<HTMLInputElement>(null), own = useRef(value);
+  useEffect(() => { if (own.current !== value) { own.current = value; setText(show(value)); setBad(null); setCame(false); } }, [value]); // eslint-disable-line
   useEffect(() => setText(show(value)), [unit]); // eslint-disable-line
   useEffect(() => { if (first) requestAnimationFrame(() => { input.current?.focus(); input.current?.select(); }); }, []); // eslint-disable-line
+  useEffect(() => { onBad(bad); return () => onBad(null); }, [bad]); // eslint-disable-line
   const put = (s: string) => {
     setText(s);
     if (f.kind === "text") { own.current = s; return onSet(s); }
     const n = Number(s.replace(",", "."));
-    if (s.trim() && Number.isFinite(n)) { own.current = len ? fromUnit(n, unit) : n; onSet(own.current); }
+    if (s.trim() && Number.isFinite(n)) { own.current = len ? fromUnit(n, unit) : n; setBad(null); setCame(false); return onSet(own.current); }
+    // Anything else is a sum. While it is half typed, the last value stands.
+    try { const r = sum(s, sizes, len && unit === "in" ? 25.4 : 1); own.current = r.v; setBad(null); setCame(true); onSet(r.v, r.text); } catch (e) { setBad((e as Error).message); setCame(false); }
   };
-  const nudge = (d: number) => { if (f.kind === "text") return; const n = +((Number(text) || 0) + d).toFixed(3); put(String(f.min !== undefined ? Math.max(f.min, n) : n)); };
+  const nudge = (d: number) => { if (f.kind === "text") return; const n = +((Number(text) || Number(show(value)) || 0) + d).toFixed(3); put(String(f.min !== undefined ? Math.max(f.min, n) : n)); };
   return (
-    <label className="axis-field tool-field" data-text={f.kind === "text" || undefined}>
+    <label className="axis-field tool-field" data-text={f.kind === "text" || undefined} data-sum={came || !!bad || undefined} data-bad={!!bad || undefined} title={bad ?? undefined}>
       <b>{f.label}</b>
-      <input ref={input} value={text} inputMode={f.kind === "text" ? "text" : "decimal"} spellCheck={false} aria-label={f.label} onFocus={(e) => e.target.select()} onChange={(e) => put(e.target.value)}
-        onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); onEnter(); } if (f.kind !== "text" && (e.key === "ArrowUp" || e.key === "ArrowDown")) { e.preventDefault(); nudge((e.key === "ArrowUp" ? 1 : -1) * (e.shiftKey ? 10 : e.altKey ? 0.1 : unit === "in" && len ? 0.05 : 1)); } }} />
-      <i>{f.kind === "text" ? "" : "hint" in f && f.hint && Number(value) === 0 ? f.hint : len ? unit : f.kind === "angle" ? "°" : f.kind === "percent" ? "%" : ""}</i>
+      <input ref={input} value={text} inputMode={f.kind === "text" ? "text" : "decimal"} spellCheck={false} aria-label={f.label} aria-invalid={!!bad || undefined} onFocus={(e) => e.target.select()} onChange={(e) => put(e.target.value)}
+        onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); if (!bad) onEnter(); } if (f.kind !== "text" && (e.key === "ArrowUp" || e.key === "ArrowDown")) { e.preventDefault(); nudge((e.key === "ArrowUp" ? 1 : -1) * (e.shiftKey ? 10 : e.altKey ? 0.1 : unit === "in" && len ? 0.05 : 1)); } }} />
+      <i>{f.kind === "text" ? "" : came ? `= ${show(value)}` : "hint" in f && f.hint && Number(value) === 0 ? f.hint : len ? unit : f.kind === "angle" ? "°" : f.kind === "percent" ? "%" : ""}</i>
     </label>
   );
+}
+/** An SVG file, read here and kept in the script as outlines. */
+function FileValue({ f, value, name, onSet }: { f: T.Field; value: string; name: string; onSet: (v: string, name: string) => void }) {
+  const input = useRef<HTMLInputElement>(null), [why, setWhy] = useState<string | null>(null);
+  const read = async (file?: File) => {
+    if (!file) return;
+    try {
+      const d = readSvg(await file.text()), data = JSON.stringify(d.paths);
+      if (data.length > 90_000) throw new Error("That picture has too much detail. Simplify its outlines and try again.");
+      onSet(`${data}, WIDTH`, file.name);
+      setWhy(d.left.length ? `Left out: ${d.left.join(", ")}` : null);
+    } catch (e) { setWhy((e as Error).message); }
+  };
+  return <span className="tool-file"><input ref={input} type="file" accept=".svg,image/svg+xml" hidden onChange={(e) => { void read(e.target.files?.[0]); e.target.value = ""; }} /><Button size="sm" variant="secondary" icon={Icons.open} aria-label={f.label} onClick={() => input.current?.click()}>{value ? name : "Choose an SVG file"}</Button>{why && <small role="status">{why}</small>}</span>;
 }
 
 export function ToolBar({ t, unit }: { t: Tools; unit: Unit }) {
   const x = t.tool!;
   const show = x.show?.(t.values) ?? x.fields.map((f) => f.key), list = show.map((k) => x.fields.find((f) => f.key === k)!).filter(Boolean), why = t.missing(x);
-  const firstNumber = list.find((f) => f.kind !== "choice")?.key;
-  const set = (k: string, v: number | string) => t.setValues((o) => ({ ...o, [k]: v }));
-  const note = why ?? (t.state && !t.state.ok ? t.state.text : x.need === "place" ? (t.at ? "Click elsewhere to move it" : "Click where it goes, or press Enter") : x.id === "FILLET" || x.id === "CHAMFER" ? `${t.spots.length} edge${t.spots.length === 1 ? "" : "s"}. Click more, or drag the arrow` : x.id === "PRESSPULL" || x.id === "MOVEFACE" ? "Drag the arrows, or type how far" : x.id === "HOLE" && t.values.many !== "one" ? "Numbers under Leave out count from the hole you clicked" : x.id === "HOLE" ? `${t.spots.length} hole${t.spots.length === 1 ? "" : "s"}. Click more places for more` : x.about);
+  const [wrongs, setWrongs] = useState<Record<string, string | null>>({}), wrong = Object.values(wrongs).find(Boolean) ?? null;
+  const firstNumber = list.find((f) => f.kind !== "choice")?.key, options = (f: Extract<T.Field, { kind: "choice" }>) => [...f.options, ...(f.more?.(t.script) ?? [])];
+  const set = (k: string, v: number | string, text: string | null = null) => t.setValues((o) => (typeof v === "number" ? T.typed(o, k, { v, text }) : { ...o, [k]: v }));
+  const note = why ?? wrong ?? (t.state && (!t.state.ok || t.state.text) ? cap(t.state.text) : x.need === "place" ? (t.at ? "Click elsewhere to move it" : "Click where it goes, or press Enter") : x.id === "FILLET" || x.id === "CHAMFER" ? `${t.spots.length} edge${t.spots.length === 1 ? "" : "s"}. Click more, or drag the arrow` : x.id === "SHELL" ? (t.spots.length ? `${t.spots.length} face${t.spots.length === 1 ? "" : "s"}. Click more, or one again to let it go` : "Closed all round. Click the faces to leave open") : x.id === "PRESSPULL" || x.id === "MOVEFACE" || x.id === "THICKEN" ? "Drag the arrows, or type how far" : x.id === "HOLE" && t.values.many !== "one" ? "Numbers under Leave out count from the hole you clicked" : x.id === "HOLE" ? `${t.spots.length} hole${t.spots.length === 1 ? "" : "s"}. Click more places for more` : x.about);
+  // The mates these two places could mean, the likely one first.
+  const could = x.id === "MATE" && !why ? offers(t.spots[0], t.spots[1], mated(t.src, t.names[t.spots[0].part] ?? "") && t.spots[0].n.reduce((n, v, k) => n + v * t.spots[1].n[k], 0) > 0.99) : [], now = t.values.kind === "auto" ? could[0]?.id : t.values.kind;
   return (
     <div className="float tool-bar" role="dialog" aria-label={x.label} onKeyDown={(e) => {
       if (e.key === "Escape") { e.stopPropagation(); t.close(); }
       // Enter on a choice keeps the result, as it does in a number.
-      if (e.key === "Enter" && (e.target as HTMLElement).closest(".ui-seg")) { e.preventDefault(); e.stopPropagation(); t.apply(); }
+      if (e.key === "Enter" && (e.target as HTMLElement).closest(".ui-seg")) { e.preventDefault(); e.stopPropagation(); if (!wrong) t.apply(); }
     }}>
-      <header><span className="tool-icon">{Icons[x.icon as "cube"]}</span><b>{x.label}</b><p data-bad={(!why && t.state && !t.state.ok) || undefined} role="status">{note}</p>
-        <Button size="sm" variant="secondary" onClick={() => t.close()}>Cancel</Button><Button size="sm" disabled={!!why || (!!t.state && !t.state.ok)} onClick={t.apply}>Done</Button></header>
+      <header><span className="tool-icon">{Icons[x.icon as "cube"]}</span><b>{x.label}</b><p data-bad={(!why && (!!wrong || (t.state && !t.state.ok))) || undefined} role="status">{note}</p>
+        <Button size="sm" variant="secondary" onClick={() => t.close()}>Cancel</Button><Button size="sm" disabled={!!why || !!wrong || (!!t.state && !t.state.ok)} onClick={t.apply}>Done</Button></header>
+      {could.length > 1 && <div className="offers" role="group" aria-label="Which mate">{could.map((o) => <button key={o.id} aria-pressed={now === o.id} onClick={() => set("kind", o.id)}>{o.label}</button>)}</div>}
       <div className="tool-fields">
         {list.map((f) => f.kind === "choice" ? (
-          f.options.length > 4
-            ? <Select key={f.key} aria-label={f.label} size="sm" value={String(t.values[f.key])} options={f.options.map(([value, label]) => ({ value, label }))} onChange={(v) => set(f.key, v)} />
-            : <SegmentedControl key={f.key} aria-label={f.label} size="sm" value={String(t.values[f.key])} onChange={(v) => set(f.key, v)} options={f.options.map(([value, label]) => ({ value, label }))} />
-        ) : <Value key={`${x.id}${f.key}`} f={f} value={t.values[f.key]} unit={unit} first={f.key === firstNumber && x.need !== "face" && x.need !== "edge" && x.need !== "corner"} onSet={(v) => set(f.key, v)} onEnter={t.apply} />)}
+          options(f).length > 4
+            ? <Select key={f.key} aria-label={f.label} size="sm" value={String(t.values[f.key])} options={options(f).map(([value, label]) => ({ value, label }))} onChange={(v) => set(f.key, v)} />
+            : <SegmentedControl key={f.key} aria-label={f.label} size="sm" value={String(t.values[f.key])} onChange={(v) => set(f.key, v)} options={options(f).map(([value, label]) => ({ value, label }))} />
+        ) : f.kind === "file" ? <FileValue key={f.key} f={f} value={String(t.values[f.key] ?? "")} name={String(t.values.fileName ?? "Another file")} onSet={(v, name) => t.setValues((o) => ({ ...o, [f.key]: v, fileName: name }))} />
+          : <Value key={`${x.id}${f.key}`} f={f} value={t.values[f.key]} sizes={t.sizes} unit={unit} first={f.key === firstNumber && x.need !== "face" && x.need !== "edge" && x.need !== "corner"} onSet={(v, text) => set(f.key, v, text)} onBad={(w) => setWrongs((o) => ((o[f.key] ?? null) === w ? o : { ...o, [f.key]: w }))} onEnter={() => { if (!wrong) t.apply(); }} />)}
       </div>
     </div>
   );
 }
 
 /** What is chosen when it is a face, an edge or a piece, and what can be done with it. */
-export function ChosenBar({ t, unit, handle, setHandle, onAsk, drag, view, onCut }: { t: Tools; unit: Unit; handle: Handle; setHandle: (h: Handle) => void; onAsk: () => void; drag: V3 | null; view: Viewport | null; /** Cuts the view open at the chosen face. */ onCut: () => void }) {
+export function ChosenBar({ t, unit, handle, setHandle, onAsk, drag, view, onCut, model }: { t: Tools; unit: Unit; model: ModelInfo | null; handle: Handle; setHandle: (h: Handle) => void; onAsk: () => void; drag: V3 | null; view: Viewport | null; /** Cuts the view open at the chosen face. */ onCut: () => void }) {
   if (t.chosen) {
     const { mark, placed } = t.chosen, many = t.placed.filter((p) => p.id === mark.id).length, k = handle === "pull" ? "move" : handle;
     const mid = placed.min.map((v, i) => (v + placed.max[i]) / 2);
@@ -361,37 +389,47 @@ export function ChosenBar({ t, unit, handle, setHandle, onAsk, drag, view, onCut
       </div>
     );
   }
-  return <SpotBar t={t} unit={unit} onAsk={onAsk} view={view} onCut={onCut} />;
+  return <SpotBar t={t} unit={unit} onAsk={onAsk} view={view} onCut={onCut} model={model} />;
 }
 
-const DO: Record<Spot["kind"], [string[], string[]]> = { face: [["PRESSPULL", "HOLE"], ["SHELL", "MOVEFACE", "DRAFT", "MATE", "PLANE"]], edge: [["FILLET", "CHAMFER"], ["AXIS"]], corner: [[], ["RIB"]] };
+const DO: Record<Spot["kind"] | "round", [string[], string[]]> = { face: [["PRESSPULL", "HOLE"], ["SHELL", "WRAP", "FILLHOLES", "THICKEN", "DELETEFACE", "MOVEFACE", "DRAFT", "LOFT", "MATE", "PLANE"]], round: [["PRESSPULL", "THREAD"], ["HOLE", "WRAP", "THICKEN", "DELETEFACE", "MOVEFACE", "MATE"]], edge: [["FILLET", "CHAMFER"], ["SWEEP", "AXIS"]], corner: [[], ["RIB"]] };
 /** Faces, edges and corners in hand: what they measure, what each one is, and what to do with them. */
-function SpotBar({ t, unit, onAsk, view, onCut }: { t: Tools; unit: Unit; onAsk: () => void; view: Viewport | null; onCut: () => void }) {
+function SpotBar({ t, unit, onAsk, view, onCut, model }: { t: Tools; unit: Unit; onAsk: () => void; view: Viewport | null; onCut: () => void; model: ModelInfo | null }) {
   const [open, setOpen] = useState(false), s = t.spots, two = s.length === 2, kind = s.every((x) => x.kind === s[0].kind) ? s[0].kind : null, refs = s.some((x) => x.part < 0);
-  const told = useMemo(() => facts(s), [s]);
-  useEffect(() => { if (!view) return; const c = two ? closest(s[0], s[1]) : null; view.showGap(c && c.d > 0.005 ? [c.from, c.to] : null); return () => view.showGap(null); }, [s, two, view]);
+  const [asked, setAsked] = useState<{ of: Spot[]; told: Told[] } | null>(null), now = asked?.of === s ? asked.told : null;
+  // The mesh answers at once, the exact shape as soon as it is made.
+  useEffect(() => {
+    if (!model || !s.some((x) => model.parts[x.part]?.exact || model.parts[x.part]?.lost)) return;
+    let on = true;
+    truths(s, model).catch((e) => s.map(() => ({ why: String(e instanceof Error ? e.message : e) }))).then((l) => on && setAsked({ of: s, told: l }));
+    return () => { on = false; };
+  }, [s, model]);
+  const truth = useMemo(() => now?.map(known) ?? [], [now]), told = useMemo(() => facts(s, truth), [s, truth]), from = model ? source(now, s, model) : "";
+  useEffect(() => { if (!view) return; const m = two ? closest(s[0], s[1]) : null, c = m && truth[0] && truth[1] ? settle(m.from, m.to, s[0], s[1], truth[0], truth[1]) ?? m : m; view.showGap(c && c.d > 0.005 ? [c.from, c.to] : null); return () => view.showGap(null); }, [s, two, view, truth]);
   useEffect(() => () => view?.lightSpot(null), [view]);
   const say = (f: Fact) => `${f.about ? "about " : ""}${f.unit === "°" ? `${f.value.toFixed(1)}°` : f.unit === "mm²" ? (unit === "in" ? `${(f.value / 645.16).toFixed(3)} in²` : `${f.value.toFixed(1)} mm²`) : length(f.value, unit)}`;
   const go = (id: string) => { const x = T.toolOf(id)!; return { label: x.label, icon: Icons[x.icon as "cube"], onSelect: () => t.start(id) }; };
+  const does = kind === "face" && s.every((x) => !x.flat) ? "round" : kind;
   const flat = kind === "face" && s.at(-1)!.flat ? s.at(-1)! : null, names = { face: "Faces", edge: "Edges", corner: "Corners" };
   const what = (x: Spot) => (x.part < 0 ? x.key.slice(1) : x.kind === "face" ? (x.flat ? "Flat face" : "Curved face") : x.kind === "edge" ? "Edge" : "Corner");
   const more: DropdownMenuItem[] = [
-    ...(kind && !refs ? DO[kind][1].map(go) : flat ? [go("MATE")] : []),
+    ...(does && !refs ? DO[does][1].map(go) : flat ? [go("MATE")] : []),
     ...(kind === "face" && !refs ? [{ label: "Choose its edges", icon: Icons.edge, divider: true, onSelect: () => { const l = s.flatMap((x) => view?.edgesOf(x) ?? []); t.setAim("edge"); t.setSpots(l); } }] : []),
     ...(flat ? [{ label: "Look straight at it", icon: Icons.eye, divider: refs, onSelect: () => view?.view(flat.n) }, { label: "Cut the view here", icon: Icons.cut, onSelect: onCut }] : []),
     { label: "Choose nothing", divider: true, shortcut: "Esc", onSelect: () => t.setSpots([]) },
   ];
   return (
     <div className="float part-bar" role="toolbar" aria-label={s.length === 1 ? `Chosen ${s[0].kind}` : "Chosen"}>
-      <div className="part-bar-top"><dl className="spot-facts">{told.length ? told.map((f) => <div key={f.label}><dt>{f.label}</dt><dd>{say(f)}</dd></div>) : s.length === 1 ? s[0].p.map((v, k) => <div key={k}><dt>{"XYZ"[k]}</dt><dd>{length(v, unit)}</dd></div>) : <div><dt>Chosen</dt><dd>{s.length} {kind ? names[kind].toLowerCase() : "things"}</dd></div>}</dl>
-        {kind && !refs && DO[kind][0].map((id) => { const x = T.toolOf(id)!; return <Button key={id} size="sm" variant="secondary" icon={Icons[x.icon as "cube"]} onClick={() => t.start(id)}>{x.label}</Button>; })}
+      <div className="part-bar-top"><dl className="spot-facts">{told.length ? told.map((f) => <div key={f.label}><dt>{f.label}</dt><dd>{say(f)}</dd></div>) : s.length === 1 ? (truth[0]?.at ?? s[0].p).map((v, k) => <div key={k}><dt>{"XYZ"[k]}</dt><dd>{length(v, unit)}</dd></div>) : <div><dt>Chosen</dt><dd>{s.length} {kind ? names[kind].toLowerCase() : "things"}</dd></div>}</dl>
+        {does && !refs && DO[does][0].map((id) => { const x = T.toolOf(id)!; return <Button key={id} size="sm" variant="secondary" icon={Icons[x.icon as "cube"]} onClick={() => t.start(id)}>{x.label}</Button>; })}
         <Tooltip content="Ask the agent about it"><IconButton icon={Icons.spark} label="Ask the agent about it" size="sm" onClick={onAsk} /></Tooltip>
         <DropdownMenu aria-label="More to do" side="top" align="end" width={220} items={more} trigger={({ toggle, triggerProps }) => <IconButton icon={Icons.more} label="More to do" size="sm" {...triggerProps} onClick={toggle} />} />
       </div>
-      {s.length === 1 ? <p className="part-bar-note">⇧‑click another to measure between them, or ⇧‑drag a box around many.</p>
+      {from && s.length > 1 && <p className="part-bar-note">{from}</p>}
+      {s.length === 1 ? <p className="part-bar-note">{from && `${from} `}⇧‑click another to measure between them, or ⇧‑drag a box around many.</p>
         : <button className="picks-head" aria-expanded={open} onClick={() => setOpen(!open)}><i>{Icons.down}</i>{s.length} chosen{s.length === 2 && t.names.length > 1 && s[0].part !== s[1].part && s.every((x) => x.part >= 0) ? `, on ${t.names[s[0].part]} and ${t.names[s[1].part]}` : ""}</button>}
       {open && s.length > 1 && <ul className="picks" aria-label="What is chosen" onPointerLeave={() => view?.lightSpot(null)}>{s.slice(0, 200).map((x, i) => (
-        <li key={x.key} onPointerEnter={() => view?.lightSpot(x)}><i>{Icons[x.kind]}</i><span>{what(x)}</span><small>{[t.names.length > 1 && x.part >= 0 ? t.names[x.part] : "", s.length <= 40 && x.part >= 0 ? facts([x]).filter((f) => f.label !== "Radius").slice(0, 2).map(say).join(", ") : ""].filter(Boolean).join(" · ")}</small>
+        <li key={x.key} onPointerEnter={() => view?.lightSpot(x)}><i>{Icons[x.kind]}</i><span>{what(x)}</span><small>{[t.names.length > 1 && x.part >= 0 ? t.names[x.part] : "", s.length <= 40 && x.part >= 0 ? facts([x], [truth[i] ?? null]).filter((f) => !f.label.startsWith("Radius")).slice(0, 2).map(say).join(", ") : ""].filter(Boolean).join(" · ")}</small>
           <IconButton icon={Icons.close} label={`Let go of ${what(x).toLowerCase()} ${i + 1}`} size="sm" onClick={() => { view?.lightSpot(null); t.setSpots((l) => l.filter((y) => y.key !== x.key)); }} /></li>
       ))}</ul>}
     </div>

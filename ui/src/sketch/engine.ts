@@ -51,6 +51,8 @@ export class Sketcher {
   aimed: Aim | null = null;
   /** The edges of the part, seen from here. */
   edges: Edge[] = [];
+  /** Where the part crosses the plane of the sketch. */
+  cuts: Edge[] = [];
   /** How near the pointer has to be, as last asked. */
   tol = 1;
   version = 0;

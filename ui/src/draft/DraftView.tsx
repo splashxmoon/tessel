@@ -1,4 +1,5 @@
-import { useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState } from "react";
+import { type CSSProperties, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState } from "react";
+import { Button } from "@/components/ui/button";
 import { DropdownMenu } from "@/components/ui/dropdown-menu";
 import { IconButton } from "@/components/ui/icon-button";
 import { Tooltip } from "@/components/ui/tooltip";
@@ -8,6 +9,7 @@ import { PrintDialog, StyleDialog, type Print } from "./Dialogs";
 import * as G from "./geom.ts";
 import type { Ent, P, Shape } from "./geom.ts";
 import { setSheet } from "./more.ts";
+import { MakeDialog, store, TitleDialog } from "./MakeDialogs";
 import { mark, paper, put, scene, toScreen, toWorld, type Eye } from "./paint.ts";
 import { RIBBON } from "./ribbon.ts";
 import { RibbonBar } from "@/components/RibbonBar";
@@ -39,7 +41,7 @@ function Choice({ of: o, plain }: { of: string; plain: boolean }) {
 export function DraftView({ engine, ghost, dark, inset, onSave, onOpen, onNew, onPdf, onSolid, onViews, say }: DraftProps) {
   const [, redraw] = useReducer((n: number) => n + 1, 0);
   const canvas = useRef<HTMLCanvasElement>(null), tip = useRef<HTMLDivElement>(null), coords = useRef<HTMLSpanElement>(null), input = useRef<HTMLInputElement & HTMLTextAreaElement>(null), logBox = useRef<HTMLDivElement>(null);
-  const [text, setText] = useState(""), [picked, setPicked] = useState(0), [print, setPrint] = useState<Print | null>(null), [styles, setStyles] = useState(false), [tall, setTall] = useState(false), [snaps, setSnaps] = useState<P | null>(null);
+  const [text, setText] = useState(""), [picked, setPicked] = useState(0), [print, setPrint] = useState<Print | null>(null), [styles, setStyles] = useState(false), [making, setMaking] = useState(false), [titling, setTitling] = useState(false), [tall, setTall] = useState(false), [snaps, setSnaps] = useState<P | null>(null);
   const s = useRef({ view: { x: 0, y: 0, k: 4 } as View, back: [] as View[], views: new Map<number, View>(), tab: -1, raw: [0, 0] as P, px: [0, 0] as P, on: false, drag: null as Drag | null, grip: null as { x: number; y: number; moved: boolean } | null, hot: [] as { id: number; i: number }[], held: null as Port | null, area: false, hover: undefined as Ent | undefined, aim: null as ReturnType<Engine["aim"]> | null, frame: 0, fitted: false, history: [] as string[], past: -1, dark, inset, ghost, W: 0, H: 0,
     /** The board without anything that follows the pointer, and how long it took to draw. */
     base: null as HTMLCanvasElement | null, key: "", at: { x: 0, y: 0, k: 1 } as View, rest: "", cost: 0, stirred: 0, later: 0, wheel: { at: 0, mouse: false }, middle: 0, pinch: 0 });
@@ -222,11 +224,12 @@ export function DraftView({ engine, ghost, dark, inset, onSave, onOpen, onNew, o
 
   const live = useRef({ onSave, onOpen, onNew, onSolid, onViews }); live.current = { onSave, onOpen, onNew, onSolid, onViews };
   const send = (raw: string) => { const t = raw.trim(); if (t) { c.history = [...c.history.filter((h) => h !== t), t].slice(-50); } c.past = -1; setText(""); setPicked(0); engine.type(raw); after(); };
-  const run = (name: string) => { setText(""); c.area = false; engine.start(name); input.current?.focus({ preventScroll: true }); };
+  const run = (name: string) => { if (name === "MAKEDRAWING" && !engine.ask) { setText(""); setMaking(true); return; } setText(""); c.area = false; engine.start(name); input.current?.focus({ preventScroll: true }); };
   useLayoutEffect(() => {
     const el = canvas.current!, resize = () => { const w = el.clientWidth, h = el.clientHeight, r = devicePixelRatio || 1; if (!w || !h) return; c.W = w; c.H = h; setWide(w); el.width = w * r; el.height = h * r; if (!c.fitted) { c.fitted = true; c.tab = engine.tab; fit(); c.back = []; } draw(); };
     const seen = new ResizeObserver(resize); seen.observe(el); resize();
     engine.shell = {
+      store,
       zoom: (how) => { if (how === "extents") fit(); else if (how === "previous") { const v = c.back.pop(); if (v) look(v); } else if (how === "in" || how === "out") zoom(how === "in" ? 1.6 : 1 / 1.6); else if (typeof how === "number") zoom(how); else if ("by" in how) look({ ...c.view, x: c.view.x - how.by[0], y: c.view.y - how.by[1] }); else fit(G.boxOf([how.a, how.b])); },
       action: (n) => { if (n === "PLOT") setPrint({ what: engine.tab >= 0 ? "sheet" : "all" }); if (n === "DIMSTYLE") setStyles(true); if (n === "DXFOUT") live.current.onSave(); if (n === "DXFIN") live.current.onOpen(); if (n === "NEW") live.current.onNew(); if (n === "FLATSHOT") live.current.onViews(); },
       // The 3D side works in millimetres.
@@ -293,7 +296,9 @@ export function DraftView({ engine, ghost, dark, inset, onSave, onOpen, onNew, o
           items={[["", buttons] as [string, string[]], ...more].flatMap(([, names], i) => names.map((n, j) => ({ label: COMMANDS[n][0], icon: ART[n], shortcut: shortest(n), divider: i > 0 && j === 0, onSelect: () => run(n) })))} />)}</div></div>}
       </RibbonBar>
 
-      <aside className="panel side" aria-label="Layers and properties"><div className="panel-body"><Side engine={engine} run={run} onStyles={() => setStyles(true)} /></div></aside>
+      {!doc.ents.length && !doc.sheets.length && !doc.edit && !ask && !ghost && <div className="draft-empty" style={{ "--from": `${inset.left}px`, "--to": `${inset.right}px` } as CSSProperties} role="group" aria-label="Start a drawing"><h3>Draw this model for the workshop</h3><p>Views, sizes, sections and a title block, joined to the 3D model.</p><div><Button icon={ART.MAKEDRAWING} onClick={() => { engine.start("MAKEDRAWING"); engine.type("Make"); after(); }}>Make a drawing</Button><Button variant="secondary" onClick={() => setMaking(true)}>Choose how</Button></div><p>Or draw by hand with the tools above.</p></div>}
+
+      <aside className="panel side draft-panel" aria-label="Layers and properties"><div className="panel-body"><Side engine={engine} run={run} onStyles={() => setStyles(true)} onTitle={() => setTitling(true)} /></div></aside>
 
       <div className="console" ref={consoleBox}>
         {found.length > 0 && <ul className="suggest" role="listbox" aria-label="Commands">{found.map((f, i) => <li key={f.name} role="option" aria-selected={i === picked} onPointerDown={(e) => { e.preventDefault(); run(f.name); }}><b>{f.name}</b><span>{f.about}</span>{f.short && <kbd>{f.short}</kbd>}</li>)}</ul>}
@@ -319,6 +324,8 @@ export function DraftView({ engine, ghost, dark, inset, onSave, onOpen, onNew, o
 
       {snaps && <div className="draft-snaps" role="menu" aria-label="Snap to" style={{ left: Math.min(snaps[0], innerWidth - 180), top: Math.min(snaps[1], innerHeight - 400) }}>{SNAPS.map(([n, w]) => <button key={n} role="menuitem" onClick={() => { setSnaps(null); engine.type(w); track(); input.current?.focus(); }}>{n}<kbd>{w}</kbd></button>)}</div>}
       <PrintDialog engine={engine} print={print} setPrint={setPrint} onPdf={onPdf} say={say} onArea={() => { setPrint(null); if (engine.tab >= 0) turn(-1); c.area = true; }} />
+      {making && <MakeDialog engine={engine} open onClose={() => setMaking(false)} onGo={() => { c.area = false; }} />}
+      {titling && <TitleDialog engine={engine} open onClose={() => setTitling(false)} say={say} />}
       <StyleDialog engine={engine} open={styles} onClose={() => setStyles(false)} say={say} />
     </>
   );

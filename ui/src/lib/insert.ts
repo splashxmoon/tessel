@@ -8,12 +8,14 @@ import { names, renamePart } from "./history.ts";
 export type Inserted = { src: string; parts: string[]; /** What did not come along. */ left: string[] } | { why: string };
 const id = (s: string) => s.toLowerCase().replace(/[^a-z0-9]+/g, "_").replace(/^_+|_+$/g, "").replace(/^(?=\d)/, "n") || "part";
 
-/** `move` is where to put it, for a model without mates or joints, which know their own places. */
-export function insert(src: string, here: string[], other: string, called: string, move: E.V3): Inserted {
+/** `move` is where to put it, for a model without mates or joints, which know their own places. `from` is a line that
+ *  says which file it came from, `as` the name its function has already. */
+export function insert(src: string, here: string[], other: string, called: string, move: E.V3, from = "", as?: string): Inserted {
   const left: string[] = [], taken = [...here], parts: string[] = [];
   let base = id(called), s = other.replace(/\r/g, "");
   if (/\binsert_\w+\s*\(\s*PI\b/.test(s) && new RegExp(`\\binsert_${base}\\b`).test(s)) base += "_2";
   for (let n = 2; new RegExp(`\\binsert_${base}\\b`).test(src); n++) base = `${id(called)}_${n}`;
+  if (as) base = as;
   const plain = called.toLowerCase().replace(/[^a-z0-9 ]+/g, " ").trim() || "part", front = (n: string) => `${base.replace(/_/g, " ")} ${n}`;
   if (/^\s*import\b/m.test(s)) return { why: "That model takes in files of its own, so it cannot be put into another." };
   const drop = (re: RegExp, what: string) => { for (const st of E.statements(s).filter((x) => re.test(x.text)).reverse()) { s = s.slice(0, st.start) + s.slice(st.end); if (!left.includes(what)) left.push(what); } };
@@ -39,7 +41,7 @@ export function insert(src: string, here: string[], other: string, called: strin
   for (const st of [...own].reverse()) { fns = `${st.text}\n${fns}`; s = s.slice(0, st.start) + s.slice(st.end).replace(/^[ \t]*\n/, ""); }
   const rename = (t: string) => { let r = t; for (const x of names(t).filter((n) => (n.called || /fn\s+$/.test(t.slice(0, n.at))) && called2.includes(n.name)).reverse()) r = `${r.slice(0, x.at)}${base}_${x.name}${r.slice(x.at + x.name.length)}`; return r; };
   s = rename(s); fns = rename(fns);
-  const body = s.trim().split("\n").map((l) => (l ? `  ${l}` : l)).join("\n"), fn = `// Inserted: ${called}\n${fns}fn insert_${base}(PI) {\n${body}\n}\n`;
+  const body = s.trim().split("\n").map((l) => (l ? `  ${l}` : l)).join("\n"), fn = `// Inserted: ${called}\n${from}${fns}fn insert_${base}(PI) {\n${body}\n}\n`;
   if (!bare) return { src: E.append(src, `${fn}insert_${base}(PI);`), parts, left };
   const name = E.fresh(plain, taken), r = E.addPart(E.append(src, fn.trimEnd()), here, name, shift ? `insert_${base}(PI).move(${E.list3(move)})` : `insert_${base}(PI)`);
   return { src: r.src, parts: [...parts, r.name], left };

@@ -5,12 +5,14 @@
 mod cut;
 pub(crate) mod fit;
 mod hide;
+mod letters;
 mod pins;
-mod table;
+pub mod table;
 mod vec;
 
 pub use cut::{Cut, area};
 pub use fit::{P2, Shape};
+pub use letters::letters;
 pub use table::{Hole, Row, parts};
 
 use crate::inspect::{Round, rounds};

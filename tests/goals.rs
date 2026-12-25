@@ -336,3 +336,87 @@ fn the_example_in_the_guide_builds_and_meets_its_goals() {
         "{l:?}"
     );
 }
+
+#[test]
+fn walls_and_prices_are_measured_at_once() {
+    // A tube with a wall of 2 mm, and a block of 10 cm3.
+    let m = model(
+        r#"part("tube", cylinder(10, 40) - cylinder(8, 60).move(0, 0, -10));
+        part("block", box(20, 20, 25).move(50, 0, 0)); made_of("block", "PETG"); made_of("tube", "PLA");
+        goal("wall >= 1.5 mm"); goal("wall >= 3 mm"); goal("wall >= 3 mm", #{ part: "block" });
+        goal("cost < $1", #{ part: "block" }); goal("cost < 0.25 USD", #{ part: "block" }); goal("cost < 0.1 $", #{ part: "block" });"#,
+    );
+    let l = Checks::default().list(&m, "PLA");
+    println!("{}", goals::told(&l, true));
+    use Standing::*;
+    assert_eq!(stands(&l), [Pass, Fail, Pass, Pass, Pass, Fail]);
+    assert!(
+        l[0].figure.starts_with('2') || l[0].figure.starts_with("1.9"),
+        "{l:?}"
+    );
+    assert!(l[1].why.contains("in tube"), "{l:?}");
+    // 12.7 g at 12 to 26 dollars a kilogram, so 22 cents is not sure to be
+    // under 25.
+    assert_eq!(
+        (l[3].limit.as_str(), l[3].close),
+        ("Material costs under $1", false)
+    );
+    assert!(l[3].figure.starts_with("$0.22") && l[4].close, "{l:?}");
+    assert!(l[3].notes.iter().any(|n| n.contains("Only the material")));
+}
+
+#[test]
+fn a_ringing_margin_looks_at_every_speed_it_found() {
+    // The bar rings first at 0.1615 h / L^2 sqrt(E / rho) = 816 Hz.
+    let m = model(&bar(
+        r#"let near = held; near.avoid = 800; let far = held; far.avoid = [50, 100];
+        let past = held; past.avoid = 900000;
+        goal("ringing margin >= 20 %", near); goal("ringing margin >= 20 %", far); goal("ringing margin >= 20 %", past);"#,
+    ));
+    let l = run(&Checks::default(), &m);
+    use Standing::*;
+    assert_eq!(stands(&l), [Fail, Pass, Unknown], "{l:?}");
+    assert_eq!(
+        l[1].title,
+        "Rings away from 50 and 100 Hz by at least 20 %, bar"
+    );
+    assert!(l[1].why.contains("nearest to 100 Hz"), "{l:?}");
+    assert!(l[2].why.contains("not known"), "{l:?}");
+}
+
+#[test]
+fn the_wind_tunnel_answers_a_goal_and_says_how_far_to_trust_it() {
+    let m = model(
+        r#"let wind = #{ speed: 0.1, cells: 16 };
+        goal("drag < 0.001 N", wind); goal("drag < 0.000001 N", wind); goal("lift < 5 N", wind); sphere(20)"#,
+    );
+    let c = Checks::default();
+    let l = run(&c, &m);
+    use Standing::*;
+    // One run for all three. Its lift was only held against wings.
+    assert_eq!(c.poll()["rev"], 2);
+    assert_eq!(l[1].state, Fail, "{l:?}");
+    assert!(l[0].state == Pass && !l[0].close, "{l:?}");
+    assert!(l[2].state != Pass || l[2].close, "{l:?}");
+    assert!(
+        l[0].notes
+            .iter()
+            .any(|n| n.contains("How far to trust this"))
+    );
+    for (goal, why) in [
+        (r#"goal("drag < 1 N");"#, "speed"),
+        (r#"goal("drag < 1 N", #{ speed: 0 });"#, "above nought"),
+        (
+            r#"goal("drag < 1 N", #{ speed: 5, direction: "x" });"#,
+            "one of +x",
+        ),
+        (
+            r#"goal("ringing margin >= 20 %", #{ holds: ["Floor"] });"#,
+            "avoid",
+        ),
+        (r#"goal("cost > $5");"#, "wrong way round"),
+    ] {
+        let e = refused(&format!("{goal} box(5, 5, 5)"));
+        assert!(e.contains(why), "{e}");
+    }
+}

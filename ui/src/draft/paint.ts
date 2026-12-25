@@ -1,5 +1,5 @@
 /** Drawing the board on a canvas. Shapes are traced once for each zoom step and kept. */
-import { LTYPES, type Engine } from "./commands.ts";
+import { LTYPES, UNIT_MM, type Engine } from "./commands.ts";
 import * as G from "./geom.ts";
 import type { Ent, P } from "./geom.ts";
 import { frame, portBox, size, type Port } from "./sheet.ts";
@@ -28,7 +28,8 @@ const shade = (h: string, dark: boolean) => { const key = h + dark; let t = tone
 
 export function put(g: CanvasRenderingContext2D, E: Engine, e: Ent, v: Eye, o: Pen) {
   const D = E.doc, layer = E.layerOf(e), r = devicePixelRatio || 1; g.globalAlpha = o.alpha ?? 1;
-  const weight = (lw: number) => (o.mm ? Math.max(0.6, lw * o.mm) : Math.max(1, Math.round(lw * 5 * r) / r)) + (o.wide ?? 0);
+  // Heavy lines get lighter from afar, so that small views stay open.
+  const weight = (lw: number) => (o.mm ? Math.max(0.6, lw * o.mm) : Math.max(1, Math.round(lw * Math.min(5, Math.max(2.6, 1.6 * v.k * UNIT_MM[D.units.unit])) * r) / r)) + (o.wide ?? 0);
   if (e.t === "xline") {
     const u = G.unit(G.sub(e.b, e.a)), t = G.dot(G.sub([v.x, v.y], e.a), u), z = 5000 / v.k, a = toScreen(v, G.add(e.a, G.mul(u, e.ray ? Math.max(0, t - z) : t - z))), b = toScreen(v, G.add(e.a, G.mul(u, Math.max(e.ray ? 0 : -Infinity, t + z))));
     g.globalAlpha *= 0.6; g.strokeStyle = o.color ?? shade(e.color ?? layer.color, o.dark); g.lineWidth = o.wide ?? 1; g.beginPath(); g.moveTo(...a); g.lineTo(...b); g.stroke(); g.globalAlpha = 1; return;
@@ -54,6 +55,9 @@ export function words(g: CanvasRenderingContext2D, t: G.Words, v: Eye, color: st
 export function scene(g: CanvasRenderingContext2D, E: Engine, v: Eye, see: G.Box, o: Pen & { chosen?: string }) {
   for (const e of E.doc.ents) if (E.visible(e) && (e.t === "xline" || G.boxHit(E.box(e), see))) { if (o.chosen && E.sel.has(e.id)) put(g, E, e, v, { ...o, color: o.chosen, ...(e.t === "hatch" ? { alpha: 0.6 } : { wide: 1 }) }); else put(g, E, e, v, o); }
 }
+const pictures = new Map<string, HTMLImageElement>();
+/** A picture once it is read; until then nothing, and a call when it is. */
+function picture(jpeg: string, ready: () => void): HTMLImageElement | null { let im = pictures.get(jpeg); if (!im) { im = new Image(); im.onload = ready; im.src = `data:image/jpeg;base64,${jpeg}`; pictures.set(jpeg, im); } return im.complete && im.naturalWidth ? im : null; }
 /** A sheet of paper with its views. `held` stands in for the view being moved. */
 export function paper(g: CanvasRenderingContext2D, E: Engine, v: Eye, held: Port | null) {
   const s = E.doc.sheets[E.tab]; if (!s) return; const [W, H] = size(s), at = (x: number, y: number) => toScreen(v, [x, y]), a = at(0, H);
@@ -62,7 +66,7 @@ export function paper(g: CanvasRenderingContext2D, E: Engine, v: Eye, held: Port
     const p = i === E.port && held ? held : q, b = portBox(p), c = at(b[0], b[3]), m = at(p.x + p.w / 2, p.y + p.h / 2), hw = p.w / 2 / p.k, hh = p.h / 2 / p.k; g.save(); g.beginPath(); g.rect(c[0], c[1], p.w * v.k, p.h * v.k); g.clip();
     scene(g, E, { x: p.at[0], y: p.at[1], k: p.k * v.k, ox: m[0], oy: m[1] }, [p.at[0] - hw, p.at[1] - hh, p.at[0] + hw, p.at[1] + hh], { dark: false, mm: v.k }); g.restore();
   });
-  const f = frame(s, E.doc), line = (l: P[], w: number) => { g.lineWidth = Math.max(0.7, w * v.k); g.beginPath(); l.forEach((p, i) => { const q = toScreen(v, p); if (i) g.lineTo(...q); else g.moveTo(...q); }); g.stroke(); }; g.strokeStyle = "#1d1f26"; g.lineJoin = "miter"; g.lineCap = "square"; f.thick.forEach((l) => line(l, 0.5)); f.thin.forEach((l) => line(l, 0.25)); f.words.forEach((t) => t.h * v.k > 1.5 && words(g, t, v, "#1d1f26"));
+  const f = frame(s, E.doc), line = (l: P[], w: number) => { g.lineWidth = Math.max(0.7, w * v.k); g.beginPath(); l.forEach((p, i) => { const q = toScreen(v, p); if (i) g.lineTo(...q); else g.moveTo(...q); }); g.stroke(); }; g.strokeStyle = "#1d1f26"; g.lineJoin = "miter"; g.lineCap = "square"; f.thick.forEach((l) => line(l, 0.5)); f.thin.forEach((l) => line(l, 0.25)); f.images.forEach((q) => { const im = picture(q.logo.jpeg, () => E.changed()), c = at(q.at[0], q.at[1] + q.h); if (im) g.drawImage(im, c[0], c[1], q.w * v.k, q.h * v.k); }); f.words.forEach((t) => t.h * v.k > 1.5 && words(g, t, v, "#1d1f26"));
 }
 /** The sign for a snap. */
 export function mark(g: CanvasRenderingContext2D, m: string, X: number, Y: number) {

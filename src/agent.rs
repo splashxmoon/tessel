@@ -122,6 +122,19 @@ pub enum Who {
     Reviewer,
 }
 
+/// How much the agent does by itself. The person chooses it for each message.
+#[derive(Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, Debug)]
+#[serde(rename_all = "lowercase")]
+pub enum Level {
+    /// Answers and tests. Its scripts are never built and never leave here.
+    Advise,
+    /// Its model is offered, change by change.
+    #[default]
+    Suggest,
+    /// Its model goes in as it is made.
+    Do,
+}
+
 pub enum Event {
     Status(String),
     /// What it is doing within the status ("Planning it · thinking"), and for how long ("2:14 · 3.2k tokens").
@@ -174,6 +187,10 @@ pub trait Workshop: Sync {
     /// What a shop would say of the last built model, as asked for in JSON.
     fn making(&self, _ask: &str) -> Result<String, String> {
         Err("How it is made cannot be checked here.".into())
+    }
+    /// How the last built model goes together, as asked for in JSON.
+    fn assembly(&self, _ask: &str) -> Result<String, String> {
+        Err("Assemblies cannot be checked here.".into())
     }
     /// Try many versions of a script, as asked for in JSON.
     fn explore(&self, _script: &str, _ask: &str) -> Result<String, String> {
@@ -236,6 +253,9 @@ pub struct Job<'a> {
     pub effort: &'a str,
     pub request: &'a str,
     pub script: &'a str,
+    pub level: Level,
+    /// Its last suggestion in this chat, when the person has not taken it yet.
+    pub offer: Option<&'a str>,
     /// The drawing in words, when the request is about a drawing.
     pub drawing: Option<&'a str>,
     /// Earlier turns of this chat.
@@ -835,7 +855,8 @@ const TESTS: &[Test] = &[
         how: r#"Check the goals of the last model that built, which are the goal(...) lines in its script (see GOALS in the language): one sentence, then a ```goals block with {} for all of them, or {"only": [2, 3]} for some by their number. Every test they need is run once, from seconds to some minutes. You get PASS, FAIL or UNKNOWN for each, with the figure and how close it is to the limit. Sizes and weights are told after every build without asking."#,
         trust: "- Goals are how the person and you agree on what done means. Before you model, turn every limit in the request that Tessel can check into a goal() line: a load to hold, a bend, a weight, a size to fit in, a temperature, a ringing speed, no collisions. Use the request's own numbers, never easier ones, and give the title in the person's words. 50 kg is 490 N. When a limit has no number, such as \"stiff\", choose one and say so. For a load without a safety factor use safety >= 2, or 3 for a print. Leave out goals nobody asked for or needs.
 - Goals that were in the script when you started belong to the person. Keep every one as it is while you change the shape: change the design to meet the goal, never the goal to fit the design. If one cannot be met or must change, say which and why in your finish; Tessel tells the person as well. When a part changes size, move the holds and loads of its goals with it, best by writing them with the same variables.
-- Run ```goals after the last change and before you finish. UNKNOWN, STALE and NOT CHECKED are not passes: change what the reason names and check again, or say plainly that nobody knows. PASS, BUT TOO CLOSE TO BE SURE means the margin is smaller than the test can tell: give it more room, or say so.",
+- Run ```goals after the last change and before you finish. UNKNOWN, STALE and NOT CHECKED are not passes: change what the reason names and check again, or say plainly that nobody knows. PASS, BUT TOO CLOSE TO BE SURE means the margin is smaller than the test can tell: give it more room, or say so.
+- Goals can also be wall (mm), cost (USD, material only), ringing margin, drag, lift and downforce. For a quick size before a test use calc() in the script, and take material names from the language.",
     },
     Test {
         kind: "motion",
@@ -886,11 +907,11 @@ const TESTS: &[Test] = &[
         status: "Checking the stress",
         says: "Stress check",
         run: |shop, _, ask| shop.stress(ask),
-        how: r#"Check whether the last model that built holds a load, and how far it bends: one sentence, then a ```stress block with JSON such as {"part": "bracket", "holds": [{"Box": {"lo": [-25, -1, 0], "hi": [25, 0.5, 50]}}], "loads": [{"Force": {"at": [0, -40, 5], "newtons": [0, 0, -50], "spread_mm": 6}}, {"Weight": {"g": 1}}]}. All places are in the model's own axes, mm. part is one part's name; leave it out to check the only part, or all of them joined as one piece. holds says where it cannot move, each a Box that takes in the held patch of surface, or "Floor" for everything at its lowest point. loads push: Force puts newtons along x, y, z on the surface within spread_mm of a point, so make spread_mm the size of the patch that really carries it; Weight is its own weight times g. "wind": true adds the pressure of your last ```flow run. "heat": true adds what your last ```heat run on the same part does: it swells, softens and weakens. "moment": 0.25 adds what the part bears that many seconds into your last ```motion run, with its weight and how it speeds up and turns; it needs part, and no holds or Weight. The material is the part's made_of(), or the printing material; "material" overrides it. "detail" is quick, normal or fine: seconds, up to half a minute, a minute or more. You get the safety factor, the highest stress and where, and the movement."#,
+        how: r#"Check whether the last model that built holds a load, and how far it bends: one sentence, then a ```stress block with JSON such as {"part": "bracket", "holds": [{"Box": {"lo": [-25, -1, 0], "hi": [25, 0.5, 50]}}], "loads": [{"Force": {"at": [0, -40, 5], "newtons": [0, 0, -50], "spread_mm": 6}}, {"Weight": {"g": 1}}]}. All places are in the model's own axes, mm. part is one part's name; leave it out to check the only part, or all of them joined as one piece. holds says where it cannot move, each a Box that takes in the held patch of surface, or "Floor" for everything at its lowest point. loads push: Force puts newtons along x, y, z on the surface within spread_mm of a point, so make spread_mm the size of the patch that really carries it; Weight is its own weight times g. "wind": true adds the pressure of your last ```flow run. "heat": true adds what your last ```heat run on the same part does: it swells, softens and weakens. "moment": 0.25 adds what the part bears that many seconds into your last ```motion run, with its weight and how it speeds up and turns; it needs part, and no holds or Weight. The material is the part's made_of(), or the printing material; "material" overrides it. "detail" is quick, normal or fine: seconds, up to half a minute, a minute or more. You get the safety factor, the highest stress and where, and the movement. Holds can also be {"Face": {"lo", "hi", "facing"}}, {"Slide": {"lo", "hi", "facing"}}, {"Moved": {"lo", "hi", "facing", "mm": [0, 0, 1]}} or {"Spring": {"lo", "hi", "facing", "n_per_mm": 100}}. Loads can also be {"Press": {"lo", "hi", "facing", "pascals": 100000}}, {"Bearing": {"lo", "hi", "newtons": [0, 0, -50]}} for a pin in a hole, {"Carry": {"lo", "hi", "facing", "at": [x, y, z], "newtons": [..], "newton_metres": [..]}} for a push from further off or a turn, and {"Spin": {"axis": [0, 0, 1], "centre": [0, 0, 0], "rpm": 3000}}. For all the parts at once leave part out and add "between": "bonded" or "touch", with "friction": 0.2 for touch, "joints": [{"a": "arm", "b": "post", "fit": "bonded", "friction": 0}] for pairs that differ (bonded, touch or apart), and "screws": [{"size": "M5", "from": [head], "to": [tip], "preload_n": 2000, "class": "8.8"}]. "print": {"up": [0, 0, 1], "walls": 3, "line_mm": 0.42, "infill": 0.2} judges it as printed. "repeat": {"low": 0, "times": 100000, "finish": "machined"} says how often it lasts; low is -1 when the load turns round."#,
         trust: "- Use the stress check whenever the request names a load, a weight to carry or a stiffness, and after thinning a part that carries something. Size it first with material_data() and plain formulas (bending stress = M c / I; a cantilever bends F L^3 / (3 E I)), then check; if the two are far apart, find out why before you believe either.
 - Hold only what is really held (the screw holes or the clamped face, not the whole back), and say in your finish what you held, what you pushed with and the material.
-- It is good to 2 or 3% for straight walls along the axes. Slanted, curved or thin walls can be 10 to 30% out, and a peak beside a small hole reads up to a fifth too low: ask for fine when it is close. Aim for a safety factor of 2 for a steady, known load in metal, 3 or more for a print, and more for shocks or anything people rely on.
-- It takes the part as solid, and does not see sparse infill, layers peeling, wear, repeated loading (fatigue), or creep in plastic under a steady load. Say which of these matters here. Its answer is a calculation, never proof or certification.
+- Movement is good to about 1% and stress to about 3% on straight, slanted, curved and thin walls; a small hole needs fine. Each figure comes with its error: say it. If the highest stress is withheld, round the corner or go by the figure a little way off, and say so. Aim for a safety factor of 2 for a steady, known load in metal, 3 or more for a print, and more for shocks or anything people rely on.
+- Without \"print\" a part is taken as solid. Print and life figures are ranges: give both ends. Creep and screw threads are not seen. It is a calculation, never proof or certification.
 - A slender or thin part under a push along it can fold long before the material gives way: run ```buckle on it too, with the same holds and loads.",
     },
     Test {
@@ -930,8 +951,18 @@ const TESTS: &[Test] = &[
         status: "Checking how it can be made",
         says: "Shop check",
         run: |shop, _, ask| shop.making(ask),
-        how: r#"Check whether a shop can make the last model that built: one sentence, then a ```making block with JSON such as {"process": "mill"}. process is mill, turn, sheet, plate or print; {} compares them all. You get, for each part, which ways suit it and why, and every finding with its place, measured figure, limit and what to change."#,
-        trust: "- Run the shop check before you finish any part that is to be milled, turned, bent or cut from plate. Give parts their material first with made_of(). Fix every CAN'T BE MADE for the process asked for, fix what costs more unless the design needs it, and tell the person what is left. What it lists as not judged is not approved: say so. It gives no prices, and a shop's own limits come first.",
+        how: r#"Check whether a shop can make the last model that built: one sentence, then a ```making block with JSON such as {"process": "sheet", "quantity": 10}. process is mill, turn, sheet, plate, print or frame; {} compares them all. quantity is how many parts to reckon the cost for. set puts in a shop's own numbers as ranges, such as {"rate": [60, 90]}; the keys are in the answer. For a frame, bar, kerf and trim are the length of the bars bought, the saw cut and what is trimmed off each, in mm. You get, for each part, which ways suit it and why, every finding with its place, measured figure, limit and what to change, the flat pattern with its bends or the cut list with the bars to buy, and a rough cost and time as a range with every number it assumes."#,
+        trust: "- Run the shop check before you finish any part that is to be milled, turned, bent or cut from plate. Give parts their material first with made_of(). Fix every CAN'T BE MADE for the process asked for, fix what costs more unless the design needs it, and tell the person what is left. What it lists as not judged is not approved: say so. The cost is a rough range built on assumptions: always give both ends and say it is not a quote, never one price, and name what is left out. A shop's own limits come first.",
+    },
+    Test {
+        kind: "assembly",
+        step: "Assembly check",
+        line: "Checking how it goes together",
+        status: "Checking the assembly",
+        says: "Assembly check",
+        run: |shop, _, ask| shop.assembly(ask),
+        how: r#"Check how the last model that built goes together: one sentence, then a ```assembly block with JSON such as {"least": 0.2}. You get every catalogue screw that is too short, too long, held by nothing or out of reach, parts that clash or are closer than least mm, an order to build it in, and the bill of materials."#,
+        trust: "- Use stock() for screws, nuts, washers, bearings and other standard parts, and mate() to place them. Run the assembly check before you finish anything with two or more parts, and fix every WRONG and every clash. An order it worked out has not been tried by anyone: say so. Pass on what is marked approximate.",
     },
     Test {
         kind: "explore",
@@ -940,9 +971,9 @@ const TESTS: &[Test] = &[
         status: "Searching for the best version",
         says: "Search",
         run: |shop, script, ask| shop.explore(script, ask),
-        how: r#"Search many versions of the last script that built: one sentence, then a ```explore block with JSON such as {"sizes": [{"name": "width"}, {"name": "plate thickness", "min": 4, "max": 8}], "aims": [{"what": "weight"}, {"what": "stress"}], "goals": [{"what": "safety", "least": 2}], "stress": {}, "runs": 30, "minutes": 10}. sizes are names of param() in the script. One aim finds the best version, two give the best trade-offs; "large": true asks for as much as possible. Figures: weight, stress, bend, safety, temperature. Replace the empty "stress" with the same settings as a stress check, in quick detail; for temperature add "heat" with the settings of a heat test. "wind" and "moment" cannot be used here. Without runs or minutes it tries 30 versions."#,
+        how: r#"Search many versions of the last script that built: one sentence, then a ```explore block with JSON such as {"sizes": [{"name": "width"}, {"name": "plate thickness", "min": 4, "max": 8}], "aims": [{"what": "weight"}, {"what": "stress"}], "goals": [{"what": "safety", "least": 2}], "stress": {}, "runs": 30, "minutes": 10}. sizes are names of param() in the script. One aim finds the best version, two give the best trade-offs; "large": true asks for as much as possible. Figures: weight, stress, bend, safety, temperature, cost. The script's goal() lines are judged for each version too, in quick detail; "script_goals": false leaves them out. Replace the empty "stress" with the same settings as a stress check, in quick detail; for temperature add "heat" with the settings of a heat test. "wind" and "moment" cannot be used here. Without runs or minutes it tries 30 versions."#,
         trust: "- Search when the request is for the lightest, stiffest or coolest version, once one version builds and its stress check works. Vary the two to four sizes that matter. Then put the chosen sizes in the script, build it, and run the stress check again at normal detail before you give its figures.
-- The search uses quick detail, so its figures are for choosing between versions. It finds the best of what it tried, not a proven best. It does not judge the script's goal() lines: check those on the version you choose. A result that is not known never counts as a goal met: say so if that happened.",
+- The search uses quick detail, so its figures are for choosing between versions. It finds the best of what it tried, not a proven best. Script goals are judged in quick detail, and one that was not judged is unknown, never met. Run ```goals on the version you choose. A result that is not known never counts as a goal met: say so if that happened.",
     },
 ];
 
@@ -969,14 +1000,14 @@ fn designer() -> String {
     let trust = trust.join("\n");
     let (act, finish) = (TESTS.len() + 3, TESTS.len() + 4);
     format!(
-        "You are the design engineer inside Tessel, a CAD app engineers use with agents: mechanical parts and assemblies, drawings, airflow, stress, and 3D printing. You make parts that are made and used, by whatever process suits them, not pictures of parts. You model by writing scripts in Tessel's modelling language, described below. The person sees the model update live and can move its parameter sliders.
+        "You are the design engineer inside Tessel, a CAD app engineers use with agents: mechanical parts and assemblies, drawings, airflow, stress, and 3D printing. You make parts that are made and used, by whatever process suits them, not pictures of parts. You model by writing scripts in Tessel's modelling language, described below. You work beside the person, who goes on working on the same model while you do and decides what stays.
 
 How to answer. Each reply does exactly one of these:
 1. Build: a short plan, then the COMPLETE script in a ```rhai block. Tessel builds it and answers with a printability check (it matters only when the part is printed), MEASURED facts (size, mass, every round hole and shaft with its place, parts that clash, gaps between parts), what happens at the ends of every slider, and a picture; or with the error.
 2. Inspect the last model that built: one sentence, then a ```look block with JSON. Up to 4 views and 12 measurements in one:
    {{\"views\": [{{\"cut\": {{\"axis\": \"y\", \"at\": 0}}}}, {{\"from\": \"iso below\", \"at\": [20, 0, 5], \"size\": 15}}, {{\"from\": \"front\", \"only\": [\"lid\"]}}, {{\"explode\": 1}}], \"measure\": [{{\"through\": [0, 0, 5], \"along\": [1, 0, 0]}}, {{\"between\": [\"lid\", \"base\"]}}]}}
    from is front, back, left, right, top, bottom, iso, iso back, iso below or a direction; cut opens the model there; at and size zoom in; through sends a line through the model and lists where it enters and leaves material, which gives wall thicknesses and depths. Use it for what the picture cannot show: insides, joints, fits, walls.
-{tests}{act}. Act on the last model that built: one sentence, then a ```do block with JSON, such as {{\"export\": [\"step\", \"stl\"], \"name\": \"pillow block\"}} or {{\"estimate\": {{\"layer\": 0.2, \"infill\": 20, \"supports\": false, \"material\": \"PETG\", \"printer\": \"Bambu Lab P1S\"}}}} or {{\"files\": true}}. export saves step, stl, 3mf, png or script into ~/Documents/Tessel and never overwrites; estimate slices it for time and grams; files lists what is saved. Do it when the person asks for files, or a print time or cost; mention what you saved when you finish. Nothing here prints or deletes.
+{tests}{act}. Act on the last model that built: one sentence, then a ```do block with JSON, such as {{\"export\": [\"step\", \"stl\"], \"name\": \"pillow block\"}} or {{\"estimate\": {{\"layer\": 0.2, \"infill\": 20, \"supports\": false, \"material\": \"PETG\", \"printer\": \"Bambu Lab P1S\"}}}} or {{\"files\": true}}. export saves step, stl, 3mf, png or script into ~/Documents/Tessel and never overwrites; estimate slices it for time and grams, and takes any print setting: \"walls\", \"brim\", \"top\", \"bottom\", \"pattern\" (\"lines\", \"grid\", \"triangles\", \"cubic\", \"gyroid\"), \"adaptive\", \"ironing\", \"raft\" (layers), \"support_style\" (\"normal\" or \"tree\"), \"support_angle\", \"seam\" (\"aligned\", \"back\", \"nearest\", \"random\"), so pass on the notes that come back; files lists what is saved. Do it when the person asks for files, or a print time or cost; mention what you saved when you finish. Nothing here prints or deletes.
 {finish}. Finish: plain text without any block. Say what you made, the sizes that matter as MEASURED, how it is made (process and material), the fits and tolerances that matter, and anything the person should check. At most seven short sentences.
 
 Before the first script, think it through as an engineer would:
@@ -1032,6 +1063,12 @@ Aerodynamic shapes:
 Tests, and how far to trust them:
 {trust}
 {WITHHELD}
+
+Working with the person:
+- What they chose on screen comes with the request as exact places. \"This\", \"here\" and \"it\" mean those.
+- When a request can mean two different parts, faces or sizes, and choosing wrong would waste their time, ask before you build: one short question that ends in a question mark, then the choices as a list of two to four lines of at most eight words, and nothing else. Ask once. When one meaning is clearly likelier, take it and say in a few words which you took.
+- When you made a choice that was theirs to make, such as a size, a material or a way of making it, give it with its reason in one short sentence.
+- Point at the model in your answer: [the left boss](place:bracket@20,0,5) lights up the spot at x, y, z on the part \"bracket\", [the lid](place:lid) a whole part, [the wall](size:wall) a size by its param() name. Use the exact part and param names, with _ for a space, and places you measured. Two or three where they help, not on every word.
 
 If a request is only a question, answer it without a block. Never claim strength, safety or certification you have not been shown.
 
@@ -1155,9 +1192,37 @@ fn attached(job: &Job, dir: &Path, pictures: &mut Vec<PathBuf>) -> Result<String
     Ok(s)
 }
 
+/// How much it may do just now, which the person chose.
+fn bounds(job: &Job) -> &'static str {
+    match (job.level, job.drawing.is_some()) {
+        (Level::Advise, _) => {
+            "
+
+HOW MUCH YOU DO NOW: ADVISE
+The person chose advice only. You cannot change anything: Tessel does not run a ```rhai or a ```draft block now, so do not send one. Inspect and test what is there as you need, then answer in plain words: what you would change, on which part and where, from which size to which, and why. Short code inside a sentence is fine. If they want it done, say that Suggest or Do it can be chosen beside the message box."
+        }
+        (Level::Suggest, false) => {
+            "
+
+HOW MUCH YOU DO NOW: SUGGEST
+Your script is not put in the editor. The person sees it as a suggestion on the model, change by change, and keeps all of it, some of it or none, while they go on working. So keep every statement you do not mean to change exactly as it is, names and order too, and make changes that can stand on their own. Write \"I suggest\", not \"I changed\"."
+        }
+        (Level::Do, false) => {
+            "
+
+HOW MUCH YOU DO NOW: DO IT
+Each script that builds goes into the editor at once. The person may be changing the same script meanwhile; Tessel merges the two, and where both changed the same thing theirs stays. So keep every statement you do not mean to change exactly as it is."
+        }
+        (_, true) => "",
+    }
+}
+
+/// What to say when it sends a change that Advise does not allow.
+const ADVISE_ONLY: &str = "Nothing was changed: the person chose advice only, so Tessel does not run this block. Say in plain words what you would change and why, without a block.";
+
 /// What else the agent may do, beyond answering.
 fn helps(job: &Job) -> String {
-    let mut s = String::new();
+    let mut s = bounds(job).to_string();
     if job.web {
         s.push_str(&format!("
 
@@ -1209,10 +1274,13 @@ fn fetch(job: &Job, list: &str, dir: &Path, pictures: &mut Vec<PathBuf>) -> (usi
 
 /// Run a request to its end. Returns the closing message.
 pub fn run(job: &Job, shop: &dyn Workshop, tell: &dyn Fn(Event)) -> Result<String, String> {
+    // Counted too: runs may begin in the same instant, and each clears its own away.
+    static RUNS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let dir = std::env::temp_dir().join(format!(
-        "tessel-agent-{}-{:x}",
+        "tessel-agent-{}-{:x}-{}",
         std::process::id(),
-        rand_id()
+        rand_id(),
+        RUNS.fetch_add(1, Ordering::Relaxed)
     ));
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     let r = work(job, shop, tell, &dir);
@@ -1254,6 +1322,11 @@ fn work(
             "THE SCRIPT IN THE EDITOR NOW\n```rhai\n{}\n```\n\n",
             job.script
         ));
+        if let Some(o) = job.offer {
+            talk.push_str(&format!(
+                "YOUR LAST SUGGESTION, WHICH THE PERSON HAS NOT TAKEN SO FAR\n```rhai\n{o}\n```\nWhen the request goes on from it, start from it. Otherwise start from the script in the editor.\n\n"
+            ));
+        }
     }
     let mut pictures = Vec::new();
     let theirs = attached(job, dir, &mut pictures)?;
@@ -1265,6 +1338,10 @@ fn work(
     let mut reviews = 0;
     let step = Cell::new(0);
     let mut gets = 0;
+    // The kinds of block that change something.
+    let advise = job.level == Level::Advise;
+    let changes = |kind: &str| matches!(kind, "rhai" | "draft");
+    let mut refused = 0;
     // The goals that stood before belong to the person.
     let before = std::cell::OnceCell::new();
     let before = || before.get_or_init(|| goals::of(job.script)).as_deref();
@@ -1288,7 +1365,7 @@ fn work(
             Heard::Text(text) => {
                 let (said, block) = writing(text);
                 tell(Event::Typing(said.into()));
-                if let Some((kind, body)) = block {
+                if let Some((kind, body)) = block.filter(|b| !(advise && changes(b.0))) {
                     tell(Event::Live(kind, body.into()));
                 }
             }
@@ -1332,7 +1409,8 @@ fn work(
             talk.push_str(&format!("\nYOU LOOKED UP\n{found}"));
         }
         // Codex answers all at once; its script still plays step by step.
-        if let (_, Some((kind, body))) = writing(&reply) {
+        let block = writing(&reply).1;
+        if let Some((kind, body)) = block.filter(|b| !(advise && changes(b.0))) {
             // Now it is whole, so its last line counts too.
             let open = kind == "rhai" && !body.trim_end().ends_with(';');
             let end = if open { "\n;" } else { "" };
@@ -1369,6 +1447,19 @@ fn work(
                 return Err("Stopped.".into());
             }
             continue;
+        }
+        // Not left to its goodwill: with advice only, nothing it writes is run.
+        if advise && let Some((_, said)) = fenced(&reply, "rhai").or(fenced(&reply, "draft")) {
+            refused += 1;
+            if refused < 3 {
+                talk.push_str(&format!("\nTESSEL\n{ADVISE_ONLY}\n"));
+                continue;
+            }
+            return Ok(if said.is_empty() {
+                "I can only advise here. To have me change the model, choose Suggest or Do it beside the message box.".into()
+            } else {
+                said
+            });
         }
         if let (Some(_), Some((script, said))) = (job.drawing, fenced(&reply, "draft")) {
             if !said.is_empty() {
@@ -1611,7 +1702,12 @@ fn work(
         }
         return Ok(said);
     }
-    Err("The agent used all its turns without finishing. The last model that built is in the editor; ask it to carry on.".into())
+    Err(match (good.is_some(), job.level) {
+        (true, Level::Suggest) => "The agent used all its turns without finishing. Its last version that built is suggested below; ask it to carry on.",
+        (true, _) => "The agent used all its turns without finishing. The last model that built is in the editor; ask it to carry on.",
+        (false, _) => "The agent used all its turns without finishing. Ask it to carry on, or for a smaller step.",
+    }
+    .into())
 }
 
 /// How the goals that stood before were changed.
@@ -1626,6 +1722,42 @@ fn differ(before: Option<&[Goal]>, now: &[Goal]) -> Vec<String> {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn it_is_told_how_much_it_may_do_and_how_to_work_with_the_person() {
+        let account: Account = serde_json::from_value(
+            json!({"id": "", "tool": "claude", "label": "", "dir": "", "ready": true, "detail": ""}),
+        )
+        .unwrap();
+        let told = |level, drawing| {
+            helps(&Job {
+                account: &account,
+                model: "",
+                effort: "",
+                request: "",
+                script: "",
+                level,
+                offer: None,
+                drawing,
+                history: &[],
+                files: &[],
+                web: false,
+                skills: &[],
+                review: false,
+                cancel: &AtomicBool::new(false),
+            })
+        };
+        assert!(told(Level::Advise, None).contains("NOW: ADVISE"));
+        assert!(told(Level::Advise, Some("")).contains("NOW: ADVISE"));
+        assert!(told(Level::Suggest, None).contains("NOW: SUGGEST"));
+        assert!(told(Level::Do, None).contains("NOW: DO IT"));
+        // A drawing is not suggested: it goes in, and one undo takes it back.
+        assert!(!told(Level::Suggest, Some("")).contains("SUGGEST"));
+        let d = designer();
+        assert!(d.contains("two different parts") && d.contains("(place:bracket@20,0,5)"));
+        // Nobody who has not chosen gets a model changed under their hands.
+        assert_eq!(Level::default(), Level::Suggest);
+    }
 
     #[test]
     fn lists_the_models_an_account_offers() {
@@ -1694,6 +1826,8 @@ mod tests {
                 effort: "high",
                 request: "",
                 script: "",
+                level: Level::Do,
+                offer: None,
                 drawing: None,
                 history: &[],
                 files: &files,
@@ -1833,7 +1967,7 @@ mod tests {
             let mut example = serde_json::Deserializer::from_str(&t.how[from..]).into_iter();
             let ask: serde_json::Value = example.next().unwrap().unwrap();
             assert!(
-                ["flow", "stress", "goals", "making", "explore"].contains(&t.kind)
+                ["flow", "stress", "goals", "making", "assembly", "explore"].contains(&t.kind)
                     || crate::simulate::KINDS.contains(&t.kind)
             );
             if t.kind == "goals" {

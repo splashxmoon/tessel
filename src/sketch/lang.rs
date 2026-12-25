@@ -56,6 +56,18 @@ pub(super) fn spun(s: &Sketch, m: Solid) -> Res<Solid> {
     let t = cols([x, z * -1.0, y]);
     m.place(t, at.p, |m| m.transform(&matrix(t, at.p)))
 }
+/// An outline that lies on the plane through `p` facing `n`.
+pub(super) fn lying(c: CrossSection, p: Vec3, n: Vec3) -> Sketch {
+    let plane = Some(Plane { p, n: unit(n) });
+    let mut s = sketch(c);
+    s.1 = Some(Arc::new(Drawn { plane, free: 0 }));
+    s
+}
+/// The place and direction of the plane a sketch lies on, if it has one.
+pub(super) fn lies(s: &Sketch) -> Option<(Vec3, Vec3)> {
+    let at = s.1.as_ref()?.plane?;
+    Some((at.p, at.n))
+}
 /// The x, y and outward direction of a sketch that faces `n`.
 fn frame(n: Vec3) -> [Vec3; 3] {
     [(1.0, 0.0, 0.0), (0.0, 1.0, 0.0), (0.0, 0.0, 1.0)]
@@ -165,13 +177,12 @@ fn make(plane: Option<Plane>, list: Array) -> Res<Sketch> {
             a.gaps()
         ));
     }
-    Ok(Sketch(
-        Arc::new(a.shape),
-        Some(Arc::new(Drawn {
-            plane,
-            free: s.free as i64,
-        })),
-    ))
+    let at = Drawn {
+        plane,
+        free: s.free as i64,
+    };
+    let flat = crate::exact::drawn(&s.geos);
+    Ok(Sketch(Arc::new(a.shape), Some(Arc::new(at)), flat.clone()).known(flat))
 }
 
 pub(super) fn add(e: &mut Engine) {

@@ -2,7 +2,7 @@
 import type { Vec3 } from "./api.ts";
 import type { Spot, V3 } from "./spots.ts";
 
-export type Process = "mill" | "turn" | "sheet" | "plate" | "print";
+export type Process = "mill" | "turn" | "sheet" | "plate" | "print" | "frame";
 export type Finding = {
   level: "stop" | "cost" | "look"; kind: string; title: string; detail: string; fix: string;
   measured: number | null; limit: number | null; unit: string;
@@ -12,11 +12,11 @@ export type Finding = {
   tris: number[];
 };
 export type Verdict = "suits" | "extra" | "changes" | "no" | "unknown";
-export type Way = { process: Process; verdict: Verdict; why: string; facts: [string, string][]; findings: Finding[]; unknown: string[]; /** It unfolds, or is flat already. */ flat: boolean };
+export type Way = { process: Process; verdict: Verdict; why: string; facts: [string, string][]; findings: Finding[]; unknown: string[]; /** It unfolds, or is flat already. */ flat: boolean; /** What a cost follows from; none when it can't be made this way as drawn. */ basis?: Basis | null };
 export type Piece = { part: number; name: string; size: Vec3; material: string; family: "" | "metal" | "plastic"; best: Process | null; ways: Way[] };
 export type Making = { pieces: Piece[]; skipped: string[]; seconds: number };
 
-export const NAMES: Record<Process, string> = { mill: "Milled", turn: "Turned", sheet: "Bent from sheet", plate: "Cut from plate", print: "3D printed" };
+export const NAMES: Record<Process, string> = { mill: "Milled", turn: "Turned", sheet: "Bent from sheet", plate: "Cut from plate", print: "3D printed", frame: "Built from bars" };
 export const VERDICTS: Record<Verdict, string> = { suits: "Suits it", extra: "Costs more", changes: "Not as drawn", no: "Not that kind of part", unknown: "Can't tell" };
 export const LEVELS: Record<Finding["level"], string> = { stop: "Can't be made", cost: "Costs more", look: "Worth a look" };
 
@@ -27,7 +27,7 @@ export const ordered = (p: Piece) => [...p.ways].sort((a, b) => Number(b.process
 /** The way to show: the one chosen, else the best, else the least hopeless. */
 export const shown = (p: Piece, chosen: Process | null): Way => p.ways.find((w) => w.process === (chosen ?? p.best)) ?? ordered(p)[0];
 
-const HOSTS: Record<string, string> = { "www.hubs.com": "Hubs", "www.protolabs.com": "Protolabs", "geomiq.com": "Geomiq", "www.sandvik.coromant.com": "Sandvik", "en.wikipedia.org": "Wikipedia", "jonilsson.github.io": "Lathe Mastery" };
+const HOSTS: Record<string, string> = { "www.hubs.com": "Hubs", "www.protolabs.com": "Protolabs", "geomiq.com": "Geomiq", "www.sandvik.coromant.com": "Sandvik", "en.wikipedia.org": "Wikipedia", "jonilsson.github.io": "Lathe Mastery", "www.thepricer.org": "The Pricer" };
 export const sourceName = (url: string) => { const h = new URL(url).hostname; return HOSTS[h] ?? h; };
 
 /** "2 mm, limit 8 mm": what was measured beside what it is held against. */
@@ -70,4 +70,29 @@ export function stand(at: Vec3, to: Vec3, n: V3): Vec3 | null {
 
 /** A message for the agent that asks for one change. */
 export const request = (p: Piece, w: Way, l: Finding[]) =>
-  `Change "${p.name}" so that a shop can make it ${{ mill: "on a three-axis mill", turn: "on a lathe", sheet: "from bent sheet", plate: "by cutting it from plate", print: "on a 3D printer" }[w.process]}. ${l.map((f) => `${f.title}${f.count > 1 ? ` (${f.count} places)` : ""}: ${f.detail} ${f.fix} It is at ${f.at.map((v) => +v.toFixed(1)).join(", ")}.`).join(" ")} Keep its size and purpose.`;
+  `Change "${p.name}" so that a shop can make it ${{ mill: "on a three-axis mill", turn: "on a lathe", sheet: "from bent sheet", plate: "by cutting it from plate", print: "on a 3D printer", frame: "from standard bars" }[w.process]}. ${l.map((f) => `${f.title}${f.count > 1 ? ` (${f.count} places)` : ""}: ${f.detail} ${f.fix} It is at ${f.at.map((v) => +v.toFixed(1)).join(", ")}.`).join(" ")} Keep its size and purpose.`;
+
+// ---- What it costs, as a range ----
+
+/** Measured on the part; sent back as it came. */
+export type Basis = { process: string; material: string; [k: string]: unknown };
+export type Range = [number, number];
+export type Assume = { key: string; label: string; unit: string; lo: number; hi: number; /** A page, or empty for a guess of ours. */ source: string; /** Somebody put it in. */ own: boolean };
+export type Estimate = { quantity: number; each: Range; total: Range; hours: Range; lines: { label: string; minutes: Range | null; money: Range }[]; assumes: Assume[]; left_out: string[] };
+/** Numbers of somebody's own shop. An hour costs the same whatever is done in it, and a price goes with a material. */
+export type Own = Record<string, Range>;
+const place = (b: Basis, key: string) => (key === "rate" ? "rate" : key === "price" ? `price.${b.material.toLowerCase() || "steel"}` : `${b.process}.${key}`);
+export const setFor = (own: Own, b: Basis, keys: string[]): Own => Object.fromEntries(keys.flatMap((k) => { const v = own[place(b, k)]; return v ? [[k, v]] : []; }));
+export function withOwn(own: Own, b: Basis, key: string, to: Range | null): Own {
+  const { [place(b, key)]: _, ...rest } = own;
+  return to ? { ...rest, [place(b, key)]: to } : rest;
+}
+/** All that is asked for any way of making it, so that nothing kept is lost when it is not known yet which apply. */
+export const KEYS = ["rate", "price", "offcut", "speed", "pierce", "handle", "setup", "bend", "brake", "chips", "finish", "fine", "clamp", "program", "saw", "cope", "joint", "plate", "square"];
+const plain = (v: number) => v.toLocaleString("en-US", { maximumFractionDigits: v < 10 ? 2 : 0 });
+const span = (r: Range, say: (v: number) => string) => (r[0] === r[1] ? say(r[0]) : `${say(r[0])} to ${say(r[1])}`);
+export const money = (r: Range) => span(r, (v) => `$${plain(v)}`);
+/** "20 to 45 minutes", "3 to 8 hours": one unit for both ends. */
+export function time(minutes: Range): string {
+  return minutes[1] < 120 ? `${span(minutes, (v) => plain(v < 10 ? +v.toFixed(1) : Math.round(v)))} minutes` : `${span(minutes, (v) => plain(+(v / 60).toPrecision(2)))} hours`;
+}

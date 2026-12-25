@@ -26,6 +26,7 @@ export function History({ script, cut, error, locked, part, onChange, onRoll, on
   const [open, setOpen] = useState<number | null>(null), [naming, setNaming] = useState<number | null>(null), [sizes, setSizes] = useState(false), [only, setOnly] = useState(false), [find, setFind] = useState("");
   const [drag, setDrag] = useState<{ from: number; to: number; why: string | null } | null>(null), [bar, setBar] = useState<number | null>(null);
   const box = useRef<HTMLOListElement>(null);
+  const lastLive = list.findLastIndex((s) => !s.off);
   const line = Number(error?.match(/line (\d+)/)?.[1] ?? 0), bad = error ? (line ? H.stepAt(script, line) : list.length - 1) : -1;
   // What went wrong is worth seeing at once.
   useEffect(() => { if (bad >= 0) { setOnly(false); setFind(""); requestAnimationFrame(() => box.current?.querySelector("[data-bad]")?.scrollIntoView({ block: "nearest" })); } }, [bad, error]);
@@ -51,7 +52,7 @@ export function History({ script, cut, error, locked, part, onChange, onRoll, on
         : { label: "Leave it out", icon: Icons.eyeOff, description: "Suppress it, and what needs it", disabled: locked || s.kind === "model", onSelect: () => put(H.suppress(script, i), `Left out ${name(s)}`) },
       { label: "Move up", icon: Icons.up, divider: true, disabled: locked || i <= lo, onSelect: () => go(i, i - 1) },
       { label: "Move down", icon: Icons.down, disabled: locked || i >= hi, onSelect: () => go(i, i + 1) },
-      ...(s.off ? [] : [{ label: "Roll back to here", icon: Icons.undo, divider: true, disabled: locked || H.cutAfter(script, i) === null, onSelect: () => roll(i) }]),
+      ...(s.off ? [] : [{ label: "Roll back to here", icon: Icons.undo, divider: true, disabled: locked || i >= lastLive, onSelect: () => roll(i) }]),
       { label: "Show it in the script", icon: Icons.file, divider: !!s.off, onSelect: () => onShow(s.line) },
       { label: "Delete", icon: Icons.trash, danger: true, divider: true, disabled: locked || s.kind === "model", onSelect: () => put(H.erase(script, i), `Deleted ${name(s)}`) },
     ];

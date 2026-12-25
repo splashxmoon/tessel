@@ -1,5 +1,6 @@
 "use client";
 
+import { keysOf } from "@/lib/platform";
 import {
   cloneElement,
   isValidElement,
@@ -246,7 +247,7 @@ export function Tooltip({
           </span>
           {shortcut && (
             <kbd className="ui-tip__keys" id={keysId}>
-              {shortcut}
+              {keysOf(shortcut)}
             </kbd>
           )}
         </span>

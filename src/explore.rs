@@ -17,7 +17,7 @@
 //! `next` leans on nothing but the versions so far, so a search that was
 //! stopped goes on exactly as if it had not been.
 use crate::script::{self, Model, Param};
-use crate::{engineering, mesh::Mesh, print, simulate, stress, stressdata};
+use crate::{engineering, goals, mesh::Mesh, print, simulate, stress, stressdata};
 use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -34,12 +34,13 @@ use guess::{Guess, gain, log_chance};
 
 /// What can be asked to be small or large, or kept within a limit: its name,
 /// its unit, and how it is said.
-pub const FIGURES: [(&str, &str, &str); 5] = [
+pub const FIGURES: [(&str, &str, &str); 6] = [
     ("weight", "g", "weight"),
     ("stress", "MPa", "highest stress"),
     ("bend", "mm", "bend"),
     ("safety", "", "safety factor"),
     ("temperature", "°C", "highest temperature"),
+    ("cost", "$", "material cost"),
 ];
 const STRESSED: [&str; 3] = ["stress", "bend", "safety"];
 
@@ -79,6 +80,9 @@ pub struct Ask {
     pub stress: Option<Value>,
     /// What warms and cools it, as the heat test takes it.
     pub heat: Option<Value>,
+    /// Whether the goals in the script are checked for each version too. Left
+    /// out, they are.
+    pub script_goals: Option<bool>,
     /// Stop after this many versions or minutes, whichever is first.
     pub runs: Option<usize>,
     pub minutes: Option<f64>,
@@ -104,6 +108,18 @@ pub struct Met {
     pub value: Option<f64>,
     pub most: Option<f64>,
     pub least: Option<f64>,
+    /// From the script's goal() lines.
+    #[serde(default)]
+    pub script: bool,
+    /// Met, but nearer to its limit than the test can tell.
+    #[serde(default)]
+    pub close: bool,
+    /// Its test takes too long to run for every version, so nobody knows. It
+    /// does not count against a version, and is told with every one.
+    #[serde(default)]
+    pub skipped: bool,
+    #[serde(default)]
+    pub why: String,
 }
 /// What the tests say of one version.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -123,6 +139,9 @@ pub struct Version {
     /// Why it could not be built.
     pub error: Option<String>,
     pub seconds: f64,
+    /// The same tests in full, once it was chosen: these goals count then.
+    #[serde(default)]
+    pub checked: Option<Judged>,
 }
 
 /// A search, whole: what was asked and every version so far.
@@ -242,7 +261,15 @@ impl Version {
     }
     /// It was built, every aim is known and every goal is known to be met.
     pub fn good(&self, aims: &[Aim]) -> bool {
-        self.known(aims) && self.judged.goals.iter().all(|g| g.met == Some(true))
+        self.known(aims)
+            && self
+                .goals()
+                .iter()
+                .all(|g| g.met == Some(true) || g.skipped)
+    }
+    /// Its goals, from the check in full where there was one.
+    pub fn goals(&self) -> &[Met] {
+        &self.checked.as_ref().unwrap_or(&self.judged).goals
     }
 }
 
@@ -404,7 +431,7 @@ impl Sense {
         let curves: Vec<Curve> = curves.into_iter().collect::<Option<_>>()?;
 
         let mut names: Vec<&str> = Vec::new();
-        for g in tried.iter().flat_map(|v| &v.judged.goals) {
+        for g in (tried.iter().flat_map(|v| &v.judged.goals)).filter(|g| !g.skipped) {
             if !names.contains(&g.name.as_str()) {
                 names.push(&g.name);
             }
@@ -438,8 +465,9 @@ impl Sense {
             })
             .collect();
         // Where versions do not build, or their tests give no answer.
-        let answered =
-            |v: &Version| v.known(aims) && v.judged.goals.iter().all(|g| g.met.is_some());
+        let answered = |v: &Version| {
+            v.known(aims) && v.judged.goals.iter().all(|g| g.met.is_some() || g.skipped)
+        };
         let y: Vec<f64> = used
             .iter()
             .map(|i| f64::from(u8::from(answered(&tried[*i]))))
@@ -705,6 +733,7 @@ impl Search {
                 judged,
                 error,
                 seconds,
+                checked: None,
             });
             self.seconds += seconds;
             self.best = best(&self.ask.aims, &self.versions);
@@ -899,6 +928,9 @@ fn said(v: f64) -> String {
 }
 fn with_unit(what: &str, v: f64) -> String {
     let u = unit(what).unwrap_or("");
+    if u == "$" {
+        return format!("${}", said(v));
+    }
     format!("{}{}{u}", said(v), if u.is_empty() { "" } else { " " })
 }
 impl Goal {
@@ -922,6 +954,7 @@ impl Goal {
             value,
             most: self.most,
             least: self.least,
+            ..Default::default()
         }
     }
 }
@@ -946,9 +979,58 @@ fn weight(m: &Model, printing: &str, made: Option<(&[usize], f64)>) -> f64 {
         .sum()
 }
 
+/// What the material of everything that is made costs, USD, at the typical
+/// price, or the material that has none.
+fn cost(m: &Model, printing: &str, made: Option<(&[usize], &str)>) -> Result<f64, String> {
+    let any = m.parts.iter().any(|p| !p.aid);
+    let each = (m.parts.iter().zip(&m.solids).enumerate()).filter(|(_, (p, _))| !p.aid || !any);
+    each.map(|(i, (p, s))| {
+        let name = match made {
+            Some((parts, n)) if parts.contains(&i) => n,
+            _ if p.material.is_empty() => printing,
+            _ => &p.material,
+        };
+        let known = engineering::material(name).zip(crate::materials::price(name));
+        let (m, price) = known.ok_or_else(|| format!("the library has no price for {name}"))?;
+        Ok(s.volume().abs() / 1e6 * m.density * price.0)
+    })
+    .sum()
+}
+
+/// How a goal of the script came out, as a search takes it.
+fn met(v: &goals::Verdict, g: &goals::Goal, full: bool) -> Met {
+    use goals::Standing;
+    let skipped = !full && goals::slow(g);
+    Met {
+        // Two may go by one name.
+        name: format!("{}. {}", v.n, v.title),
+        met: match v.state {
+            Standing::Pass => Some(true),
+            Standing::Fail => Some(false),
+            _ => None,
+        },
+        value: v.at.map(|a| a.0),
+        most: v.at.filter(|_| !g.above).map(|a| a.1),
+        least: v.at.filter(|_| g.above).map(|a| a.1),
+        script: true,
+        close: v.close,
+        skipped,
+        why: if skipped {
+            "Its test takes minutes, so it is only run on the version you choose.".into()
+        } else if v.figure.is_empty() {
+            v.why.clone()
+        } else {
+            format!("{}. {}", v.figure, v.why)
+        },
+    }
+}
+
 /// The tests a search asks for, run on one version after another. `base` is
 /// the design as it is, which the holds and pushes were chosen on.
-fn judge(base: &Arc<Model>, ask: &Ask, printing: &str) -> Result<Box<Judge>, String> {
+///
+/// With `full` the tests run as finely as they do by themselves, and none is
+/// left out: for a version that was chosen.
+fn judge(base: &Arc<Model>, ask: &Ask, printing: &str, full: bool) -> Result<Box<Judge>, String> {
     let named: Vec<&str> = (ask.aims.iter().map(|a| a.what.as_str()))
         .chain(ask.goals.iter().map(|g| g.what.as_str()))
         .collect();
@@ -961,6 +1043,8 @@ fn judge(base: &Arc<Model>, ask: &Ask, printing: &str) -> Result<Box<Judge>, Str
         };
         stressdata::job(base, &which, printing).map(|j| Ground::new(j.mesh))
     };
+    let scripted = ask.script_goals != Some(false) && !base.goals.is_empty();
+    let from_script = |test: &str| scripted && goals::brings(&base.goals, test);
     let load = match &ask.stress {
         Some(v) => {
             let s: stressdata::Ask =
@@ -974,8 +1058,15 @@ fn judge(base: &Arc<Model>, ask: &Ask, printing: &str) -> Result<Box<Judge>, Str
                         .into(),
                 );
             }
-            Some((v.clone(), part(v)?))
+            let mut v = v.clone();
+            if full && matches!(v["detail"].as_str(), None | Some("" | "quick")) {
+                v["detail"] = json!("normal");
+            }
+            let on = part(&v)?;
+            Some((v, on))
         }
+        // A goal in the script brings its own holds and loads.
+        None if from_script("stress") => None,
         None if named.iter().any(|n| STRESSED.contains(n)) => {
             return Err("Say where the part is held and what pushes on it first.".into());
         }
@@ -983,6 +1074,7 @@ fn judge(base: &Arc<Model>, ask: &Ask, printing: &str) -> Result<Box<Judge>, Str
     };
     let warm = match &ask.heat {
         Some(v) => Some((v.clone(), part(v)?)),
+        None if from_script("heat") => None,
         None if named.contains(&"temperature") => {
             return Err("Say what warms the part and what cools it first.".into());
         }
@@ -992,6 +1084,7 @@ fn judge(base: &Arc<Model>, ask: &Ask, printing: &str) -> Result<Box<Judge>, Str
     let warm = warm.filter(|_| hot || named.contains(&"temperature"));
     let load = load.filter(|_| named.iter().any(|n| STRESSED.contains(n)));
     let (goals, printing) = (ask.goals.clone(), printing.to_string());
+    let priced = named.contains(&"cost");
     Ok(Box::new(move |m, cancel, progress| {
         let mut j = Judged::default();
         let mut made = None;
@@ -1034,7 +1127,11 @@ fn judge(base: &Arc<Model>, ask: &Ask, printing: &str) -> Result<Box<Judge>, Str
                     serde_json::from_value::<stressdata::Ask>(v.clone()).map_err(|e| e.to_string())
                 };
                 let job = stressdata::job(m, &read(ask)?, &printing)?;
-                made = Some((job.parts.clone(), job.settings.material.density_g_cm3));
+                made = Some((
+                    job.parts.clone(),
+                    job.settings.material.density_g_cm3,
+                    job.settings.material.name.clone(),
+                ));
                 let mut ask = ask.clone();
                 follow(&mut ask, old, &Ground::new(job.mesh.clone()))?;
                 let ask = read(&ask)?;
@@ -1045,7 +1142,7 @@ fn judge(base: &Arc<Model>, ask: &Ask, printing: &str) -> Result<Box<Judge>, Str
                     heat: warmth.as_ref().map(simulate::Warmth::on),
                 };
                 let on = |p: f32| progress(part_way + (1.0 - part_way) * p);
-                let (r, _) = stress::run_with(&job.mesh, &job.settings, &options, cancel, &on)?;
+                let (r, _) = job.run(&options, cancel, &on)?;
                 Ok::<_, String>((stressdata::withheld(&r, &job), r))
             })();
             match r {
@@ -1067,14 +1164,37 @@ fn judge(base: &Arc<Model>, ask: &Ask, printing: &str) -> Result<Box<Judge>, Str
         if cancel.load(Ordering::Relaxed) {
             return Err("Stopped.".into());
         }
-        let made = made.as_ref().map(|(p, d)| (&p[..], *d));
+        if priced {
+            let made = made.as_ref().map(|(p, _, n)| (&p[..], n.as_str()));
+            match cost(m, &printing, made) {
+                Ok(v) => drop(j.figures.insert("cost".into(), v)),
+                Err(e) => j.withheld.push(format!("cost: {e}")),
+            }
+        }
+        let made = made.as_ref().map(|(p, d, _)| (&p[..], *d));
         j.figures
             .insert("weight".into(), weight(m, &printing, made));
-        j.goals = goals.iter().map(|g| g.met(&j.figures)).collect();
-        // JOIN: the script's own requirements (goals.rs) go in here. For each
-        // one push a Met { name, met, ..Default::default() } onto j.goals, with
-        // met: Some(true) for a pass, Some(false) for a fail and None for
-        // anything else.
+        if scripted {
+            let t = goals::trial(m, &printing, full, cancel, progress)?;
+            // The setup of the window counts before that of the script.
+            for (name, v) in t.figures {
+                let own = if name == "temperature" {
+                    warm.is_some()
+                } else {
+                    load.is_some()
+                };
+                match v {
+                    _ if own => {}
+                    Ok(v) => drop(j.figures.insert(name.into(), v)),
+                    Err(e) => j.withheld.push(format!("{name}: {e}")),
+                }
+            }
+            j.goals = (t.all.iter().zip(&m.goals))
+                .map(|(v, g)| met(v, g, full))
+                .collect();
+        }
+        j.goals
+            .splice(0..0, goals.iter().map(|g| g.met(&j.figures)));
         Ok(j)
     }))
 }
@@ -1152,7 +1272,7 @@ pub fn plan(src: &str, ask: Ask, printing: &str) -> Result<Search, String> {
         return Err("Choose from one to twelve sizes that may change.".into());
     }
     // Said now, not by a search that ends at once.
-    let _ = judge(&Arc::new(base), &ask, printing)?;
+    let _ = judge(&Arc::new(base), &ask, printing, false)?;
     let id = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_millis());
@@ -1177,6 +1297,8 @@ struct State {
     part: f32,
     /// It waits for another test, as two at once would both crawl.
     waiting: bool,
+    /// The version that is being checked in full.
+    checking: Option<usize>,
     error: Option<String>,
     rev: u64,
     search: Option<Arc<Search>>,
@@ -1245,7 +1367,7 @@ impl Desk {
     pub fn poll(&self, dir: &Path) -> Value {
         self.look(dir);
         let s = lock(&self.state);
-        json!({"running": s.running, "waiting": s.waiting, "part": s.part, "error": s.error, "rev": s.rev,
+        json!({"running": s.running, "waiting": s.waiting, "checking": s.checking, "part": s.part, "error": s.error, "rev": s.rev,
             "tested": s.search.as_ref().map_or(0, |s| s.versions.len()),
             "progress": s.search.as_ref().map_or(0.0, |s| s.share())})
     }
@@ -1262,11 +1384,11 @@ impl Desk {
     ) -> Result<Value, String> {
         let here = desk(owner);
         here.look(dir);
-        let begin = |s: Search| {
+        let begin = |s: Search, chosen: Option<usize>| {
             let stop = crate::api::renew(&here.stop);
             here.begin(&s);
             let (owner, dir) = (owner.clone(), dir.to_path_buf());
-            std::thread::spawn(move || desk(&owner).work(s, &dir, &stop, &|| rest(&owner)));
+            std::thread::spawn(move || desk(&owner).work(s, &dir, &stop, &|| rest(&owner), chosen));
             Ok(Value::Null)
         };
         match name {
@@ -1276,7 +1398,7 @@ impl Desk {
                     .ok_or("There is no script to search.")?;
                 let ask = serde_json::from_value(a["ask"].clone())
                     .map_err(|e| format!("That search is not right: {e}"))?;
-                begin(plan(src, ask, a["material"].as_str().unwrap_or(""))?)
+                begin(plan(src, ask, a["material"].as_str().unwrap_or(""))?, None)
             }
             // On with the one on show, for as long again or as told.
             "explore_go" => {
@@ -1299,7 +1421,20 @@ impl Desk {
                             .into(),
                     );
                 }
-                begin(s)
+                begin(s, None)
+            }
+            // Every test in full on one version, those left out before too.
+            "explore_check" => {
+                if lock(&here.state).running {
+                    return Err("The search is still at work.".into());
+                }
+                let s = lock(&here.state).search.clone();
+                let s = (*s.ok_or("There is no search yet.")?).clone();
+                let i = a["version"].as_u64().map_or(usize::MAX, |i| i as usize);
+                if s.versions.get(i).is_none_or(|v| v.error.is_some()) {
+                    return Err("That version cannot be checked.".into());
+                }
+                begin(s, Some(i))
             }
             "explore_stop" => {
                 here.stop_all();
@@ -1361,7 +1496,7 @@ impl Desk {
             }
         }
         self.begin(&s);
-        let s = self.work(s, dir, stop, rest);
+        let s = self.work(s, dir, stop, rest, None);
         if stop.load(Ordering::Relaxed) {
             return Err("Stopped.".into());
         }
@@ -1386,6 +1521,7 @@ impl Desk {
         dir: &Path,
         stop: &Arc<AtomicBool>,
         rest: &(dyn Fn() -> bool + Sync),
+        chosen: Option<usize>,
     ) -> Result<Search, String> {
         // When another search has taken its place this one keeps quiet.
         let mine = || Arc::ptr_eq(stop, &lock(&self.stop));
@@ -1396,7 +1532,8 @@ impl Desk {
         };
         let r = crate::api::guard(|| {
             let base = Arc::new(script::build(&s.script, &HashMap::new(), stop.clone())?);
-            let judge = judge(&base, &s.ask, &s.printing)?;
+            let quick = judge(&base, &s.ask, &s.printing, false)?;
+            let whole = judge(&base, &s.ask, &s.printing, true)?;
             // The solvers take every core they are given. Two are left, so
             // that the computer stays quick to answer.
             let cores = std::thread::available_parallelism().map_or(4, usize::from);
@@ -1413,22 +1550,61 @@ impl Desk {
                 put(&|n| (n.waiting, n.part) = (false, 0.0));
                 let tell = |p: f32| put(&|n| n.part = p);
                 crate::api::guard(|| {
-                    pool.install(|| one(&src, &names, sizes, &*judge, stop, &tell))
+                    pool.install(|| one(&src, &names, sizes, &*quick, stop, &tell))
                 })
             };
-            s.run(&mut test, stop, &mut |s| {
+            let mut show = |s: &Search| {
                 let kept = save(dir, s);
                 put(&|n| {
                     n.search = Some(Arc::new(s.clone()));
                     n.error = kept.clone().err();
                     n.rev += 1;
                 });
-            });
+            };
+            if chosen.is_none() {
+                s.run(&mut test, stop, &mut show);
+            }
+            // The best was found with rough tests: it must pass them in full.
+            // One that does not makes room for the next, a few times over.
+            let one_aim = s.ask.aims.len() == 1;
+            for _ in 0..3 {
+                let next = match chosen {
+                    Some(i) => Some(i),
+                    None => s.best.first().copied().filter(|_| one_aim),
+                };
+                let open = |i: &usize| chosen.is_some() || s.versions[*i].checked.is_none();
+                let Some(i) = next.filter(open) else { break };
+                if stop.load(Ordering::Relaxed) {
+                    break;
+                }
+                put(&|n| (n.checking, n.part) = (Some(i), 0.0));
+                let sizes = s.versions[i].sizes.clone();
+                let tell = |p: f32| put(&|n| n.part = p);
+                let r = crate::api::guard(|| {
+                    pool.install(|| one(&src, &names, &sizes, &*whole, stop, &tell))
+                });
+                put(&|n| n.checking = None);
+                if stop.load(Ordering::Relaxed) {
+                    break;
+                }
+                let mut j = r?;
+                j.figures.retain(|_, v| v.is_finite());
+                s.versions[i].checked = Some(j);
+                s.best = best(&s.ask.aims, &s.versions);
+                show(&s);
+                // What nobody can tell of this one is likely as dark for the
+                // next, and that check may take minutes.
+                let dark = s.versions[i].goals().iter().any(|g| g.met.is_none());
+                if chosen.is_some() || dark {
+                    break;
+                }
+            }
             Ok(())
         });
         put(&|n| {
             n.running = false;
             n.waiting = false;
+            n.checking = None;
             if let Err(e) = &r
                 && !stop.load(Ordering::Relaxed)
             {
@@ -1473,7 +1649,8 @@ pub fn tell(s: &Search) -> String {
     let count = |f: &dyn Fn(&Version) -> bool| s.versions.iter().filter(|v| f(v)).count();
     let built = count(&|v| v.error.is_none());
     let unknown = count(&|v| {
-        v.error.is_none() && (!v.known(aims) || v.judged.goals.iter().any(|g| g.met.is_none()))
+        v.error.is_none()
+            && (!v.known(aims) || v.goals().iter().any(|g| g.met.is_none() && !g.skipped))
     });
     let good = count(&|v| v.good(aims));
     let one = |v: &Version| {
@@ -1492,18 +1669,16 @@ pub fn tell(s: &Search) -> String {
                 ))
             })
             .collect();
-        let missed: Vec<_> = (v.judged.goals.iter())
-            .filter(|g| g.met != Some(true))
+        let missed: Vec<_> = (v.goals().iter())
+            .filter(|g| g.met != Some(true) || g.close)
             .map(|g| {
-                format!(
-                    "{}: {}",
-                    g.name,
-                    if g.met.is_some() {
-                        "NOT met"
-                    } else {
-                        "UNKNOWN"
-                    }
-                )
+                let how = match (g.met, g.skipped) {
+                    (Some(true), _) => "met, but too close to be sure",
+                    (Some(false), _) => "NOT met",
+                    (None, true) => "NOT TESTED, too slow for every version",
+                    (None, false) => "UNKNOWN",
+                };
+                format!("{}: {how}", g.name)
             })
             .collect();
         let mut t = format!("{}: {}", sizes.join(", "), figures.join(", "));
@@ -1512,6 +1687,9 @@ pub fn tell(s: &Search) -> String {
         }
         if !missed.is_empty() {
             let _ = write!(t, " ({})", missed.join("; "));
+        }
+        if v.checked.is_some() {
+            t.push_str(" [checked in full]");
         }
         for w in &v.judged.withheld {
             let _ = write!(t, " (not known, {w})");
@@ -1556,7 +1734,29 @@ pub fn tell(s: &Search) -> String {
     if let Some(e) = &s.ended {
         let _ = write!(t, "\n{e}");
     }
-    t.push_str("\nWeights are for solid parts. The search only knows what it tested: put the chosen sizes in the script, and check that version once more at normal or fine detail.");
+    let out = count(&|v| v.checked.is_some() && !v.good(aims));
+    if out > 0 {
+        let _ = write!(
+            t,
+            "\n{out} that did well in quick tests did not pass when every test was run in full:"
+        );
+        let all = s.versions.iter();
+        for v in all.filter(|v| v.checked.is_some() && !v.good(aims)).take(3) {
+            let _ = write!(t, "\n- {}", one(v));
+            for g in v.goals().iter().filter(|g| g.met != Some(true)) {
+                let _ = write!(t, " {}: {}", g.name, g.why);
+            }
+        }
+    }
+    let sure = s
+        .best
+        .first()
+        .is_some_and(|i| s.versions[*i].checked.is_some());
+    t.push_str(if sure {
+        "\nWeights are for solid parts. The best version was checked again with every test in full; the others with quick ones."
+    } else {
+        "\nWeights are for solid parts. The search only knows what it tested: put the chosen sizes in the script, and check that version once more at normal or fine detail."
+    });
     t
 }
 

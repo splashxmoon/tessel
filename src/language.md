@@ -61,11 +61,14 @@ DRAWN SKETCHES (held together by rules; the app opens and edits these by hand, s
   Without a value it only measures. .at([x, y]) after it says where the number is drawn. .free is how many ways are left to move.
   Closed areas are found by themselves, one inside another is a hole. An open outline or rules that cannot all hold stop the build and are named.
 
-CAD FILES (STEP, STL and 3MF that a person opened in the app; scripts can't open files themselves)
+CAD FILES (STEP, STL, 3MF, OBJ, SVG and others that a person opened in the app; scripts can't open files themselves)
   import_part("motor 1f0a22c4.step", "shaft")   one part of the file, in mm, where the file has it. Keep file and part names as they are
-  import_part("motor 1f0a22c4.step")   all its parts joined. Use them like any solid. A STEP part that is only moved, rotated,
-                        mirrored or scaled evenly keeps its true curves in a STEP export; cutting or joining makes it facets
+  import_part("motor 1f0a22c4.step")   all its parts joined. Use them like any solid. A STEP part keeps its true curves
   An STL never says its unit: .scale(25.4) after it means it was drawn in inches
+  A STEP export has true cylinders and curves for every part whose steps can all be followed: solids, sketches, extrude, revolve, sweep,
+  loft, joins, cuts, moves, patterns, holes, rounds, bevels, shells. One step that can't be (hull, twist, threads, uneven scale) makes
+  that part flat facets, and the export says which. Letters stay short straight pieces
+  import_sketch("logo 1f0a22c4.svg", 40)   the dark areas of an SVG as an outline about the origin, here 40 mm wide; .extrude(2) raises it
 
 COMBINING AND PLACING SOLIDS (each returns a new solid)
   a + b joins, a - b cuts, a & b keeps the overlap. + and - bind tighter than &, so write (a & b) + c
@@ -100,6 +103,38 @@ WORKING ON A FACE OR AN EDGE (p = [x, y, z], a point on it where it is now; n = 
   .keep_side(p, n)            cut flat at p and keep the side n looks to
   These find the nearest face or edge, so write the point with the same sizes the shape uses: [0, -y / 2, z] stays right when y changes.
 
+FACES, THREADS AND FREE SHAPES (p and n as above; a list of faces is [[p, n], ...])
+  .delete_face(p, n)   .delete_face([[p, n], ...])   take a hole, boss, rounding or pocket away and close the shape; name all faces of a pocket
+  .thicken_face(p, n, d)   .thicken_face([[p, n], ...], d)   a new solid as thick as d on that face, d < 0 on its inner side
+  .shell(wall, [[p, n], ...])   several faces open. .shell(wall, [open faces], [[p, n, wall], ...])   some walls of their own thickness
+  .split(p, n)                [front, back], cut by the plane through p that faces n. Works with a ref_plane: .split(mid.p, mid.n)
+  .tapped(p, n, "M6")   .tapped(p, n, "M6", depth)   .tapped(p, n, "M6", depth, "real")   a threaded hole: the tap drill, with the thread
+                              marked in the view and not cut, unless "real". depth 0 goes right through
+  .thread_face(p, n, "M8")   .thread_face(p, n, "M8", length, "real")   the same on the wall of a rod or a hole, from the end nearest p
+      Sizes for these and for .screw_hole: M1.6 to M24, inch "#4-40" to "1/2-20"; "M8x1" is a fine pitch, for threads only
+  .wrap(sketch, p, n, depth)   .wrap(sketch, p, n, depth, turn)   a sketch, text() or svg() laid on a flat, round or cone-shaped face
+                              and cut in by depth, or raised when depth < 0. Its lengths stay true on the round
+  .fill_face(p, n, step, edge, "hex")   places that fill a flat face in rows, none nearer its rim than edge; or "square"
+  .fill_holes(p, n, d, step, edge, "hex")   the same drilled through, edge being the material left at the rim; a last number is the depth
+  .at_each([p, ...])   .at_each([p, ...], n)   a copy at each place, with n stood up along it
+  .along([p, ...], n, "turn")   copies that turn with the line
+  sketch.sweep(path, #{ twist: deg, scale: k, bend: r })   turns and grows evenly to the end. #{ guide: [p, ...] } has a point of the outline
+                              follow a second line instead. bend keeps the path straight with corners of that radius
+  loft([sketch.at(p, n), ...])   loft([...], #{ smooth: false, start: 1, end: 1 })   through outlines on any planes. start and end say how
+                              strongly it leaves the first and meets the last straight on. loft([sketches], [z, ...], #{...}) too
+  .face_outline(p, n)   .section(p, n)   .shadow(p, n)   a flat face, the cut through a plane, or the outline seen along n, as a sketch
+                              that lies there: .extrude(h) and loft() start from it
+  TOOLS EXAMPLE: a grip on a vented foot
+  let r = 12.0;
+  let foot = box(60, 40, 8);
+  let top = [0, 0, 1];
+  foot = foot.fill_holes([0, 0, 8], top, 4, 7, 3, "hex");
+  let grip = loft([rect(40, 26).at([0, 0, 7], top), circle(r).at([0, 0, 24], top), circle(r).at([0, 0, 50], top)]);
+  grip = grip.wrap(text("Tessel", 6), [0, -r, 38], [0, -1, 0], 0.6);
+  grip = grip.tapped([0, 0, 50], top, "M8", 16);
+  part("foot", foot + grip, "#7aa2d6");
+  part("lamp ring", rect(4, 2).sweep([[40, 0, 0], [40, 0, 40]], #{ twist: 360 }), "#e08a3c");
+
 STANDARD HARDWARE (sizes "M2" "M2.5" "M3" "M4" "M5" "M6" "M8" "M10" "M12"; use these, never sizes from memory)
   .screw_hole(p, n, "M4", kind)   .screw_hole(p, n, "M4", kind, depth)   the right hole for a real screw, through unless depth is given:
       "clear" passes freely   "close" passes closely   "cap" with room for a socket head   "countersunk" for a flat head
@@ -125,8 +160,13 @@ ENGINEERING FITS AND MATERIALS (for parts that are machined, moulded or bought, 
                         Holes D E F G H JS, shafts d e f g h js k m n p, grades 5 to 11, up to 500 mm. Common: H7/g6 sliding, H7/h6
                         locating, H7/k6 transition, H7/p6 press, H8/f7 running, H11/d11 loose
   made_of("bracket", "6061")   what a part is made of: its weight is measured in it. 6061 7075 5052 aluminium, 304 316 stainless,
-                        1018 4140 steel, cast iron, brass, titanium, POM (Delrin), PA6, PA12, PC, ABS, PEEK, PLA, PETG, ASA
+                        1018 4140 steel, cast iron, brass, titanium, POM (Delrin), PA6, PA12, PC, ABS, PEEK, PLA, PETG, ASA,
+                        A36 S355 17-4PH steel, copper, magnesium, zinc, PP, HDPE, acrylic, PVC, PTFE, TPU, carbon filled filament, pine,
+                        fir, oak, plywood, MDF, G10, carbon fibre, and the person's own by name. Wood and laminates have no strength test
   material_data("6061")   gives .name .density (g/cm3) .e_gpa .yield_mpa .made, for working out stiffness and strength
+  calc("beam", #{ ... })   a quick sum from a textbook, to size a part before it is tested: beam bolt shaft bearing gears spring press belt
+                        oring heatsink. What is left out has a usual value; a wrong name in the map is answered with the right ones.
+                        Gives a map with each figure by name; .withheld lists those it cannot give, and why
 
 AIR (noses point to -x, the air goes to +x)
   naca("2412", chord)   a sketch, leading edge at x = 0, chord along +x, thickness along y; 4 or 5 digits. Your own section: a list of
@@ -147,8 +187,23 @@ PLANES, AXES AND MATES
                               sizes. A round face is picked on its wall. Parts no mate names first stay where they are
       "coincident" flat faces lie on each other   "flush" they lie in one plane, looking the same way   "concentric" one axis
       "distance" ends with mm, "angle" with 0 to 180 degrees, 0 being face to face   "tangent" "parallel" "perpendicular"
+      "seated" one axis, both looking the same way: a screw in its hole. A last word "flipped" turns the first part the other way round:
+      mate("distance", "lid", p, n, "base", q, m, 5, "flipped")
+  rests_at("pin", [x, y, z], [rx, ry, rz])   where a part stands within what its mates leave free. The window writes it after a drag
   Mates place parts once, when the model is built; joints (under MOTION) then move them from there. Write joints for the placed parts.
   Prefer mates to numbers worked out by hand when one part sits on or in another.
+
+CATALOGUE AND BILL OF MATERIALS
+  part("screw 1", stock("ISO 4762", "M4x12"))   a bought part in its standard size, left out of prints, named and weighed in the bill.
+                              Families: ISO 4762 (socket head), ISO 7380-1 (button), ISO 10642 (countersunk), ISO 4017 (hex), ISO 7045,
+                              ISO 4026, ASME B18.3 (inch, "1/4-20x3/4"), nuts ISO 4032, ISO 4035, DIN 985, ASME B18.2.2, washers ISO 7089,
+                              ISO 7093-1, ASME B18.21.1, RX (heat-set insert), ISO 2338 (dowel), DIN 471 and DIN 472 (circlips),
+                              AS568 (O-ring), ISO 15 (bearing, "608"), LM-UU, ISO 3547, T-slot ("2020x300"), Corner bracket, MGN, MGN block,
+                              Smooth rod, Tr8, Spur gear, GT2 pulley, GT2 belt, Compression spring, NEMA ("NEMA 17"), Servo, Board.
+                              A wrong size is refused with the ones there are; never invent one
+  bought("pump", "maker and number")   a part you modelled is bought in   remark("lid", "anodise black")   a note in the bill
+  assembly("gearbox", ["housing", "shaft", "M4 screws"])   parts, or other assemblies, that are built as one
+  build_step(["base", "motor"], "Press the motor in")   one step of putting it together, in order. Without any, an order is worked out
 
 PARTS, CHECKS AND MESSAGES
   part("lid", solid)   part("lid", solid, "#e08a3c")   print("text")
@@ -160,6 +215,56 @@ PARTS, CHECKS AND MESSAGES
   made("leg", 2)              the second part named "leg" so far; redo("leg", 2, solid) puts another solid in its place (add a colour
                               to change that too), drop_part("leg", 2) takes it out,
                               rename_part("leg", 2, "back leg") names it. The number can be left out for the first
+
+SHEET METAL (one flat sheet, bent; the flat pattern is kept exact, holes across bends too)
+  sheet_metal(outline, thickness)       the base, lying on z = 0. sheet_metal(outline, thickness, #{ radius: 2, k: 0.4, relief: "square",
+                        corner: "closed", gap: 0.2 })   radius is inside, one thickness if left out. For the bends give one of k,
+                        rule: "DIN 6935", deductions: [[radius, angle, value], ...] or allowances: [...] from the shop's table;
+                        otherwise usual K factors. relief: square, round, tear. corner: closed, overlap, open
+  .flange([x, y, z], height)   bends up a wall along the straight edge nearest the point; height is measured outside. The outline is the
+                        outside size. .flange(p, height, angle)   angle < 0 goes down
+                        .flange(p, height, #{ angle: 90, radius: 2, at: "inside", inset: [5, 5], width: 30, outline: sketch })
+                        at: "outside" puts the wall outside the edge, "bend" starts the bend there; outline has x along the edge from
+                        its middle and y up from the outside of the bend
+  .hem([x, y, z], length)      folds an edge back on itself. .hem(p, length, "open", gap)   closed, open, teardrop or rolled
+  .fold([x, y, z], [x, y, z], angle)   bends a flat part along a line on it; #{ angle: 90, radius: 2, moves: [x, y, z] } says which side goes
+  .jog([x, y, z], [x, y, z], step)     a step up (or down, below 0) along a line; the same settings; as steep as fits, up to 90, if angle is left out
+  .tab([x, y, z], width, out)   .tabs([x, y, z], n, width, out)   tabs that stick out of an edge      .slots_for(other, gap)   slots where another part passes
+  - and .hole() cut the sheet and the flat pattern alike. + makes it an ordinary solid, so add nothing after bending
+  as_sheet(solid)              a solid of one thickness as sheet metal: sharp corners get a radius, closed ones are cut open. Takes the settings above
+  .unfolded()   laid flat       .folded(0.5)   half way         .flat_width   .flat_depth   size of the flat pattern
+  SHEET EXAMPLE: a bracket with a hole that runs across its bend
+  let t = 2.0;
+  let s = sheet_metal(rect(80, 50), t, #{ radius: 2, k: 0.4 });
+  s = s.flange([40, 0, 0], 40);
+  s = s.flange([0, 25, 0], 12, #{ width: 40 });
+  s = s.hem([-40, 0, 0], 8);
+  s = s - box(14, 12, 14).move(40, 0, -5);
+  part("bracket", s, "#9aa5b1");
+  made_of("bracket", "steel");
+
+FRAMES (standard bars along lines, cut to meet; the lines run through the middle of the bars)
+  frame("SHS 40x40x3", lines)           lines is a list of points, or a list of such lists. Bars join where lines meet, and where one ends on another
+                        #{ joint: "mitre", gap: 0, turn: 0 }   mitre, butt, cope (cut to the shape of the other) or none; gap is for the weld,
+                        turn in degrees about the bar
+  names                 SHS 40x40x3 and RHS 60x40x3 tube, CHS 48.3x3.2 pipe, L 50x50x5, UPE 100, IPE 100, HEA 100, T-slot 40x40, flat 40x5, rod 12.
+                        " in" at the end takes inches: "SHS 2x2x0.12 in"
+  .bars(name, lines)    more bars, of another profile too; same joints. .bars(name, lines, #{ turn: 90 })
+                        #{ between: "square" } takes a line's two points to the middles of the bars nearest them, square to the second; "points" as given
+  .joint([x, y, z], "butt")             another joint at one place. .joint(p, "butt", q)   the bar at q runs on, the others stop
+  .turned([x, y, z], degrees)           turns one bar about itself
+  .gusset([x, y, z], side, thickness)   a plate in each corner between bars there     .caps(thickness)   closes open tube ends
+  Holes come last. Its cut list, with bars to buy, is under the shop check
+  FRAME EXAMPLE: a workbench of square tube
+  let w = param("length", 1200.0, 600.0, 2400.0);
+  let d = param("depth", 600.0, 400.0, 900.0);
+  let h = 800.0;
+  let f = frame("SHS 40x40x3", [[0, 0, h], [w, 0, h], [w, d, h], [0, d, h], [0, 0, h]]);
+  for x in [0.0, w] { for y in [0.0, d] { f = f.bars("SHS 40x40x3", [[x, y, 0], [x, y, h]]); } }
+  f = f.bars("SHS 40x40x3", [[[0, 0, 200], [0, d, 200]], [[w, 0, 200], [w, d, 200]], [[0, d / 2, 200], [w, d / 2, 200]]]);
+  f = f.caps(3);
+  part("bench", f, "#5b6b7a");
+  made_of("bench", "steel");
 
 MOTION (parts by name, places as built; the Simulate tab and the agent's motion run play it. Without any of this nothing moves)
   Joints: name, the part it hangs on, the part that moves, a point, an axis. "ground" is the world; fix("base") holds a part still.
@@ -202,6 +307,9 @@ GOALS (what the design must do. They change nothing in the shape; Tessel checks 
   hottest < 60 C   coldest > 5 C                   heat run: part, watts, sources, surfaces, start_c, seconds, material, detail
   ringing > 120 Hz      the lowest speed at which it rings: part, holds, loads, material, detail
   folding >= 3          how many times the load could grow before a thin part folds: as for safety
+  wall >= 1.2 mm        the thinnest wall, measured at once    cost < 5 USD   the material of the solid part, at a rough price
+  ringing margin > 20 %     how far every speed at which it rings stays from those in avoid: [50, 120] (Hz); else as for ringing
+  drag < 2 N   lift > 5 N   downforce > 5 N        wind tunnel, minutes long: speed (m/s), direction "+x", fluid "air" or "water", ground, cells
   no collisions         the movement of the joints under MOTION; seconds if not motion_time()
   holds: "Floor" (its lowest face) or #{ Box: #{ lo: [x, y, z], hi: [x, y, z] } } round the held patch of surface, a little larger than it
   loads: #{ Force: #{ at: [x, y, z], newtons: [x, y, z], spread_mm: r } } on the surface round a point   #{ Weight: #{ g: 1 } }
@@ -212,11 +320,11 @@ GOALS (what the design must do. They change nothing in the shape; Tessel checks 
   Several goals with the same settings share one test, so keep the settings in a variable. Write places with the sizes the shape uses.
   GOALS EXAMPLE: a shelf bracket that carries 50 kg
   let deep = param("depth", 60.0, 30.0, 90.0);
-  let thick = 6.0;
+  let thick = 8.0;
   let back = box(40, thick, 80).move(0, thick / 2, 0);
   let arm = box(40, deep, thick).move(0, -deep / 2, 80 - thick);
-  let web = wedge(deep, 6, 60).rotate(180, 0, -90).move(0, -deep / 2, 80 - thick);
-  part("bracket", back + arm + web);
+  // A sharp inside corner has no true highest stress, so its safety cannot be told: round it.
+  part("bracket", (back + arm).round_edges([[0, 0, 80 - thick]], 8));
   made_of("bracket", "6061");
   let held = #{ part: "bracket",
     holds: [#{ Box: #{ lo: [-21, thick - 0.5, -1], hi: [21, thick + 0.5, 81] } }],

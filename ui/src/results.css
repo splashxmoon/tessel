@@ -1,0 +1,59 @@
+/* Calculators, materials, the report and versions side by side. */
+/* One of these takes the place of the panel of the tab for as long as it is open. */
+.app:has(.side.aside) .side:not(.aside) { display: none; }
+.aside .panel-head h2 { font-size: var(--t-4); font-weight: 600; margin: 0; padding-left: var(--s-2); }
+.turn-left { display: grid; transform: rotate(90deg); }
+.calc-fields { display: flex; flex-direction: column; gap: var(--s-5); }
+.calc-from { display: flex; gap: var(--s-3); align-items: baseline; justify-content: space-between; margin-top: var(--s-2); }
+.calc-out { margin: 0; display: flex; flex-direction: column; }
+.calc-out > div { display: grid; grid-template-columns: 1fr auto; gap: 0 var(--s-5); padding: var(--s-4) 0; border-top: 1px solid var(--aui-border); }
+.calc-out > div:first-child { border-top: 0; padding-top: 0; }
+.calc-out dt { color: var(--aui-muted); min-width: 0; }
+.calc-out dd { margin: 0; font-weight: 600; font-variant-numeric: tabular-nums; text-align: right; user-select: text; }
+.calc-out dd[data-level="good"] { color: var(--good); }
+.calc-out dd[data-level="warn"] { color: var(--warn); }
+.calc-out dd[data-level="bad"] { color: var(--bad); }
+.calc-out p { grid-column: 1 / -1; color: var(--aui-muted); font-size: var(--t-2); }
+.plain-list { margin: 0; padding-left: 16px; list-style: disc; display: flex; flex-direction: column; gap: var(--s-3); color: var(--aui-muted); font-size: var(--t-2); user-select: text; overflow-wrap: anywhere; }
+.formulas { list-style: none; padding: 0; color: var(--aui-ink); }
+
+.stuffs { margin: 0 calc(-1 * var(--s-4)); padding: 0; list-style: none; }
+.stuffs button { width: 100%; display: flex; flex-direction: column; gap: 1px; text-align: left; border: 0; background: none; color: inherit; font: inherit; padding: var(--s-4); border-radius: var(--r-2); cursor: pointer; }
+.stuffs button:hover { background: var(--hover); }
+.stuffs button:focus-visible { outline: 2px solid var(--aui-focus); outline-offset: -2px; }
+.stuffs b { font-weight: 600; }
+.stuffs small { color: var(--aui-muted); font-size: var(--t-2); font-variant-numeric: tabular-nums; }
+.stuff-figures { margin: 0; padding: 0; list-style: none; }
+.stuff-figures li { padding: var(--s-4) 0; border-top: 1px solid var(--aui-border); display: grid; grid-template-columns: 1fr auto; gap: 0 var(--s-5); }
+.stuff-figures span { color: var(--aui-muted); }
+.stuff-figures b { font-weight: 600; font-variant-numeric: tabular-nums; text-align: right; }
+.stuff-figures small { grid-column: 1 / -1; color: var(--aui-muted); font-size: var(--t-2); overflow-wrap: anywhere; user-select: text; }
+.stuff-edit fieldset { border: 0; border-top: 1px solid var(--aui-border); margin: 0; padding: var(--s-5) 0; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: var(--s-4); }
+.stuff-edit legend { float: left; width: 100%; grid-column: 1 / -1; padding: 0; font-weight: 600; }
+.stuff-edit fieldset > :last-child { grid-column: 1 / -1; }
+.chips { display: flex; flex-wrap: wrap; gap: var(--s-3); }
+.chips button { border: 0; border-radius: var(--r-full); background: var(--soft); color: inherit; font: inherit; font-size: var(--t-2); padding: 3px 10px; cursor: pointer; }
+.chips button:hover { background: var(--press); }
+.chips button:focus-visible { outline: 2px solid var(--aui-focus); outline-offset: 1px; }
+
+.report-form { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: var(--s-5); }
+.report-form > .wide { grid-column: 1 / -1; }
+.report-page { height: min(52vh, 560px); overflow: auto; border-radius: var(--r-2); box-shadow: 0 0 0 1px var(--aui-border); background: #fff; user-select: text; }
+.report-page:focus-visible { outline: 2px solid var(--aui-focus); outline-offset: 2px; }
+.report, .compare { display: flex; flex-direction: column; gap: var(--s-5); }
+
+.compare-scroll { overflow: auto; }
+.compare table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; }
+.compare :is(th, td) { text-align: left; vertical-align: top; padding: var(--s-4) var(--s-5) var(--s-4) 0; border-top: 1px solid var(--aui-border); font-weight: 400; min-width: 130px; overflow-wrap: anywhere; user-select: text; }
+.compare thead :is(th, td) { border-top: 0; font-weight: 600; }
+.compare tbody th { color: var(--aui-muted); width: 150px; min-width: 104px; }
+.compare td[data-differs] { font-weight: 600; }
+.compare td small { display: block; color: var(--aui-muted); font-weight: 400; font-size: var(--t-2); }
+/* All the same width: the pictures are to one scale. */
+.compare img { display: block; width: 210px; max-width: none; border-radius: var(--r-2); }
+.compare-lines { margin: 0; font: var(--t-1)/1.5 var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; }
+.compare-lines del { display: block; text-decoration: none; color: var(--bad); }
+.compare-lines ins { display: block; text-decoration: none; color: var(--good); }
+.compare-pick { display: flex; flex-direction: column; gap: var(--s-4); max-height: 40vh; overflow: hidden auto; padding: 2px; }
+/* Three to a row leave no room for steppers; the arrow keys still step. */
+.stuff-edit .ui-nmi__steps { display: none; }

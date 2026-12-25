@@ -77,9 +77,9 @@ Here is how the wind tunnel compares with published results today, including whe
 Car shapes, thick wings and smooth round bodies at high speed are the weak spots, and the next thing being worked on. The full table is at the top of [`src/cfd/mod.rs`](src/cfd/mod.rs).
 
 Other limits worth knowing:
-- The stress check treats a part as solid. It does not see sparse infill or layers splitting apart, so a print can be weaker than it says.
+- The stress check treats a part as solid unless you say how it is printed. Then it gives a range, because how well layers stick differs from print to print.
 - Engine estimates have only been compared with a few real engines, and only at full power.
-- Models made in Tessel are built from small flat faces, so curves in an exported STEP file are faceted.
+- What you see, print and simulate is made of small flat faces. STEP files and measurements use true curves beside them, in a build with OpenCASCADE (see below). A part with a step that can't be followed, such as a hull, a twist or a thread, comes out in facets, and Tessel says which part and why.
 
 Don't use Tessel as the only check on anything that could hurt someone.
 
@@ -94,7 +94,7 @@ cd tessel
 cargo run --release -p tessel-app
 ```
 
-That version does everything except open STEP files. For those it needs OpenCASCADE, which this script fetches and builds. The first time takes about ten minutes and needs `cmake`:
+That version can't open STEP files, and saves its own with flat facets. For true curves it needs OpenCASCADE, which this script fetches and builds. The first time takes about ten minutes and needs `cmake`:
 
 ```sh
 dev/bundle.sh

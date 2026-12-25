@@ -1,0 +1,42 @@
+/* Sheet metal, frames and what they cost. */
+.sheet-tools { display: flex; flex-wrap: wrap; gap: var(--s-3); }
+.flat-view { display: block; width: 100%; max-height: 220px; background: var(--soft); border-radius: var(--r-2); padding: var(--s-4); box-sizing: border-box; }
+.flat-view .metal { fill: var(--aui-surface); stroke: var(--aui-ink); fill-rule: evenodd; }
+.flat-view :is(.metal, line) { stroke-width: 1.2px; vector-effect: non-scaling-stroke; }
+.flat-view line { stroke: var(--axis-z); stroke-dasharray: 5 3; }
+.flat-view line[data-down] { stroke: var(--axis-x); }
+.flat-view text { fill: var(--aui-ink); font-weight: 600; text-anchor: middle; dominant-baseline: central; paint-order: stroke; stroke: var(--aui-surface); }
+.small-table { overflow-x: auto; scrollbar-width: thin; }
+.small-table table { width: 100%; border-collapse: collapse; font-size: var(--t-2); font-variant-numeric: tabular-nums; }
+.small-table :is(th, td) { padding: var(--s-2) var(--s-2) var(--s-2) 0; text-align: right; font-weight: 400; vertical-align: top; }
+.small-table :is(th, td):first-child { text-align: left; }
+.small-table :is(th, td):last-child { padding-right: 0; }
+.small-table thead th { color: var(--aui-muted); }
+.small-table tbody tr + tr > * { border-top: 1px solid var(--aui-border); }
+.small-table td:nth-child(2) { white-space: nowrap; }
+.small-table [data-bad] { color: var(--bad); }
+.small-table i { display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: var(--axis-z); margin-right: var(--s-2); }
+.small-table i[data-down] { background: var(--axis-x); }
+.stock { display: flex; flex-direction: column; gap: var(--s-2); }
+.stock > p { display: flex; justify-content: space-between; gap: var(--s-4); }
+.stock > p b { font-weight: 550; }
+.stock > p span { color: var(--aui-muted); font-size: var(--t-2); font-variant-numeric: tabular-nums; }
+.stock-bar { display: flex; gap: 1px; height: 14px; border-radius: 3px; overflow: hidden; background: repeating-linear-gradient(135deg, var(--soft) 0 3px, var(--aui-border) 3px 5px); }
+.stock-bar span { background: var(--axis-z); min-width: 1px; }
+.stock-bar small { align-self: center; padding-left: var(--s-2); }
+.num-with { display: inline-flex; align-items: center; gap: var(--s-2); }
+.num-with .num { width: 70px; }
+.num-with i { font-style: normal; color: var(--aui-muted); }
+.num-with .num[data-bad] { box-shadow: inset 0 0 0 1px var(--bad); }
+.num-with .num:focus-visible, .bend-table:focus-visible { outline: 2px solid var(--aui-focus); outline-offset: -1px; }
+.bend-table { width: 100%; box-sizing: border-box; resize: vertical; border: 0; border-radius: var(--r-1); background: var(--soft); color: inherit; padding: var(--s-4); font: var(--t-2)/1.5 var(--mono); }
+.cost-sum { font-size: var(--t-4); font-weight: 600; font-variant-numeric: tabular-nums; }
+.assumes { display: flex; flex-direction: column; gap: var(--s-4); }
+.assumes li { display: grid; grid-template-columns: 1fr auto; gap: var(--s-1) var(--s-4); align-items: center; }
+.assumes small { grid-column: 1 / -1; color: var(--aui-muted); font-size: var(--t-2); display: flex; align-items: baseline; gap: var(--s-4); }
+.assumes small .link { font-size: inherit; padding: 0; margin: 0; }
+.cost-more { align-self: flex-start; justify-self: start; margin-left: calc(-1 * var(--s-3)); }
+.assumes .num { width: 54px; text-align: right; border: 0; background: var(--soft); color: inherit; border-radius: var(--r-1); padding: var(--s-1) var(--s-3); font-variant-numeric: tabular-nums; }
+.assumes .num-with .num { width: 54px; }
+.plain-list { display: flex; flex-direction: column; gap: var(--s-3); color: var(--aui-muted); line-height: 1.5; }
+.section-body > .row:has(> button) { margin-top: var(--s-2); }

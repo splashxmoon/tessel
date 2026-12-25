@@ -1,7 +1,7 @@
 //! Exact shapes: cylinders that are cylinders, not many flat strips.
 //!
-//! This stands beside the mesh solids of `script`, and nothing there uses it
-//! yet. Shapes are made and combined by OpenCASCADE, through the `cadrum`
+//! This stands beside the mesh solids of `script`: `exact` keeps the recipe of
+//! each, and `build` makes it here. Shapes are made and combined by OpenCASCADE, through the `cadrum`
 //! crate, which no other file may name: that keeps the engine replaceable.
 //! Sizes are mm, angles degrees, and shapes sit where the script language puts
 //! its own (centred in x and y, standing on z = 0).
@@ -9,6 +9,7 @@
 //! The engine can call a broken shape a success: rounding a 20 mm cube by
 //! 15 mm gives back a cube that crosses itself. So everything it makes is
 //! looked over before it is handed on (see `check`).
+pub(crate) mod build;
 mod check;
 mod outline;
 pub(crate) mod part21;
@@ -241,14 +242,90 @@ impl Shape {
 
     /// Rounds the edges nearest to these points.
     pub fn fillet(&self, at: &[P], r: f64) -> Result<Shape, String> {
-        self.soften("rounding", Some(at), r, |s, e| s.fillet_edges(r, e))
+        self.soften("rounding", Some((at, NEAR)), r, |s, e| s.fillet_edges(r, e))
     }
     pub fn fillet_all(&self, r: f64) -> Result<Shape, String> {
         self.soften("rounding", None, r, |s, e| s.fillet_edges(r, e))
     }
+    /// The same for points that lie up to `near` off their edge, as those on
+    /// the straight pieces of a curved one do.
+    pub(crate) fn fillet_near(&self, at: &[P], r: f64, near: f64) -> Result<Shape, String> {
+        let one =
+            |r: f64| self.soften("rounding", Some((at, near)), r, |s, e| s.fillet_edges(r, e));
+        // A round over the whole of a face leaves none of it, which the engine
+        // can't do. A hair less leaves a hair of it.
+        one(r).or_else(|e| one(r - 1e-3).map_err(|_| e))
+    }
+    /// Where three edges or more meet, the engine bevels the corner off as
+    /// well. Cut one after another they leave it to the bevels themselves, as
+    /// the mesh has it and as a file or a mill would.
+    /// Where that fails, other orders may work.
+    pub(crate) fn bevel(&self, at: &[P], d: f64, near: f64) -> Result<Shape, String> {
+        let one = |s: &Shape, at: &[P]| {
+            s.soften("the chamfer", Some((at, near)), d, |s, e| {
+                s.chamfer_edges(d, e)
+            })
+        };
+        let each = |at: &[P]| (at.iter()).try_fold(self.clone(), |s, p| one(&s, &[*p]));
+        let (inside, outside): (Vec<P>, Vec<P>) = at.iter().partition(|p| self.inside(**p));
+        let back = || each(&at.iter().rev().copied().collect::<Vec<_>>());
+        let first = if self.meeting(at).iter().all(|m| m.1 < 3) {
+            one(self, at)
+        } else {
+            each(at)
+        };
+        if first.is_ok() || at.len() < 2 {
+            return first;
+        }
+        first
+            .or_else(|e| each(&[&inside[..], &outside].concat()).map_err(|_| e))
+            .or_else(|e| each(&[&outside[..], &inside].concat()).map_err(|_| e))
+            .or_else(|e| back().map_err(|_| e))
+            .or_else(|e| one(self, at).map_err(|_| e))
+    }
+    /// Is the edge nearest to this place an inside corner?
+    fn inside(&self, p: P) -> bool {
+        self.0.iter().any(|s| {
+            let all = corners(s);
+            let far = |e: &Edge| e.project(v(p)).0.distance(v(p));
+            let Some(e) = all.into_iter().min_by(|a, b| far(a).total_cmp(&far(b))) else {
+                return false;
+            };
+            let at = e.project(v(p)).0;
+            let looks: Vec<DVec3> = (s.iter_face())
+                .filter(|f| f.iter_edge().any(|o| named(o) == named(e)))
+                .map(|f| f.project(at).1)
+                .collect();
+            let [a, b] = looks.as_slice() else {
+                return false;
+            };
+            far(e) < 1.0 && s.contains(at + (*a - *b) * 1e-3) && s.contains(at + (*b - *a) * 1e-3)
+        })
+    }
+    /// The ends of the edges nearest to these places, and how many of those
+    /// edges share each.
+    fn meeting(&self, at: &[P]) -> Vec<(DVec3, usize)> {
+        let mut meet: Vec<(DVec3, usize)> = Vec::new();
+        for p in at {
+            let all = self.0.iter().flat_map(corners);
+            let far = |e: &Edge| e.project(v(*p)).0.distance(v(*p));
+            let Some(e) = all.min_by(|a, b| far(a).total_cmp(&far(b))) else {
+                break;
+            };
+            for q in [e.start_point(), e.end_point()] {
+                match meet.iter_mut().find(|m| m.0.distance(q) < 1e-6) {
+                    Some(m) => m.1 += 1,
+                    None => meet.push((q, 1)),
+                }
+            }
+        }
+        meet
+    }
     /// Bevels the edges nearest to these points, taking `d` off each side.
     pub fn chamfer(&self, at: &[P], d: f64) -> Result<Shape, String> {
-        self.soften("the chamfer", Some(at), d, |s, e| s.chamfer_edges(d, e))
+        self.soften("the chamfer", Some((at, NEAR)), d, |s, e| {
+            s.chamfer_edges(d, e)
+        })
     }
     pub fn chamfer_all(&self, d: f64) -> Result<Shape, String> {
         self.soften("the chamfer", None, d, |s, e| s.chamfer_edges(d, e))
@@ -257,7 +334,7 @@ impl Shape {
     fn soften(
         &self,
         what: &str,
-        at: Option<&[P]>,
+        at: Option<(&[P], f64)>,
         size: f64,
         f: impl Fn(&Solid, Vec<&Edge>) -> Result<Solid, cadrum::Error>,
     ) -> Result<Shape, String> {
@@ -269,7 +346,7 @@ impl Shape {
             .collect::<Result<_, _>>()?;
         let picked = match at {
             None => corners,
-            Some(points) => {
+            Some((points, reach)) => {
                 let mut picked = vec![Vec::new(); self.0.len()];
                 for p in points {
                     numbers(what, p)?;
@@ -280,10 +357,10 @@ impl Shape {
                             .flat_map(|(i, l)| l.iter().map(move |e| (i, *e, far(e))))
                             .min_by(|a, b| a.2.total_cmp(&b.2)))
                     })?;
-                    let Some((i, e, _)) = near.filter(|n| n.2 <= NEAR) else {
+                    let Some((i, e, _)) = near.filter(|n| n.2 <= reach) else {
                         return Err(format!("there is no edge at {p:?}"));
                     };
-                    if !picked[i].iter().any(|o: &&Edge| o.id() == e.id()) {
+                    if !picked[i].iter().any(|o: &&Edge| named(o) == named(e)) {
                         picked[i].push(e);
                     }
                 }
@@ -482,6 +559,9 @@ pub struct Stored {
 }
 
 impl Stored {
+    pub(crate) fn parts(&self) -> (&[u8], &Place) {
+        (&self.data, &self.place)
+    }
     pub(crate) fn new(data: Arc<Vec<u8>>, place: Place) -> Stored {
         Stored { data, place }
     }
@@ -497,53 +577,63 @@ impl Stored {
     pub fn open(&self) -> Result<Shape, String> {
         let mut data = self.data.as_slice();
         let solids = engine("opening the shape", || Solid::read_brep(&mut data))?;
-        let p = &self.place;
-        let col = |c: usize| DVec3::new(p.lin[0][c], p.lin[1][c], p.lin[2][c]);
-        let (x, y, mut z) = (col(0), col(1), col(2));
-        let k = x.length();
-        if !p.even() {
-            return Err("it is stretched, which an exact shape can't be".into());
-        }
-        let mirrored = p.mirrors();
-        if mirrored {
-            z = -z;
-        }
-        let turn = cadrum::DQuat::from_mat3(&cadrum::DMat3::from_cols(x / k, y / k, z / k));
-        let (axis, angle) = turn.normalize().to_axis_angle();
-        engine("placing the shape", || {
-            Ok(Shape(
-                solids
-                    .into_iter()
-                    .map(|mut s| {
-                        if mirrored {
-                            s = s.mirror(DVec3::ZERO, DVec3::Z);
-                        }
-                        if (k - 1.0).abs() > 1e-9 {
-                            s = s.scale(DVec3::ZERO, k);
-                        }
-                        if angle.abs() > 1e-12 {
-                            s = s.rotate(DVec3::ZERO, axis, angle);
-                        }
-                        s.translate(v(p.at))
-                    })
-                    .collect(),
-            ))
-        })
+        Ok(Shape(placed(solids, &self.place)?))
     }
+}
+
+/// Solids moved to a place, which may turn, mirror and size but not stretch.
+fn placed(solids: Vec<Solid>, p: &Place) -> Result<Vec<Solid>, String> {
+    let col = |c: usize| DVec3::new(p.lin[0][c], p.lin[1][c], p.lin[2][c]);
+    let (x, y, mut z) = (col(0), col(1), col(2));
+    let k = x.length();
+    if !p.even() {
+        return Err("it is stretched, which an exact shape can't be".into());
+    }
+    let mirrored = p.mirrors();
+    if mirrored {
+        z = -z;
+    }
+    let turn = cadrum::DQuat::from_mat3(&cadrum::DMat3::from_cols(x / k, y / k, z / k));
+    let (axis, angle) = turn.normalize().to_axis_angle();
+    engine("placing the shape", || {
+        Ok(solids
+            .into_iter()
+            .map(|mut s| {
+                if mirrored {
+                    s = s.mirror(DVec3::ZERO, DVec3::Z);
+                }
+                if (k - 1.0).abs() > 1e-9 {
+                    s = s.scale(DVec3::ZERO, k);
+                }
+                if angle.abs() > 1e-12 {
+                    s = s.rotate(DVec3::ZERO, axis, angle);
+                }
+                s.translate(v(p.at))
+            })
+            .collect())
+    })
+}
+
+/// An edge told from every other. The engine's own name for it is not enough:
+/// the top of an extrusion is its bottom in another place, name and all.
+type Name = (u64, [i64; 3]);
+fn named(e: &Edge) -> Name {
+    let mid = (e.start_point() + e.end_point()) * 5e5;
+    (e.id(), mid.to_array().map(|x| x.round() as i64))
 }
 
 /// The edges where two faces meet at an angle: not the seam down the side of a
 /// cylinder, and not where a round already runs smoothly into a face.
 fn corners(s: &Solid) -> Vec<&Edge> {
-    let mut beside: HashMap<u64, Vec<&cadrum::Face>> = HashMap::new();
+    let mut beside: HashMap<Name, Vec<&cadrum::Face>> = HashMap::new();
     for f in s.iter_face() {
         for e in f.iter_edge() {
-            beside.entry(e.id()).or_default().push(f);
+            beside.entry(named(e)).or_default().push(f);
         }
     }
     s.iter_edge()
         .filter(|e| {
-            let Some([a, b]) = beside.get(&e.id()).map(Vec::as_slice) else {
+            let Some([a, b]) = beside.get(&named(e)).map(Vec::as_slice) else {
                 return false;
             };
             let line = e.approximation_segments(Tessellation {
@@ -566,6 +656,10 @@ fn corners(s: &Solid) -> Vec<&Edge> {
 pub(crate) struct Triangles {
     pub verts: Vec<P>,
     pub tris: Vec<[u32; 3]>,
+    /// The engine's name for the face of each.
+    pub of: Vec<u64>,
+    /// Which way the true surface looks at each corner of each.
+    pub looks: Vec<[DVec3; 3]>,
 }
 
 pub(crate) fn triangles(s: &Solid, tolerance: f64) -> Result<Triangles, String> {
@@ -602,11 +696,20 @@ pub(crate) fn triangles(s: &Solid, tolerance: f64) -> Result<Triangles, String> 
             n
         })
         .collect();
-    let tris = m
-        .indices
-        .chunks_exact(3)
-        .map(|t| [to[t[0]], to[t[1]], to[t[2]]])
-        .filter(|t| t[0] != t[1] && t[1] != t[2] && t[2] != t[0])
-        .collect();
-    Ok(Triangles { verts, tris })
+    let mut out = Triangles {
+        verts,
+        tris: Vec::new(),
+        of: Vec::new(),
+        looks: Vec::new(),
+    };
+    for (t, id) in m.indices.chunks_exact(3).zip(m.face_ids) {
+        let one = [to[t[0]], to[t[1]], to[t[2]]];
+        if one[0] != one[1] && one[1] != one[2] && one[2] != one[0] {
+            out.tris.push(one);
+            out.of.push(id);
+            out.looks
+                .push([m.normals[t[0]], m.normals[t[1]], m.normals[t[2]]]);
+        }
+    }
+    Ok(out)
 }

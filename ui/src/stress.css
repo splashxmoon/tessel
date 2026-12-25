@@ -1,0 +1,34 @@
+/* The Stress panel's own pieces: the steps, triples of numbers, what to change, and tables. */
+.stress-step { display: flex; align-items: center; gap: var(--s-3); font-weight: 600; }
+.stress-step b { flex: none; display: grid; place-items: center; width: 18px; height: 18px; border-radius: 50%; background: var(--soft); color: var(--aui-muted); font-size: 11px; font-weight: 600; font-variant-numeric: tabular-nums; }
+.stress-step[data-done] b { background: var(--good-soft); color: var(--good); }
+.stress-step svg { width: 12px; height: 12px; }
+.trio { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: var(--s-3); }
+.trio label { display: flex; align-items: center; gap: var(--s-2); min-width: 0; padding: 0 var(--s-3); height: 28px; border-radius: var(--r-1); background: var(--soft); color: var(--aui-muted); font-size: var(--t-2); }
+.trio input { flex: 1; width: 0; min-width: 0; border: 0; background: none; color: var(--aui-ink); text-align: right; font: inherit; font-variant-numeric: tabular-nums; outline: none; }
+.trio label:focus-within { box-shadow: 0 0 0 2px var(--aui-focus); }
+.one { display: flex; align-items: center; justify-content: space-between; gap: var(--s-4); min-height: 28px; }
+.one .trio { width: 118px; grid-template-columns: 1fr; flex: none; }
+.tips { margin: 0; padding: 0; list-style: none; display: flex; flex-direction: column; gap: var(--s-4); }
+.tips li { position: relative; padding-left: 16px; line-height: 1.5; overflow-wrap: anywhere; }
+.tips li::before { content: ""; position: absolute; left: 2px; top: 0.55em; width: 7px; height: 7px; border-radius: 50%; background: var(--good); }
+.tips li[data-level="warn"]::before { background: var(--warn); }
+.tips li[data-level="bad"]::before { background: var(--bad); }
+.tips .link { display: block; margin-top: var(--s-1); }
+.grid-of { width: 100%; border-collapse: collapse; font-size: var(--t-2); font-variant-numeric: tabular-nums; }
+.grid-of th { padding: 0 var(--s-3) var(--s-2) 0; text-align: right; font-weight: 500; color: var(--aui-muted); white-space: nowrap; }
+.grid-of td { padding: var(--s-2) var(--s-3) var(--s-2) 0; text-align: right; border-top: 1px solid var(--aui-border); overflow-wrap: anywhere; user-select: text; }
+.grid-of :is(th, td):first-child { text-align: left; }
+.grid-of :is(th, td):last-child { padding-right: 0; }
+.grid-of [data-level="bad"] { color: var(--bad); font-weight: 600; }
+.grid-of [data-level="warn"] { color: var(--warn); font-weight: 600; }
+.case { display: flex; flex-direction: column; gap: var(--s-2); padding: var(--s-4) 0; border-top: 1px solid var(--aui-border); }
+.case[data-on] input { font-weight: 600; }
+.case > input { width: 100%; border: 0; padding: 2px 0; background: none; color: var(--aui-ink); font: inherit; border-radius: 4px; }
+.case > input:focus-visible { outline: 2px solid var(--aui-focus); outline-offset: 2px; }
+.case p { color: var(--aui-muted); font-size: var(--t-2); font-variant-numeric: tabular-nums; }
+.case p b { color: var(--aui-ink); font-weight: 600; }
+.case p b[data-level="bad"] { color: var(--bad); }
+.case p b[data-level="warn"] { color: var(--warn); }
+.case nav { display: flex; flex-wrap: wrap; gap: var(--s-5); font-size: var(--t-2); }
+.pair { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--s-4); }

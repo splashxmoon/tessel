@@ -2,6 +2,7 @@
 import * as G from "../draft/geom.ts";
 import type { P, Shape } from "../draft/geom.ts";
 import { take } from "./edges.ts";
+import { outlinesOf } from "./bring.ts";
 import { near, pin, without, type Ask, type Command, type Hit, type Reply, type Sketcher } from "./engine.ts";
 import { find, geo, names, owner, round, rule, RULES, shape, size, soft, tips, unshape, where, type Doc, type Geo, type Rule, type Size } from "./model.ts";
 
@@ -153,6 +154,16 @@ function* dot(E: Sketcher): Command {
   for (;;) { const r: Reply = yield point("Place a point"); if (!r.p) return; const id = E.fresh("point"); void E.add([geo(id, "point", [r.p])], pin(r, id)); }
 }
 
+/** Lines of the part for the sketch, each with a name of its own, without what is there already. */
+export function taken(E: Pick<Sketcher, "doc" | "fresh">, list: Parameters<typeof take>[0][]): ReturnType<typeof take>[] {
+  const used: string[] = [], seen = new Set(E.doc.geos.map((g) => JSON.stringify([g.kind, g.pts]))), made: ReturnType<typeof take>[] = [];
+  for (const e of list) {
+    const t = take(e, (k) => E.fresh(k, used)), k = JSON.stringify([t.geo.kind, t.geo.pts]);
+    if (seen.has(k)) continue;
+    seen.add(k); used.push(t.geo.id); made.push(t);
+  }
+  return made;
+}
 /** Edges of the part become lines and arcs of the sketch, held where they are. */
 function* project(E: Sketcher): Command {
   if (!E.edges.length) return E.say("There is no part to take edges from.", true);
@@ -160,11 +171,34 @@ function* project(E: Sketcher): Command {
     const r: Reply = yield { k: "pick", edge: true, msg: "Click an edge of the part, or Enter to stop", opts: E.edges.some((e) => e.on) ? ["All in this plane"] : [] };
     const list = r.opt ? E.edges.filter((e) => e.on) : r.edge ? [r.edge] : [];
     if (!list.length) return;
-    const used: string[] = [], seen = new Set(E.doc.geos.map((g) => JSON.stringify([g.kind, g.pts])));
-    const made = list.map((e) => take(e, (k) => E.fresh(k, used))).filter(({ geo: g }) => { const k = JSON.stringify([g.kind, g.pts]); if (seen.has(k)) return false; seen.add(k); used.push(g.id); return true; });
+    const made = taken(E, list);
     if (made.length) void E.add(made.map((m) => m.geo), made.map((m) => m.rule));
     if (r.opt) return;
   }
+}
+
+/** Where the part crosses the plane of the sketch. */
+function crossed(E: Sketcher) {
+  if (!E.cuts.length) return E.say("The part does not cross this plane.", true);
+  const made = taken(E, E.cuts);
+  if (!made.length) return E.say("Those lines are in the sketch already.");
+  void E.add(made.map((m) => m.geo), made.map((m) => m.rule));
+  E.say(`Added ${made.length} ${made.length === 1 ? "line" : "lines"} where the part crosses this plane.`);
+}
+/** Outlines from a DXF or an SVG file, held where the file has them. */
+function bring(E: Sketcher) {
+  const input = document.createElement("input");
+  input.type = "file"; input.accept = ".dxf,.svg,image/svg+xml";
+  input.onchange = () => void (async () => {
+    const f = input.files?.[0];
+    if (!f) return;
+    try {
+      const r = outlinesOf(await f.text(), /\.svg$/i.test(f.name) ? "svg" : "dxf", (k, used) => E.fresh(k, used));
+      await E.add(r.geos, r.geos.map((g) => rule("fixed", [g.id])));
+      E.say(`Brought in ${r.geos.length} ${r.geos.length === 1 ? "line" : "lines"} from ${f.name}.${r.said ? ` ${r.said}` : ""}`);
+    } catch (e) { E.say((e as Error).message, true); }
+  })();
+  input.click();
 }
 
 // ---- Changing ----
@@ -435,6 +469,8 @@ export const COMMANDS: Record<string, Entry> = {
   SPLINE: { label: "Smooth curve", short: ["SPL"], about: "Through the points you click", group: "Draw", run: spline },
   POINT: { label: "Point", short: ["PO"], about: "To build on", group: "Draw", run: dot },
   PROJECT: { label: "Edges of the part", short: ["PJ", "PROJ"], about: "Take edges of the part into the sketch", group: "Draw", run: project },
+  INTERSECT: { label: "Where the part crosses", short: ["IS", "SECTION"], about: "The outline of the part cut by this plane", group: "Draw", run: now(crossed) },
+  IMPORT: { label: "Bring in a drawing", short: ["IMP", "INSERT"], about: "Outlines from a DXF or SVG file", group: "Draw", run: now(bring) },
   TRIM: { label: "Trim", short: ["TR"], about: "Cut away up to the next crossing", group: "Change", run: trim },
   EXTEND: { label: "Extend", short: ["EX"], about: "Make longer up to the next curve", group: "Change", run: extend },
   OFFSET: { label: "Offset", short: ["O"], about: "The same outline further in or out", group: "Change", run: offsets },

@@ -15,6 +15,21 @@ export function pieces(data: ArrayBuffer): Float32Array {
   for (const l of out) { all.set(l, i); i += l.length; }
   return all;
 }
+/** Where the triangles of the mesh cross a plane, as pieces of line. */
+export function crossing(data: ArrayBuffer, plane: Plane): Float32Array {
+  const n = new Uint32Array(data), f = new Float32Array(data), out: number[] = [];
+  for (let p = 0, at = 1; p < n[0]; p++) {
+    const c = n[at], e = n[at + 1]; at += 2;
+    for (let t = at; t < at + c * 3; t += 9) {
+      const h = [0, 3, 6].map((k) => { const d = dot(f, t + k, plane.at, plane.n); return Math.abs(d) < 1e-4 ? 0 : d; }), cut: number[][] = [];
+      // A corner on the plane counts as above it, so that an edge that lies in it is found once.
+      for (const [i, j] of [[0, 1], [1, 2], [2, 0]]) if (h[i] >= 0 !== h[j] >= 0) { const k = h[i] / (h[i] - h[j]); cut.push([0, 1, 2].map((x) => f[t + i * 3 + x] + (f[t + j * 3 + x] - f[t + i * 3 + x]) * k)); }
+      if (cut.length === 2) out.push(...cut[0], ...cut[1]);
+    }
+    at += c * 6 + e * 7 + c / 3;
+  }
+  return new Float32Array(out);
+}
 const dot = (a: ArrayLike<number>, i: number, o: G3, u: G3) => (a[i] - o[0]) * u[0] + (a[i + 1] - o[1]) * u[1] + (a[i + 2] - o[2]) * u[2];
 
 /** Flattens the pieces onto the plane and joins what runs on smoothly. */

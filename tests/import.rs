@@ -196,8 +196,8 @@ fn damaged_stl_files_say_what_is_wrong() {
     let d = export::stl(&block(1.0, 2.0, 3.0));
     assert!(refusal(&d[..d.len() - 20]).contains("cut short"));
     assert!(refusal(b"").contains("empty"));
-    assert!(refusal(b"hello there").contains("not an STL"));
-    assert!(refusal("words and more words ".repeat(30).as_bytes()).contains("not an STL"));
+    assert!(refusal(b"hello there").contains("not a kind of model"));
+    assert!(refusal("words and more words ".repeat(30).as_bytes()).contains("not a kind of model"));
     let mut nan = d.clone();
     nan[84 + 12..84 + 16].copy_from_slice(&f32::NAN.to_le_bytes());
     assert!(refusal(&nan).contains("isn't a number"));

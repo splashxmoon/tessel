@@ -1,6 +1,7 @@
 import type { GoalsPoll } from "./goals";
 import type { Spinner, Spun } from "./motion";
 import type { ExplorePoll } from "./explore";
+import type { Level, Offer } from "./suggest";
 import type { SimId, SimPoll, StressState } from "./sim";
 
 /** The Rust core. In the app it is a direct call; in the browser (development) a local server. */
@@ -33,10 +34,14 @@ export async function bin(name: string): Promise<ArrayBuffer> {
 }
 /** Ask where to save or what to open. Null when the person cancels. */
 export const pickSave = (name: string) => shell<string | null>("pick_save", { name });
-export const pickOpen = (kind: "rhai" | "dxf" | "cad" = "rhai") => shell<string | null>("pick_open", { kind });
+export const pickOpen = (kind: "model" | "dxf" | "cad" | "settings" = "model") => shell<string | null>("pick_open", { kind });
 export const openUrl = (url: string) => shell<null>("open_url", { url });
 /** Show a file in Finder, or open it in the program that owns it. */
 export const reveal = (path: string) => shell<null>("reveal", { path });
+/** Files the computer asked Tessel to open since the last time this was asked. */
+export const handed = () => shell<string[] | null>("opened", {}).then((l) => l ?? []);
+/** Everything is kept: the window may close. */
+export const bye = () => { if (inApp) void shell("closed", {}); };
 /** Colour what is behind the page like the page. */
 export const tone = (dark: boolean) => { if (inApp) void shell("tone", { dark }); };
 /** Small things this window remembers, like the width of a panel. */
@@ -58,19 +63,27 @@ export const bytes = (s: string) => new TextEncoder().encode(s).length;
 export type Vec3 = [number, number, number];
 export type Param = { name: string; value: number; min: number; max: number; whole: boolean };
 /** What the mates leave a part free to do, and where they took it from: turned by `lin`, then moved by `at`. */
-export type Free = { part: string; still: boolean; left: number; ways: string[]; lin: [Vec3, Vec3, Vec3]; at: Vec3 };
+export type Free = { part: string; still: boolean; left: number; ways: string[]; lin: [Vec3, Vec3, Vec3]; at: Vec3; /** The same as motions about `mid`: a shift in mm and a turn in radians. */ moves?: number[][]; mid?: Vec3 };
+/** What the script says about parts beyond their shape: catalogue items by part number, notes, groups and the order of building. */
+export type Kept = { stock: [number, { family: string; size: string; code: string }][]; bought: [string, string][]; remarks: [string, string][]; groups: { name: string; parts: string[] }[]; order: { parts: string[]; say: string }[] };
 export type Reference = { name: string; plane: boolean; p: Vec3; n: Vec3 };
+import type { Thread } from "./sizes";
 export type Extra = {
   refs: Reference[]; table: { active: string; sets: string[] } | null;
   /** Numbers the script works out at its top level, by variable. */
   worked: [string, number][]; free: Free[];
+  kept?: Kept;
   /** Why this is not the whole model, when it was rolled back. */
   rolled: string | null;
+  /** Parts that are sheet metal or a frame of bars (lib/sheet.ts). */
+  work?: import("./sheet.ts").Work[];
+  /** Screw threads, for the view to mark. */
+  threads?: Thread[];
 };
 /** How two parts sit: how far apart at the closest, or what they share. */
 export type Pair = { a: number; b: number; gap: number; clash_mm3: number };
 export type ModelInfo = {
-  parts: { name: string; color: Vec3; triangles: number; /** Seen, not printed. */ aid?: boolean; /** An imported part that still has its true curves. */ exact?: boolean }[];
+  parts: { name: string; color: Vec3; triangles: number; /** Seen, not printed. */ aid?: boolean; /** Every step of it can be made with true curves. */ exact?: boolean; /** The step that can't, where exact shapes are made at all. */ lost?: string | null }[];
   params: Param[];
   log: string[];
   min: Vec3;
@@ -89,8 +102,8 @@ export type Facts = {
   clashes: { a: number; b: number; volume_mm3: number }[]; gaps: [number, number, number][];
   volume_mm3: number; centre: Vec3;
 };
-export type Machine = { name: string; bed: Vec3; bambu: boolean; avoid: [number, number]; closed: boolean; bed_heat: number };
-export type Material = { name: string; density: number; nozzle: number; bed: number };
+export type Machine = { name: string; bed: Vec3; bambu: boolean; avoid: [number, number]; closed: boolean; bed_heat: number; nozzle: number; nozzle_heat: number; speed: number; tools: number; own: boolean };
+export type Material = { name: string; density: number; nozzle: number; bed: number; kind: string; range: [number, number]; own: boolean };
 export type Fix = { label: string; act: "lay" | "spin" | "supports" | "brim" | "scale" | "copies" | "apart" | "petg" | "ask"; value: number };
 export type Issue = { level: "stop" | "warn" | "info" | "ok"; title: string; detail: string; piece: number | null; mark: "overhang" | "thin" | null; fixes: Fix[] };
 export type Check = {
@@ -103,7 +116,9 @@ export type Account = { id: string; tool: string; label: string; dir: string; re
 export type Attached = { id: string; name: string; kind: "picture" | "mesh" | "pdf" | "text"; about?: string; thumb?: string };
 export type Skill = { name: string; about: string };
 export type ChatItem = {
-  kind: "say" | "step" | "error";
+  kind: "say" | "step" | "error" | "note";
+  /** What was chosen on the model when this was sent, in a few words. */
+  about?: string | null;
   who?: "You" | "Designer" | "Reviewer";
   text?: string; files?: Attached[] | null;
   id?: number; name?: string; summary?: string; input?: string; output?: string; error?: string;
@@ -125,6 +140,8 @@ export type PrinterStatus = {
   online: boolean; state: string; percent: number; minutes_left: number; layer: number; layers: number;
   nozzle: number; nozzle_target: number; bed: number; bed_target: number; file: string; error: string;
   ams: { slot: number; material: string; color: string }[];
+  /** The spool holder's filament, the nozzle in mm (0 unsaid), and seconds since it was heard. */
+  spool: string; nozzle_size: number; heard: number;
 };
 export type PrinterState = {
   printer: { name: string; ip: string; serial: string; model: string; has_code: boolean } | null;
@@ -133,15 +150,20 @@ export type PrinterState = {
   made: [number, number] | null;
 };
 /** `kinds` has minutes and grams per kind of line, in the order of PATH_NAMES. */
-export type SliceSummary = { layers: number; height: number; minutes: number; grams: number; metres: number; kinds: [number, number][] };
+export type SliceSummary = { layers: number; height: number; minutes: number; grams: number; metres: number; kinds: [number, number][];
+  /** Grams of each filament, how often it changes, and the grams that throws away. */
+  tools: number[]; changes: number; waste: number; notes: string[] };
 export type Poll = {
   slice: { running: boolean; error: string | null; summary: SliceSummary | null };
-  flow: { running: boolean; progress: number; history: [number, number][]; field: number; report: FlowReport | null; error: string | null; direction: string; /** The parts that turned in the run, and "gpu" when it was a fast preview. */ spinners: Spinner[]; device: string };
+  /** `fits`: it was run on the model on show. */
+  flow: { fits: boolean; running: boolean; progress: number; history: [number, number][]; field: number; report: FlowReport | null; error: string | null; direction: string; /** The parts that turned in the run, and "gpu" when it was a fast preview. */ spinners: Spinner[]; device: string };
   stress: StressState;
   sims: Record<SimId, SimPoll>;
   goals: GoalsPoll;
   chat: {
     /** The chat on show, the one the agent works in, and one with an answer not seen yet. */
+    /** How much the agent may do in this run, whose model came in last, and the suggestion of the chat on show. */
+    level: Level; scriptOf: string; offer: { rev: number; state: Offer["state"]; whole: boolean } | null;
     id: string; title: string; work: { id: string; title: string } | null; news: { id: string; title: string } | null;
     running: boolean; status: string; clock?: string; from: number; items: ChatItem[]; rev: number; script: string | null; draw: { id: number; script: string } | null;
     /** The answer being written, the kind of block it is in, and a drawing's commands so far. */
@@ -155,7 +177,11 @@ export type Start = {
   version: string; script: string | null; drawing: unknown; prefs: Prefs | null; examples: { name: string; script: string }[];
   language: string; machines: Machine[]; materials: Material[]; slicer: string | null; printer: PrinterState;
 };
-export type SliceSettings = { layer: number; walls: number; infill: number; shells: number; supports: boolean; brim: boolean; speed: number };
+export type SliceSettings = { layer: number; walls: number; infill: number; shells: number; supports: boolean; brim: boolean;
+  /** mm/s, or 0 for the printer's own pace. */
+  speed: number;
+  top: number | null; bottom: number | null; pattern: string; adaptive: boolean; first: number; seam: string; ironing: boolean; thin: boolean;
+  support_style: string; support_angle: number; support_bed_only: boolean; bridge: number; brim_width: number; raft: number; foot: number; xy: number; flow: number };
 export type FlowSettings = { direction: string; speed: number; fluid: string; cells: number; ground: boolean; passes: number };
 export type Prefs = {
   machine: string; material: string; slice: SliceSettings; flow: FlowSettings;
@@ -164,12 +190,16 @@ export type Prefs = {
   effort: string;
   /** The agent may look things up online, and the skills it should leave alone. */
   web: boolean; skillsOff: string[];
+  /** How much the agent does by itself. */
+  level: Level;
   /** What a kilogram of each material costs. */
   price: Record<string, number>;
 };
 export const DEFAULTS: Prefs = {
   machine: "Bambu Lab A1", material: "PLA",
-  slice: { layer: 0.2, walls: 3, infill: 15, shells: 4, supports: false, brim: false, speed: 100 },
+  slice: { layer: 0.2, walls: 3, infill: 15, shells: 4, supports: false, brim: false, speed: 0,
+    top: null, bottom: null, pattern: "lines", adaptive: false, first: 0, seam: "aligned", ironing: false, thin: true,
+    support_style: "normal", support_angle: 50, support_bed_only: false, bridge: 10, brim_width: 5, raft: 0, foot: 0.1, xy: 0, flow: 1 },
   flow: { direction: "+x", speed: 20, fluid: "air", cells: 32, ground: false, passes: 2 },
-  account: "", model: "", effort: "high", review: true, web: true, skillsOff: [], price: {},
+  account: "", model: "", effort: "high", review: true, web: true, skillsOff: [], price: {}, level: "suggest",
 };

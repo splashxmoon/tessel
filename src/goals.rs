@@ -6,7 +6,7 @@
 use crate::mesh::Mesh;
 use crate::script::{self, Model};
 use crate::simulate::{self, Lab, few, why};
-use crate::{print, stress, stressdata};
+use crate::{cfd, materials, print, stress, stressdata};
 use serde::Serialize;
 use serde_json::{Map, Value, json};
 use std::collections::BTreeMap;
@@ -30,6 +30,7 @@ struct Figure {
 
 const LENGTH: &[(&str, f64)] = &[("mm", 1.0), ("cm", 10.0), ("m", 1000.0)];
 const RATIO: &[(&str, f64)] = &[];
+const NEWTONS: &[(&str, f64)] = &[("N", 1.0), ("kN", 1000.0)];
 const CELSIUS: &[(&str, f64)] = &[("C", 1.0)];
 
 #[rustfmt::skip]
@@ -39,16 +40,26 @@ const FIGURES: &[Figure] = &[
     Figure { word: "depth", test: None, units: LENGTH, more: None, says: "Depth" },
     Figure { word: "height", test: None, units: LENGTH, more: None, says: "Height" },
     Figure { word: "weight", test: None, units: &[("g", 1.0), ("kg", 1000.0)], more: None, says: "Weighs" },
+    Figure { word: "wall", test: None, units: LENGTH, more: Some(true), says: "Thinnest wall" },
+    Figure { word: "cost", test: None, units: &[("$", 1.0), ("USD", 1.0)], more: Some(false), says: "Material costs" },
     Figure { word: "safety", test: Some("stress"), units: RATIO, more: Some(true), says: "Safety factor" },
     Figure { word: "bend", test: Some("stress"), units: LENGTH, more: Some(false), says: "Bends" },
     Figure { word: "stress", test: Some("stress"), units: &[("MPa", 1.0)], more: Some(false), says: "Highest stress" },
     Figure { word: "hottest", test: Some("heat"), units: CELSIUS, more: Some(false), says: "Hottest spot" },
     Figure { word: "coldest", test: Some("heat"), units: CELSIUS, more: Some(true), says: "Coldest spot" },
     Figure { word: "ringing", test: Some("shake"), units: &[("Hz", 1.0), ("kHz", 1000.0)], more: None, says: "Lowest ringing speed" },
+    Figure { word: MARGIN, test: Some("shake"), units: &[("%", 1.0)], more: Some(true), says: "Rings away from" },
     Figure { word: "folding", test: Some("buckle"), units: RATIO, more: Some(true), says: "Folds only" },
+    Figure { word: "drag", test: Some("flow"), units: NEWTONS, more: None, says: "Drag" },
+    Figure { word: "lift", test: Some("flow"), units: NEWTONS, more: None, says: "Lift" },
+    Figure { word: "downforce", test: Some("flow"), units: NEWTONS, more: None, says: "Downforce" },
     Figure { word: COLLISIONS, test: Some("motion"), units: RATIO, more: Some(false), says: "Nothing collides as it moves" },
 ];
 const COLLISIONS: &str = "collisions";
+/// How far the speeds it rings at keep from the ones it is shaken at.
+const MARGIN: &str = "ringing margin";
+/// How many of those speeds are looked for: the most the test gives.
+const MODES: usize = 12;
 
 /// One line of what the design must do.
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -69,6 +80,8 @@ pub struct Goal {
     pub ask: Value,
     /// The heat its stress check is to be added to.
     pub warm: Option<Value>,
+    /// The speeds to keep clear of, Hz, for a ringing margin.
+    pub avoid: Vec<f64>,
 }
 
 impl Goal {
@@ -108,9 +121,12 @@ impl Goal {
                 if above { "below" } else { "above" }
             )));
         }
+        // A price is written with its sign in front as often as behind.
+        let turned = rest.strip_prefix('$').map(|n| format!("{} $", n.trim()));
+        let rest = turned.as_deref().unwrap_or(rest);
         // The number ends where the unit begins.
         let cut = rest
-            .find(|c: char| (c.is_alphabetic() && c != 'x' && c != 'e') || "°%\"".contains(c))
+            .find(|c: char| (c.is_alphabetic() && c != 'x' && c != 'e') || "°%$\"".contains(c))
             .unwrap_or(rest.len());
         let (numbers, unit) = (
             rest[..cut].trim(),
@@ -152,7 +168,15 @@ impl Goal {
         if f.units[..] != *CELSIUS && f.word != COLLISIONS && limit.iter().any(|v| *v <= 0.0) {
             return Err(wrong("the limit must be above zero".into()));
         }
+        let avoid = if f.word == MARGIN {
+            shaken(&mut ask).map_err(wrong)?
+        } else {
+            Vec::new()
+        };
         proper(f, &mut ask).map_err(wrong)?;
+        if f.word == MARGIN {
+            ask["count"] = json!(MODES);
+        }
         Ok(Goal {
             title: title.trim().into(),
             figure: f.word,
@@ -162,6 +186,7 @@ impl Goal {
             unit,
             ask,
             warm: None,
+            avoid,
         })
     }
 
@@ -197,6 +222,7 @@ impl Goal {
         match self.unit.0 {
             "" => s,
             "C" => format!("{s} °C"),
+            "$" => format!("${s}"),
             u => format!("{s} {u}"),
         }
     }
@@ -210,6 +236,11 @@ impl Goal {
         let l = self.with_unit(l.join(" x "));
         match (self.figure, self.above, self.level) {
             ("size", ..) => format!("{says} {l}"),
+            (MARGIN, _, level) => {
+                let hz: Vec<_> = self.avoid.iter().map(|v| trimmed(few(*v))).collect();
+                let over = if level { "at least" } else { "over" };
+                format!("{says} {} Hz by {over} {l}", hz.join(" and "))
+            }
             ("folding", _, true) => format!("{says} at {l} times this load or more"),
             ("folding", ..) => format!("{says} over {l} times this load"),
             (_, true, true) => format!("{says} {l} or more"),
@@ -245,11 +276,82 @@ impl Goal {
     }
 }
 
-fn trimmed(s: String) -> String {
+pub(crate) fn trimmed(s: String) -> String {
     if s.contains('.') && !s.contains('e') {
         s.trim_end_matches('0').trim_end_matches('.').into()
     } else {
         s
+    }
+}
+
+/// The speeds a ringing margin keeps clear of, taken out of its settings.
+fn shaken(ask: &mut Value) -> Result<Vec<f64>, String> {
+    let given = (ask.as_object_mut().ok_or("its settings must be a map")?).remove("avoid");
+    let all = match given {
+        Some(Value::Array(l)) => l,
+        Some(v) => vec![v],
+        None => Vec::new(),
+    };
+    let hz = all
+        .iter()
+        .map(|v| v.as_f64().filter(|v| *v > 0.0 && v.is_finite()));
+    match hz.collect::<Option<Vec<f64>>>() {
+        Some(l) if !l.is_empty() => Ok(l),
+        _ => Err("say what shakes the part, in Hz: avoid: 50, or avoid: [25, 50]. A motor's speed in rpm divided by 60 is its Hz".into()),
+    }
+}
+
+/// The settings of an airflow goal: those of the wind tunnel, with as many
+/// cells as the shape needs where none are given.
+#[derive(Clone, Debug, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Wind {
+    speed: f64,
+    #[serde(default = "Wind::along")]
+    direction: String,
+    #[serde(default = "Wind::air")]
+    fluid: String,
+    #[serde(default)]
+    ground: bool,
+    cells: Option<u32>,
+}
+impl Wind {
+    fn along() -> String {
+        "+x".into()
+    }
+    fn air() -> String {
+        "air".into()
+    }
+    fn read(ask: &Value) -> Result<Wind, String> {
+        let w: Wind = serde_json::from_value(ask.clone()).map_err(|e| {
+            format!("an airflow goal takes speed (m/s), direction, fluid, ground and cells: {e}")
+        })?;
+        if !(w.speed > 0.0 && w.speed.is_finite()) {
+            return Err("the speed of the wind must be above nought, in m/s".into());
+        }
+        if !["+x", "-x", "+y", "-y", "+z", "-z"].contains(&w.direction.as_str()) {
+            return Err(format!(
+                "direction is where the air goes, one of +x, -x, +y, -y, +z and -z, not \"{}\"",
+                w.direction
+            ));
+        }
+        if crate::flowdata::fluid(&w.fluid).is_none() {
+            return Err(format!("the fluid is air or water, not \"{}\"", w.fluid));
+        }
+        if w.cells.is_some_and(|c| !(8..=160).contains(&c)) {
+            return Err("cells goes from 8 to 160".into());
+        }
+        Ok(w)
+    }
+    fn settings(&self, mesh: &Mesh) -> cfd::Settings {
+        cfd::Settings {
+            cells: (self.cells).unwrap_or_else(|| cfd::suggested_cells(mesh, &self.direction)),
+            direction: self.direction.clone(),
+            speed: self.speed,
+            fluid: self.fluid.clone(),
+            ground: self.ground,
+            passes: 2.0,
+        }
     }
 }
 
@@ -268,6 +370,9 @@ fn proper(f: &Figure, ask: &mut Value) -> Result<(), String> {
             ))
         };
     };
+    if test == "flow" {
+        return Wind::read(ask).map(|_| ());
+    }
     if test == "shake" {
         let o = ask.as_object_mut().ok_or("its settings must be a map")?;
         if ["turning", "count"].iter().any(|k| o.contains_key(*k)) {
@@ -277,12 +382,9 @@ fn proper(f: &Figure, ask: &mut Value) -> Result<(), String> {
     simulate::proper(test, ask)?;
     let given = |k: &str| ask[k].as_array().is_some_and(|l| !l.is_empty());
     if let Some(m) = ask["material"].as_str().filter(|m| !m.is_empty())
-        && stress::material(m).is_none()
+        && let Err(why) = stressdata::stuff(m)
     {
-        return Err(format!(
-            "there are no strength figures for \"{m}\". Choose one of {}",
-            stressdata::materials().join(", ")
-        ));
+        return Err(why.trim_end_matches('.').into());
     }
     if let Some(d) = ask["detail"].as_str()
         && !["", "quick", "normal", "fine"].contains(&d)
@@ -412,6 +514,9 @@ pub fn changed(before: &[Goal], after: &[Goal]) -> Vec<String> {
             .collect();
         differ.sort_unstable();
         differ.dedup();
+        if a.avoid != b.avoid {
+            differ.push("avoid");
+        }
         if !differ.is_empty() {
             out.push(format!(
                 "\"{name}\" is now tested differently: its {} changed.",
@@ -469,6 +574,11 @@ type Read = Result<Reading, String>;
 struct Found {
     figures: BTreeMap<&'static str, Read>,
     notes: Vec<String>,
+    /// What the test itself reported, and the settings it ran with, for a
+    /// report of the design.
+    whole: Value,
+    /// What it found over the part, and which parts those are.
+    shown: Option<(Arc<stressdata::Shown>, Vec<usize>)>,
 }
 
 /// The stress check, vibration and folding are never taken for better than
@@ -537,6 +647,7 @@ fn strained(r: &stress::Report, job: &stressdata::Job) -> Found {
             ),
         ]),
         notes: [job.notes.clone(), r.notes.clone()].concat(),
+        ..Found::default()
     }
 }
 
@@ -586,6 +697,7 @@ fn warmed(r: &Value, ask: &Value) -> Found {
             ("coldest", one("min_c", "min_at", "It is coldest")),
         ]),
         notes,
+        ..Found::default()
     }
 }
 
@@ -634,11 +746,246 @@ fn moved(r: &Value) -> Found {
     Found {
         figures: BTreeMap::from([(COLLISIONS, read)]),
         notes,
+        ..Found::default()
     }
 }
 
+/// How the goals of one of many versions of a design stand, and what the
+/// tests behind them found, by the names a search has for the figures. Each
+/// test runs once, at quick detail, and the wind tunnel, which takes minutes,
+/// is left out unless `full`, where every test runs as the script asks.
+pub struct Trial {
+    pub all: Vec<Verdict>,
+    /// The first stress check's and heat run's, or why there is none.
+    pub figures: BTreeMap<&'static str, Result<f64, String>>,
+}
+pub fn trial(
+    m: &Arc<Model>,
+    printing: &str,
+    full: bool,
+    stop: &Arc<AtomicBool>,
+    progress: &(dyn Fn(f32) + Sync),
+) -> Result<Trial, String> {
+    let mut q = (**m).clone();
+    if !full {
+        for g in &mut q.goals {
+            let rough = |a: &mut Value| a["detail"] = json!("quick");
+            if matches!(g.about().test, Some("stress" | "heat" | "shake" | "buckle")) {
+                rough(&mut g.ask);
+            }
+            g.warm.as_mut().map(rough).unwrap_or_default();
+        }
+    }
+    let q = Arc::new(q);
+    let c = Checks::default();
+    *lock(&c.stop) = stop.clone();
+    let only: Vec<usize> = (q.goals.iter().enumerate())
+        .filter(|(_, g)| full || !slow(g))
+        .map(|(i, _)| i + 1)
+        .collect();
+    if !only.is_empty() {
+        // Someone else watches how far it is, as the run itself is busy.
+        let done = AtomicBool::new(false);
+        std::thread::scope(|s| {
+            s.spawn(|| {
+                while !done.load(Ordering::Relaxed) {
+                    progress(c.poll()["progress"].as_f64().unwrap_or(0.0) as f32);
+                    std::thread::sleep(std::time::Duration::from_millis(100));
+                }
+            });
+            let r = c.run(&q, printing, Some(&only), stop);
+            done.store(true, Ordering::Relaxed);
+            r
+        })?;
+    }
+    let mut figures = BTreeMap::new();
+    let state = lock(&c.state);
+    for (word, name) in [
+        ("stress", "stress"),
+        ("bend", "bend"),
+        ("safety", "safety"),
+        ("hottest", "temperature"),
+    ] {
+        let test = FIGURES.iter().find(|f| f.word == word).and_then(|f| f.test);
+        let first = q.goals.iter().find(|g| g.about().test == test);
+        let ran = first
+            .and_then(|g| g.key())
+            .and_then(|k| state.ran.iter().find(|r| r.key == k));
+        let Some(ran) = ran else { continue };
+        let read = match &ran.found {
+            Ok(f) => match f.figures.get(word) {
+                Some(Ok(r)) => Ok(r.value[0]),
+                Some(Err(e)) => Err(e.clone()),
+                None => Err("the test did not give this figure".into()),
+            },
+            Err(e) => Err(e.clone()),
+        };
+        figures.insert(name, read);
+    }
+    drop(state);
+    let all = c.list(&q, printing);
+    Ok(Trial { all, figures })
+}
+/// Too slow to be tested for each of many versions.
+pub fn slow(g: &Goal) -> bool {
+    g.about().test == Some("flow")
+}
+/// Whether the goals bring a test of their own, "stress" or "heat".
+pub fn brings(goals: &[Goal], test: &str) -> bool {
+    goals.iter().any(|g| g.about().test == Some(test))
+}
+
+/// The thinnest wall of each part of a model, kept since a large one takes a
+/// moment and the goals are listed often.
+#[derive(Default)]
+struct Walls(Mutex<Option<Measured>>);
+type Measured = (Arc<Model>, Arc<Vec<f64>>);
+impl Walls {
+    fn of(&self, m: &Arc<Model>) -> Arc<Vec<f64>> {
+        let kept = lock(&self.0).clone().filter(|k| Arc::ptr_eq(&k.0, m));
+        kept.map(|k| k.1).unwrap_or_else(|| {
+            use rayon::prelude::*;
+            let all = m.parts.par_iter().map(|p| print::thinnest(&p.mesh).0);
+            let all: Arc<Vec<f64>> = Arc::new(all.collect());
+            *lock(&self.0) = Some((m.clone(), all.clone()));
+            all
+        })
+    }
+}
+
+/// The rough price of the material in some parts: typical, lowest, highest.
+pub(crate) fn price(parts: &[&script::Part], printing: &str) -> Result<(f64, f64, f64), String> {
+    let mut sum = (0.0, 0.0, 0.0);
+    for p in parts {
+        let name = if p.material.is_empty() {
+            print::material(printing).name
+        } else {
+            &p.material
+        };
+        let known = crate::engineering::material(name).zip(materials::price(name));
+        let (m, (typical, low, high)) =
+            known.ok_or_else(|| format!("the library has no price for {name}"))?;
+        let kg = p.mesh.volume().abs() / 1e6 * m.density;
+        sum = (sum.0 + kg * typical, sum.1 + kg * low, sum.2 + kg * high);
+    }
+    Ok(sum)
+}
+
+/// What the material of some parts costs: the figure is the typical price,
+/// and how far off it may be the spread between the cheapest and dearest.
+fn cost(parts: &[&script::Part], printing: &str) -> (Read, Vec<String>) {
+    let (sum, low, high) = match price(parts, printing) {
+        Ok(p) => p,
+        Err(e) => return (Err(e), Vec::new()),
+    };
+    let mut notes = vec!["Only the material in the finished part, at a rough price by the kilogram for small amounts. Waste, machine time, work and shipping often cost more.".to_string()];
+    if parts.iter().any(|p| p.material.is_empty()) {
+        notes.push(format!(
+            "What has no material of its own is counted as solid {}.",
+            print::material(printing).name
+        ));
+    }
+    let r = Reading {
+        error: (sum - low).max(high - sum),
+        ..Reading::exact(vec![sum])
+    };
+    (Ok(r), notes)
+}
+
+/// How near the speeds it rings at come to those it is shaken at, in percent
+/// of the latter. Nobody knows what lies beyond the last speed that was
+/// looked for, so that one must be past them all.
+fn margin(g: &Goal, found: &Reading) -> Read {
+    let hz = &found.value;
+    let top = hz.iter().copied().fold(0.0, f64::max);
+    let near = (g.avoid.iter())
+        .flat_map(|a| hz.iter().map(move |f| (100.0 * (f - a).abs() / a, *a, *f)))
+        .min_by(|x, y| x.0.total_cmp(&y.0));
+    let (off, a, f) = near.ok_or("the test found no speed at which it rings")?;
+    let limit = g.limit.first().copied().unwrap_or(0.0);
+    if let Some(past) = g.avoid.iter().find(|a| top <= **a)
+        && off >= limit
+    {
+        return Err(format!(
+            "it rings at more speeds than the {} that were looked for, the highest of them {} Hz, so the ones near {} Hz are not known",
+            hz.len(),
+            trimmed(few(top)),
+            trimmed(few(*past))
+        ));
+    }
+    let share = found.error;
+    Ok(Reading {
+        value: vec![off],
+        error: 100.0 * share * f / a,
+        doubt: found.doubt.clone(),
+        place: format!(
+            "It rings at {} Hz, nearest to {} Hz.",
+            trimmed(few(f)),
+            trimmed(few(a))
+        ),
+    })
+}
+
+/// What the wind tunnel found, with how far off it came out in its own tests
+/// against experiments (the report's note "How far to trust this").
+fn blown(r: &cfd::Report) -> Found {
+    let trust = (r.notes.iter()).find(|n| n.starts_with("How far to trust this"));
+    let says = |w: &str| trust.is_some_and(|t| t.contains(w));
+    let slow = says("Reynolds numbers this low");
+    // Where the tests came out far off, that is a doubt and not a spread.
+    let far = says("car shapes") || says("round body this fast");
+    let wing = says("thin wings");
+    let doubt = |on: bool| trust.filter(|_| on).cloned();
+    let one = |held: &str, value: f64, share: f64, wobble: f64, doubt: Option<String>| -> Read {
+        if let Some(w) = why(&r.withheld, held) {
+            return Err(w.into());
+        }
+        if !r.settled || !value.is_finite() {
+            return Err("the flow had not settled by the end".into());
+        }
+        Ok(Reading {
+            value: vec![value],
+            error: value.abs() * share + 2.0 * wobble,
+            doubt,
+            place: String::new(),
+        })
+    };
+    // Newtons for one unit of a coefficient.
+    let unit = if r.cd.abs() > 1e-9 {
+        (r.drag_n / r.cd).abs()
+    } else {
+        0.0
+    };
+    let drag = one(
+        "cd",
+        r.drag_n,
+        if slow { 0.05 } else { 0.2 },
+        unit * r.cd_error,
+        doubt(far || wing),
+    );
+    let lift = |value: f64| {
+        let unsure = doubt(far).or_else(|| {
+            (!wing).then(|| "The tunnel's lift was held against experiments on wings only, not on a body like this.".into())
+        });
+        one("cl", value, 0.25, unit * r.cl_error, unsure)
+    };
+    Found {
+        figures: BTreeMap::from([
+            ("drag", drag),
+            ("lift", lift(r.lift_n)),
+            ("downforce", lift(-r.lift_n)),
+        ]),
+        notes: r.notes.clone(),
+        ..Found::default()
+    }
+}
+
+fn places(r: &Value) -> Vec<usize> {
+    serde_json::from_value(r["parts"].clone()).unwrap_or_default()
+}
+
 /// What is measured on the model as it stands.
-fn measured(g: &Goal, m: &Model, printing: &str) -> (Read, Vec<String>) {
+fn measured(g: &Goal, m: &Arc<Model>, printing: &str, walls: &Walls) -> (Read, Vec<String>) {
     let part = g.part().trim().to_lowercase();
     let one = m.parts.iter().position(|p| p.name.to_lowercase() == part);
     let whole = m.printed();
@@ -671,6 +1018,28 @@ fn measured(g: &Goal, m: &Model, printing: &str) -> (Read, Vec<String>) {
             if g.above {
                 r.doubt = notes.last().cloned();
             }
+        }
+        return (Ok(r), notes);
+    }
+    if g.figure == "cost" {
+        let (r, more) = cost(&parts, printing);
+        notes.extend(more);
+        return (r, notes);
+    }
+    if g.figure == "wall" {
+        let all = walls.of(m);
+        let of = (0..m.parts.len()).filter(|i| match one {
+            Some(o) => o == *i,
+            None => !m.parts[*i].aid || whole.parts.len() == m.parts.len(),
+        });
+        let thin = of.min_by(|a, b| all[*a].total_cmp(&all[*b]));
+        let Some(i) = thin.filter(|i| all[*i] > 0.0) else {
+            return (Err("there is no wall to measure".into()), notes);
+        };
+        notes.push("Measured straight in from points all over the surface. A spot that is less than 3% of it, such as a knife edge, does not count.".into());
+        let mut r = Reading::exact(vec![all[i]]);
+        if one.is_none() && m.parts.len() > 1 {
+            r.place = format!("It is in {}.", m.parts[i].name);
         }
         return (Ok(r), notes);
     }
@@ -728,6 +1097,10 @@ pub struct Verdict {
     pub figure: String,
     pub why: String,
     pub notes: Vec<String>,
+    /// The figure and its limit as numbers, where there is one of each, for
+    /// a search to learn from.
+    #[serde(skip)]
+    pub at: Option<(f64, f64)>,
 }
 
 impl Verdict {
@@ -882,6 +1255,7 @@ pub struct Checks {
     state: Mutex<State>,
     pub stop: Mutex<Arc<AtomicBool>>,
     lab: Lab,
+    walls: Walls,
 }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -889,9 +1263,9 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 /// Whether a test would say the same of both models.
-fn same(a: &Arc<Model>, b: &Arc<Model>) -> bool {
+fn same(a: &Arc<Model>, b: &Arc<Model>, said: &Value) -> bool {
     Arc::ptr_eq(a, b)
-        || (simulate::same(a, b) && a.parts.iter().zip(&b.parts).all(|(p, q)| p.aid == q.aid))
+        || (simulate::same(a, b, said) && a.parts.iter().zip(&b.parts).all(|(p, q)| p.aid == q.aid))
 }
 
 impl Ran {
@@ -903,7 +1277,12 @@ impl Ran {
             .filter(|p| part.is_empty() || p.name.to_lowercase() == part)
             .all(|p| !p.material.is_empty());
         let kept = self.printing == printing || self.key.test == "motion" || said(&self.key.ask);
-        (kept || own) && same(&self.of, m)
+        (kept || own)
+            && same(
+                &self.of,
+                m,
+                &json!([self.key.ask, self.key.warm, self.printing]),
+            )
     }
 }
 
@@ -927,16 +1306,23 @@ impl Checks {
                     figure: String::new(),
                     why: "Not checked yet.".into(),
                     notes: Vec::new(),
+                    at: None,
                 };
                 let put = |v: &mut Verdict, r: &Read| match r {
-                    Ok(r) => (v.state, v.close, v.figure, v.why) = judge(g, r),
+                    Ok(r) => {
+                        (v.state, v.close, v.figure, v.why) = judge(g, r);
+                        v.at = match (&r.value[..], &g.limit[..]) {
+                            ([a], [b]) if g.figure != COLLISIONS => Some((*a, *b)),
+                            _ => None,
+                        };
+                    }
                     Err(e) => {
                         v.state = Standing::Unknown;
                         v.why = sentence(e);
                     }
                 };
                 let Some(key) = g.key() else {
-                    let (r, notes) = measured(g, m, printing);
+                    let (r, notes) = measured(g, m, printing, &self.walls);
                     put(&mut v, &r);
                     v.notes = notes;
                     return v;
@@ -954,7 +1340,11 @@ impl Checks {
                 match &ran.found {
                     Ok(f) => {
                         let none = Err("the test did not give this figure".to_string());
-                        put(&mut v, f.figures.get(g.figure).unwrap_or(&none));
+                        let read = f.figures.get(g.figure).unwrap_or(&none);
+                        match read {
+                            Ok(r) if g.figure == MARGIN => put(&mut v, &margin(g, r)),
+                            r => put(&mut v, r),
+                        }
                         v.notes = f.notes.clone();
                     }
                     Err(e) => put(&mut v, &Err(e.clone())),
@@ -970,6 +1360,41 @@ impl Checks {
                 v
             })
             .collect()
+    }
+
+    /// The tests behind the goals that were run on this very model, for a
+    /// report: each with the settings it had and the goals it answers.
+    pub(crate) fn tests(&self, m: &Arc<Model>, printing: &str) -> Vec<crate::report::Ran> {
+        let st = lock(&self.state);
+        let ours = |r: &&Ran| {
+            r.fits(m, printing) && m.goals.iter().any(|g| g.key().as_ref() == Some(&r.key))
+        };
+        let one = |r: &Ran| {
+            let of = m.goals.iter().filter(|g| g.key().as_ref() == Some(&r.key));
+            let (report, shown) = match &r.found {
+                Ok(f) => (f.whole.clone(), f.shown.clone()),
+                Err(_) => Default::default(),
+            };
+            let mut ask = r.key.ask.clone();
+            if let Some(w) = &r.key.warm {
+                ask["heat"] = w.clone();
+            }
+            if let Some(made) = report["material"].as_str() {
+                ask["material"] = json!(made);
+            }
+            crate::report::Ran {
+                kind: r.key.test.into(),
+                running: false,
+                fits: true,
+                error: r.found.as_ref().err().cloned(),
+                report,
+                ask,
+                what: String::new(),
+                shown,
+                goals: of.map(Goal::name).collect(),
+            }
+        };
+        st.ran.iter().filter(ours).map(one).collect()
     }
 
     /// For the window, often: how far a check is.
@@ -1041,7 +1466,7 @@ impl Checks {
             }
         }
         // What others build on comes first.
-        let order = ["motion", "heat", "stress", "shake", "buckle"];
+        let order = ["motion", "heat", "stress", "shake", "buckle", "flow"];
         keys.sort_by_key(|k| order.iter().position(|o| *o == k.test));
         lock(&self.state).total = keys.len();
         let mut fresh = Fresh::new();
@@ -1125,10 +1550,29 @@ impl Checks {
             "stress" => self.strain(m, &key.ask, printing, stop, (from, rest)),
             "heat" => self
                 .lab(m, "heat", &key.ask, printing, fresh, stop, (from, rest))
-                .map(|r| warmed(&r, &key.ask)),
+                .map(|r| Found {
+                    shown: self.lab.shown("heat").map(|f| (f, places(&r))),
+                    whole: r.clone(),
+                    ..warmed(&r, &key.ask)
+                }),
             "motion" => self
                 .lab(m, "motion", &key.ask, printing, fresh, stop, (from, rest))
-                .map(|r| moved(&r)),
+                .map(|r| Found {
+                    whole: r.clone(),
+                    ..moved(&r)
+                }),
+            "flow" => {
+                let s = Wind::read(&key.ask)?.settings(&m.mesh);
+                let tell = |p: f32, _: Option<cfd::Field>, _: &[[f32; 2]]| {
+                    if self.mine(stop) {
+                        lock(&self.state).progress = p;
+                    }
+                };
+                simulate::blow(m, &s, &simulate::Blow::default(), stop, &tell).map(|r| Found {
+                    whole: json!(r.0),
+                    ..blown(&r.0)
+                })
+            }
             kind => self.twice(m, kind, &key.ask, printing, fresh, stop, (from, rest)),
         }
     }
@@ -1156,14 +1600,14 @@ impl Checks {
                 lock(&self.state).progress = from + share * p;
             }
         };
-        let r = match stress::grid_study(&job.mesh, &job.settings, &options, stop, &tell) {
-            // A coarser grid may fail where the one asked for does not.
-            Err(_) if !stop.load(Ordering::Relaxed) => {
-                stress::run_with(&job.mesh, &job.settings, &options, stop, &tell)?.0
-            }
-            r => r?.0,
-        };
-        Ok(strained(&r, &job))
+        let (r, field) = job.run(&options, stop, &tell)?;
+        let mut found = strained(&r, &job);
+        found.whole = json!(r);
+        found.whole["withheld"] = json!(stressdata::withheld(&r, &job));
+        found.whole["notes"] = json!([&job.careful[..], &job.notes, &r.notes].concat());
+        found.whole["material"] = json!(job.settings.material.name);
+        found.shown = Some((Arc::new(stressdata::shown(&field)), job.parts.clone()));
+        Ok(found)
     }
 
     /// Vibration and folding have no grid study of their own: a coarser run
@@ -1238,6 +1682,24 @@ impl Checks {
                 (1.25 * (v - c).abs() / v.abs().max(1e-9) / (r - 1.0)).max(LEAST)
             });
             let guess = list(&r["careful"]);
+            // For a margin all of them, with the share they may be off by.
+            if ask["count"].is_u64() {
+                let all = r[report][name].as_array().into_iter().flatten();
+                let all: Vec<f64> = all.filter_map(Value::as_f64).collect();
+                let read = Ok(Reading {
+                    value: all,
+                    error: share,
+                    doubt: (!guess.is_empty()).then(|| guess.join(" ")),
+                    place: String::new(),
+                });
+                let notes = list(&r[report]["notes"]);
+                return Ok(Found {
+                    figures: BTreeMap::from([(MARGIN, read)]),
+                    notes,
+                    whole: r,
+                    shown: None,
+                });
+            }
             Ok(Reading {
                 value: vec![v],
                 error: v.abs() * share,
@@ -1253,6 +1715,8 @@ impl Checks {
         Ok(Found {
             figures: BTreeMap::from([(figure, read)]),
             notes,
+            whole: r,
+            shown: None,
         })
     }
 
@@ -1282,7 +1746,7 @@ type Fresh = BTreeMap<&'static str, Value>;
 fn ask_at(ask: &Value, kind: &str, detail: &str) -> Value {
     let mut a = ask.clone();
     a["detail"] = json!(detail);
-    if kind == "shake" {
+    if kind == "shake" && a["count"].is_null() {
         a["count"] = json!(1);
     }
     a
@@ -1302,7 +1766,7 @@ pub fn told(all: &[Verdict], notes: bool) -> String {
     s
 }
 
-fn count(all: &[Verdict]) -> String {
+pub(crate) fn count(all: &[Verdict]) -> String {
     let sure = (all.iter()).filter(|v| v.state == Standing::Pass && !v.close);
     let mut s = format!("{} of {} goals met", sure.count(), all.len());
     let close = |v: &&Verdict| v.state == Standing::Pass && v.close;

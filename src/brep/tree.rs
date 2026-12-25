@@ -122,6 +122,11 @@ impl<'a> Tree<'a> {
         t
     }
 
+    /// The length of the file.
+    pub fn size(&self) -> usize {
+        self.f.size()
+    }
+
     /// The two representations of a relation, and the transform between them.
     fn relation(&self, r: u64) -> Option<(u64, u64, Option<u64>)> {
         let records = self.f.records(r);

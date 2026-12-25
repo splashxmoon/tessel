@@ -23,7 +23,10 @@ pub enum Form {
 
 /// The face nearest `p` that looks to `n`, and what it is.
 pub fn form(m: &Manifold, p: Vec3, n: Vec3) -> Result<Form, String> {
-    let s = Skin::of(m);
+    form_on(&Skin::of(m), p, n)
+}
+/// The same on a surface that is sorted already.
+pub fn form_on(s: &Skin, p: Vec3, n: Vec3) -> Result<Form, String> {
     let face = s.face_at(p, unit(n))?;
     let tris: Vec<usize> = (0..s.tris.len()).filter(|i| s.face[*i] == face).collect();
     if s.flat[face as usize] {
@@ -229,7 +232,7 @@ pub fn draft(
 
 /// The shortest way that brings a point onto all these planes, or as near as
 /// it gets: each is a normal and how far off the plane is along it.
-fn settle(planes: impl Iterator<Item = (Vec3, f64)>) -> Vec3 {
+pub(super) fn settle(planes: impl Iterator<Item = (Vec3, f64)>) -> Vec3 {
     let mut m = [[0.0; 4]; 3];
     for (n, k) in planes {
         let n = [n.x, n.y, n.z];

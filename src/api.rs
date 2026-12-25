@@ -8,6 +8,7 @@ use crate::files;
 use crate::goals;
 use crate::live::Live;
 use crate::mesh::Mesh;
+use crate::plate::desk;
 use crate::print::{self, Check, MACHINES, MATERIALS, machine, material};
 use crate::script::{self, Model, Param};
 use crate::skills;
@@ -22,8 +23,38 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 
+/// Projects, versions and unsaved work.
+#[path = "project/app.rs"]
+mod keeping;
+
 pub const EXAMPLES: &[(&str, &str)] = &[
     ("Phone stand", include_str!("../examples/phone_stand.rhai")),
+    (
+        "Shelf bracket",
+        include_str!("../examples/shelf_bracket.rhai"),
+    ),
+    (
+        "Headphone hook",
+        include_str!("../examples/headphone_hook.rhai"),
+    ),
+    (
+        "Raspberry Pi case",
+        include_str!("../examples/pi_case.rhai"),
+    ),
+    ("Drawer bin", include_str!("../examples/storage_bin.rhai")),
+    (
+        "Vacuum hose adapter",
+        include_str!("../examples/hose_adapter.rhai"),
+    ),
+    (
+        "Bike light clamp",
+        include_str!("../examples/handlebar_clamp.rhai"),
+    ),
+    (
+        "LED heat sink",
+        include_str!("../examples/led_heat_sink.rhai"),
+    ),
+    ("Crank press", include_str!("../examples/crank_press.rhai")),
     (
         "Electronics box",
         include_str!("../examples/enclosure.rhai"),
@@ -82,6 +113,8 @@ struct Flow {
     settings: Option<cfd::Settings>,
     blow: simulate::Blow,
     mesh: Option<Arc<Mesh>>,
+    /// Whether that is still the shape on show, by the model's number.
+    fits: Option<(u64, bool)>,
     /// A series of runs for a polar, which a single run leaves alone.
     sweep: flowdata::Sweeping,
 }
@@ -109,9 +142,23 @@ struct Strain {
     of: Option<Arc<Model>>,
     fits: Option<(u64, bool)>,
 }
+#[derive(Clone, Default)]
+struct Turn {
+    level: agent::Level,
+    base: String,
+    doc: String,
+    name: String,
+    asked: String,
+    /// The suggestion it made, if it did.
+    made: u64,
+}
 #[derive(Default)]
 struct Chat {
     running: bool,
+    /// What the current run was asked, and how much it may do.
+    turn: Turn,
+    /// The chat its last model belongs to.
+    script_of: String,
     /// Which run is the current one: a stopped run may still be finishing a
     /// step, and nothing it says after that counts.
     run: u64,
@@ -167,11 +214,22 @@ pub struct App {
     goals: goals::Checks,
     chat: Mutex<Chat>,
     chat_stop: Mutex<Arc<AtomicBool>>,
+    /// The switch of the test an agent is running, which is not the person's.
+    agent_test: Mutex<Option<Arc<AtomicBool>>>,
+    /// What a suggestion would add and take away.
+    compared: crate::differ::Desk,
+    hints_stop: Mutex<Arc<AtomicBool>>,
     /// The model an agent is writing, while one is at work.
     live: Mutex<Option<Arc<Live>>>,
     printer: Mutex<Machine>,
     /// The search through versions.
     explore: explore::Desk,
+    /// Versions side by side.
+    compare: Arc<crate::compare::Table>,
+    /// The model on show with its true curves, once something needs them.
+    exact: crate::exact::desk::Desk,
+    /// The project that is open.
+    desk: Mutex<keeping::Desk>,
 }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -189,10 +247,7 @@ pub(crate) fn renew(m: &Mutex<Arc<AtomicBool>>) -> Arc<AtomicBool> {
 }
 pub(crate) fn write(path: &Path, data: &[u8]) -> Result<(), String> {
     // Whole or not at all: never leave half a project behind.
-    let tmp = path.with_extension("tessel-part");
-    std::fs::write(&tmp, data)
-        .and_then(|_| std::fs::rename(&tmp, path))
-        .map_err(|e| format!("Could not save {}: {e}", path.display()))
+    crate::project::disk::write(path, data)
 }
 
 pub fn describe_check(c: &Check) -> String {
@@ -250,6 +305,8 @@ impl App {
     pub fn new(dir: PathBuf, secrets: Secrets) -> Arc<App> {
         let _ = std::fs::create_dir_all(&dir);
         files::look_in(files::folder(&dir));
+        crate::materials::load(&dir);
+        crate::plate::profile::Own::load(&dir);
         let mut printer: Option<bambu::Printer> = std::fs::read(dir.join("printer.json"))
             .ok()
             .and_then(|b| serde_json::from_slice(&b).ok());
@@ -283,12 +340,18 @@ impl App {
             goals: Default::default(),
             chat: Mutex::new(chat),
             chat_stop: Default::default(),
+            agent_test: Default::default(),
+            compared: Default::default(),
+            hints_stop: Default::default(),
             live: Default::default(),
             printer: Mutex::new(Machine {
                 printer,
                 ..Default::default()
             }),
             explore: Default::default(),
+            compare: Default::default(),
+            exact: Default::default(),
+            desk: Default::default(),
         })
     }
 
@@ -308,7 +371,7 @@ impl App {
 
     /// The model laid out for printing as `a["plan"]` asks, on `a["machine"]`.
     /// Everything about printing goes through here, so it all agrees.
-    fn plate(&self, a: &Value) -> Result<Plate, String> {
+    pub(crate) fn plate(&self, a: &Value) -> Result<Plate, String> {
         let m = self.model()?;
         let plan: Plan = arg::<Option<Plan>>(a, "plan")?.unwrap_or_default();
         let name: String = arg::<Option<String>>(a, "machine")?.unwrap_or_default();
@@ -324,22 +387,35 @@ impl App {
                 b
             }
         };
-        Ok(Plate::new(bodies, &plan, machine(&name)))
+        Ok(desk::sheet(Plate::new(bodies, &plan, machine(&name)), a))
     }
 
     /// The same, but only if it can be printed.
-    fn ready(&self, a: &Value) -> Result<Plate, String> {
+    pub(crate) fn ready(&self, a: &Value) -> Result<Plate, String> {
         let p = self.plate(a)?;
         if p.spots.is_empty() {
             return Err("There is nothing on the bed that fits. Choose a piece to print, or make it smaller.".into());
         }
-        if !p.complete() {
+        if !p.complete() && a["sheet"].is_null() {
             return Err("Not everything fits on the bed. Print fewer pieces at once.".into());
         }
         Ok(p)
     }
 
+    pub(crate) fn dir(&self) -> &Path {
+        &self.dir
+    }
+    /// The printer that is set up and the link to it.
+    pub(crate) fn linked(&self) -> Result<(bambu::Printer, Arc<bambu::Link>), String> {
+        let g = lock(&self.printer);
+        Ok((
+            g.printer.clone().ok_or("Add a printer first.")?,
+            g.link.clone().ok_or("The printer is not connected.")?,
+        ))
+    }
+
     fn show(&self, m: Model) -> u64 {
+        self.exact.stop();
         *lock(&self.model) = Some(Arc::new(m));
         self.rev.fetch_add(1, Ordering::SeqCst) + 1
     }
@@ -360,6 +436,8 @@ impl App {
         }
         self.lab.stop_all();
         self.explore.stop_all();
+        self.exact.stop();
+        self.put_away();
     }
 
     pub fn call(self: &Arc<Self>, name: &str, a: &Value) -> Result<Value, String> {
@@ -378,8 +456,8 @@ impl App {
                     "drawing": std::fs::read(self.dir.join("drawing.json")).ok().and_then(|b| serde_json::from_slice::<Value>(&b).ok()),
                     "examples": EXAMPLES.iter().map(|(n, s)| json!({"name": n, "script": s})).collect::<Vec<_>>(),
                     "language": script::LANGUAGE,
-                    "machines": MACHINES,
-                    "materials": MATERIALS,
+                    "machines": print::machines(),
+                    "materials": print::materials(),
                     "slicer": bambu::slicer().map(|p| p.display().to_string()),
                     "printer": self.printer_json(),
                 }))
@@ -389,11 +467,7 @@ impl App {
                 a["prefs"].to_string().as_bytes(),
             )
             .map(|_| Value::Null),
-            "keep_drawing" => write(
-                &self.dir.join("drawing.json"),
-                a["doc"].to_string().as_bytes(),
-            )
-            .map(|_| Value::Null),
+            "keep_drawing" => self.keep_drawing(&a["doc"]),
             "drawn" => {
                 let mut c = lock(&self.chat);
                 if c.draw.as_ref().is_some_and(|d| a["id"] == d.0) {
@@ -411,11 +485,13 @@ impl App {
                 let src: String = arg(a, "script")?;
                 let set: HashMap<String, f64> = arg(a, "set").unwrap_or_default();
                 let stop = renew(&self.build_stop);
-                let m = script::build_upto(&src, upto(a), &set, stop.clone())?;
+                let m = self.ended(script::build_upto(&src, upto(a), &set, stop.clone()));
+                // Cut short is no fault of the script, so this goes first.
                 if stop.load(Ordering::Relaxed) {
                     return Err("superseded".into());
                 }
-                let _ = write(&self.dir.join("session.rhai"), src.as_bytes());
+                let m = m?;
+                self.built(&src, upto(a), !set.is_empty());
                 let info = model_json(&m);
                 let rev = self.show(m);
                 Ok(json!({"rev": rev, "model": info}))
@@ -424,10 +500,11 @@ impl App {
             "try" => {
                 let src: String = arg(a, "script")?;
                 let stop = renew(&self.try_stop);
-                let m = script::build_upto(&src, upto(a), &HashMap::new(), stop.clone())?;
+                let m = script::build_upto(&src, upto(a), &HashMap::new(), stop.clone());
                 if stop.load(Ordering::Relaxed) {
                     return Err("superseded".into());
                 }
+                let m = m?;
                 let info = model_json(&m);
                 *lock(&self.tried) = Some(Arc::new(m));
                 Ok(info)
@@ -459,6 +536,9 @@ impl App {
                 let m = self.model()?;
                 Ok(json!(inspect::facts(&m)))
             }
+            // The model's exact shapes: whether each part has one, or why not,
+            // and what picked faces, edges and corners truly are.
+            "exact" => self.exact.call(&self.model()?, a),
             // How far parts keep from each other: every pair closer than
             // "least", or just the two in "pair".
             "clearance" => {
@@ -466,9 +546,36 @@ impl App {
                 let pair: Option<[usize; 2]> = arg(a, "pair")?;
                 Ok(json!(inspect::clearance(&m, arg(a, "least")?, pair)?))
             }
+            n if n.starts_with("materials_") => crate::materials::call(n, a, &self.dir),
+            n if n.starts_with("compare_") => self.compare.call(n, a),
+            n if n.starts_with("report_") => {
+                let m = self.model()?;
+                let printing = a["material"].as_str().unwrap_or("");
+                let have = crate::report::Have {
+                    model: &m,
+                    script: a["script"].as_str().unwrap_or(""),
+                    printing,
+                    goals: self.goals.list(&m, printing),
+                    tests: [self.goals.tests(&m, printing), self.tested(&m)]
+                        .into_iter()
+                        .flatten()
+                        .collect(),
+                };
+                crate::report::call(n, a, &have)
+            }
+            n if n.starts_with("calc_") => {
+                let m = self.model().ok();
+                crate::calc::call(n, a, m.as_deref(), a["printing"].as_str().unwrap_or(""))
+            }
+            // The catalogue, the bill of materials, dragging, build order.
+            "assembly" => crate::assembly::call(|| self.model(), a),
             // Everything about a sketch, asked by the window it is drawn in.
             "sketch" => script::drawn::call(a),
             // Views, corners and tables for the drawing window.
+            // Letters for a printout need no model.
+            "drawing" if a["do"] == "letters" => {
+                crate::drawing::letters(a["text"].as_str().unwrap_or(""))
+            }
             "drawing" => crate::drawing::call(&*self.model()?, a),
             "bake" => {
                 let src: String = arg(a, "script")?;
@@ -500,7 +607,9 @@ impl App {
                 );
                 rolled(&*self.model()?, &mut c);
                 let c = Arc::new(c);
-                let v = plate_json(&p, &c);
+                let mut v = plate_json(&p, &c);
+                v["dabs"] = desk::shown(&p, &desk::extras(a)?);
+                v["sheets"] = desk::shared(self, &p, a)?;
                 *lock(&self.plate) = Some((p, c));
                 Ok(v)
             }
@@ -537,13 +646,19 @@ impl App {
                     "bytes" => arg::<String>(a, "text")?.chars().map(|c| c as u8).collect(),
                     // From the Print tab: as it lies on the bed.
                     "stl" if a["plan"].is_object() => self.ready(a)?.stl(),
+                    "3mf" if a["plan"].is_object() && a["settings"].is_object() => {
+                        let p = self.ready(a)?;
+                        let whom = desk::whom(a, &p.machine);
+                        desk::threemf(&p, &desk::extras(a)?, &arg(a, "settings")?, whom)
+                    }
                     "3mf" if a["plan"].is_object() => self.ready(a)?.threemf(),
                     "stl" => export::stl(&self.model()?.printed().mesh),
                     "3mf" => export::threemf(&self.model()?.printed().parts),
                     // For other CAD programs: every part, bought ones too.
                     "step" => {
                         let name = p.file_stem().and_then(|s| s.to_str());
-                        crate::step::model(&*self.model()?, name.unwrap_or("Tessel model")).0
+                        self.exact
+                            .step(&self.model()?, name.unwrap_or("Tessel model"))?
                     }
                     "png" => {
                         let m = self.model()?;
@@ -604,6 +719,7 @@ impl App {
                 )
             }
             "stress" => self.start_stress(a),
+            "build_stop" => Ok(json!(lock(&self.build_stop).store(true, Ordering::Relaxed))),
             "stress_stop" => Ok(json!(
                 lock(&self.stress_stop).store(true, Ordering::Relaxed)
             )),
@@ -611,6 +727,13 @@ impl App {
             "flat_pattern" => {
                 crate::making::flat_pattern(&*self.model()?, arg(a, "part")?).map(|s| json!(s))
             }
+            "making_flat" => Ok(json!(crate::making::flat(
+                &*self.model()?,
+                arg(a, "part")?
+            )?)),
+            "making_cost" => crate::making::cost::ask(a),
+            "cut_list" => crate::making::cuts(&*self.model()?, arg(a, "part")?, a),
+            "making_bars" => Ok(json!(crate::frame::profiles::all())),
             "stress_materials" => Ok(json!(stressdata::materials())),
             "sim_run" => {
                 let kind: String = arg(a, "kind")?;
@@ -624,11 +747,14 @@ impl App {
                 Ok(Value::Null)
             }
             // The whole report, fetched once: "poll" only says there is one.
-            "sim_report" => self.lab.report(&arg::<String>(a, "kind")?),
+            "sim_report" => match self.kept_report(&arg::<String>(a, "kind")?) {
+                Some(r) => Ok(r),
+                None => self.lab.report(&arg::<String>(a, "kind")?),
+            },
             // How each goal stands. "poll" says when to ask again.
             "goals" => {
                 let printing: String = arg::<Option<String>>(a, "material")?.unwrap_or_default();
-                Ok(json!(self.goals.list(&self.model()?, &printing)))
+                Ok(self.kept_goals(json!(self.goals.list(&self.model()?, &printing))))
             }
             "goals_run" => {
                 let printing: String = arg::<Option<String>>(a, "material")?.unwrap_or_default();
@@ -666,6 +792,27 @@ impl App {
                 .map(|_| Value::Null),
             "chat_delete" => lock(&self.chat).chats.delete(&id()?).map(|_| Value::Null),
             "chat_restore" => lock(&self.chat).chats.restore(&id()?).map(|_| Value::Null),
+            "offer" => (lock(&self.chat).chats.offer(&id()?)).map(|o| json!(o)),
+            "offer_set" => {
+                let done = serde_json::from_value(a.clone()).map_err(|e| e.to_string())?;
+                (lock(&self.chat).chats)
+                    .settle_offer(&id()?, arg(a, "rev")?, &done)
+                    .map(|b| json!(b))
+            }
+            "compare" => {
+                let printing: String = arg(a, "material").unwrap_or_default();
+                let (m, src) = (self.model()?, arg::<String>(a, "script")?);
+                (self.compared).run(&m, &src, material(&printing).density, &|m| {
+                    self.goals.list(m, &printing)
+                })
+            }
+            "hints" => {
+                let (mach, mat): (String, String) = (arg(a, "machine")?, arg(a, "material")?);
+                let (m, stop) = (self.model()?, renew(&self.hints_stop));
+                let goals = self.goals.list(&m, &mat);
+                crate::hints::find(&m, machine(&mach), material(&mat), &goals, &stop)
+                    .map(|l| json!(l))
+            }
             "chat_model" => lock(&self.chat).chats.model(&id()?).map(|s| json!(s)),
             "poll" => Ok(self.poll(a["chat"].as_u64().unwrap_or(0) as usize, a["of"].as_str())),
             "printer_find" => bambu::discover(4.0).map(|l| json!(l)),
@@ -694,7 +841,11 @@ impl App {
                 let tool = bambu::slicer().ok_or("Bambu Studio is not installed.")?;
                 let file = self.dir.join("prints").join("tessel.3mf");
                 std::fs::create_dir_all(self.dir.join("prints")).map_err(|e| e.to_string())?;
-                write(&file, &self.ready(a)?.threemf())?;
+                let quality: slicer::Settings =
+                    arg::<Option<_>>(a, "settings")?.unwrap_or_default();
+                let whom = crate::plate::files::For::Bambu;
+                let data = desk::threemf(&self.ready(a)?, &desk::extras(a)?, &quality, whom);
+                write(&file, &data)?;
                 let bundle = tool
                     .ancestors()
                     .find(|p| p.extension().is_some_and(|e| e == "app"));
@@ -712,6 +863,8 @@ impl App {
             n if n.starts_with("explore_") => {
                 explore::Desk::call(self, |s| &s.explore, App::at_rest, &self.dir, n, a)
             }
+            n if n.starts_with("print_") => desk::call(self, n, a),
+            n if n.starts_with("work_") => self.work(n, a),
             _ => Err(format!("unknown call {name}")),
         }
     }
@@ -721,6 +874,9 @@ impl App {
         if let Some(id) = name.strip_prefix("file:") {
             let p = attach::file(&self.attachments(), id).ok_or("That file is gone.")?;
             return std::fs::read(p).map_err(|e| e.to_string());
+        }
+        if let Some(b) = self.kept_bin(name) {
+            return Ok(b);
         }
         let mut out = Vec::new();
         // "rake:" and its two ends and line count: the lines through it, kept
@@ -829,6 +985,7 @@ impl App {
                     }
                 }
             }
+            "compare" => out = self.compared.bin(put),
             "try" => {
                 let m = lock(&self.tried).clone().ok_or("Nothing is being tried.")?;
                 out.extend((m.parts.len() as u32).to_le_bytes());
@@ -869,7 +1026,7 @@ impl App {
                                 ]
                                 .map(|v| v as f32),
                             );
-                            segs.push(path.kind as u8 as f32);
+                            segs.push((path.kind as usize + 16 * path.tool) as f32);
                         }
                     }
                     ends.push((segs.len() / 5) as u32);
@@ -921,9 +1078,8 @@ impl App {
     }
 
     fn start_slice(self: &Arc<Self>, a: &Value) -> Result<Value, String> {
-        let p = self.ready(a)?;
-        let s: slicer::Settings = arg(a, "settings")?;
-        let (mach, mat): (String, String) = (arg(a, "machine")?, arg(a, "material")?);
+        let (job, s) = desk::work(self, a)?;
+        let mach: String = arg(a, "machine")?;
         let stop = renew(&self.slice_stop);
         *lock(&self.slice) = Slice {
             running: true,
@@ -932,9 +1088,7 @@ impl App {
         };
         let app = self.clone();
         std::thread::spawn(move || {
-            let r = guard(|| {
-                slicer::slice_placed(&p.solid(), &s, machine(&mach), material(&mat), &stop)
-            });
+            let r = guard(|| slicer::slice_job(&job, &s, machine(&mach), &stop));
             if !Arc::ptr_eq(&stop, &lock(&app.slice_stop)) {
                 return; // a newer slice took over
             }
@@ -1085,7 +1239,7 @@ impl App {
                 wind,
                 heat: warm.as_ref().map(simulate::Warmth::on),
             };
-            stress::run_with(&job.mesh, &job.settings, &options, stop, &|p| {
+            job.run(&options, stop, &|p| {
                 if mine() {
                     lock(&self.stress).progress = p;
                 }
@@ -1200,6 +1354,8 @@ impl App {
         let about: Option<String> = arg(a, "about").unwrap_or(None);
         let script: String = arg(a, "script")?;
         let drawing: Option<String> = arg(a, "drawing").unwrap_or(None);
+        let level: agent::Level = arg(a, "level").unwrap_or_default();
+        let offer: Option<String> = arg(a, "offer").unwrap_or(None);
         let account: Account = arg(a, "account")?;
         let model: String = arg(a, "model").unwrap_or_default();
         let effort: String = arg(a, "effort").unwrap_or_default();
@@ -1227,6 +1383,14 @@ impl App {
                 return Err("The agent is still working on the last request.".into());
             }
             c.chats.begin(a["chat"].as_str().unwrap_or(""))?;
+            c.turn = Turn {
+                level,
+                base: script.clone(),
+                doc: arg(a, "doc").unwrap_or_default(),
+                name: arg(a, "name").unwrap_or_default(),
+                asked: request.lines().next().unwrap_or("").into(),
+                made: 0,
+            };
             let k = c.chats.work();
             k.script = script.clone();
             let old = k.talk.clone();
@@ -1249,7 +1413,7 @@ impl App {
                 })
                 .collect();
             k.items
-                .push(json!({"kind": "say", "who": "You", "text": request, "files": a["files"]}));
+                .push(json!({"kind": "say", "who": "You", "text": request, "files": a["files"], "about": a["pointed"]}));
             let mut said = asked.clone();
             for f in &fresh {
                 said.push_str(&format!("\n(attached {})", f.name));
@@ -1264,6 +1428,8 @@ impl App {
         };
         let stop = renew(&self.chat_stop);
         let app = self.clone();
+        // It talks about the model as it was when it was asked.
+        let shape = self.model().ok();
         let mut skills = skills::all(&account.dir);
         match &off {
             Some(off) => skills.retain(|s| !off.contains(&s.name)),
@@ -1275,7 +1441,7 @@ impl App {
                 machine: mach,
                 material: mat,
                 cancel: &stop,
-                built: Mutex::new(None),
+                built: Mutex::new(shape),
             };
             let job = agent::Job {
                 account: &account,
@@ -1283,6 +1449,8 @@ impl App {
                 effort: &effort,
                 request: &asked,
                 script: &script,
+                level,
+                offer: offer.as_deref(),
                 drawing: drawing.as_deref(),
                 history: &history,
                 files: &files,
@@ -1330,7 +1498,11 @@ impl App {
             c.kind = "";
             c.status.clear();
             c.clock.clear();
+            let made = c.turn.made;
             let k = c.chats.work();
+            if let Some(o) = k.offer.as_mut().filter(|o| r.is_ok() && o.rev == made) {
+                o.whole = true;
+            }
             match r {
                 Ok(text) => {
                     k.talk.push((Who::Designer, text.clone()));
@@ -1350,6 +1522,9 @@ impl App {
     fn stop_chat(&self) {
         let mut c = lock(&self.chat);
         lock(&self.chat_stop).store(true, Ordering::Relaxed);
+        if let Some(t) = &*lock(&self.agent_test) {
+            t.store(true, Ordering::Relaxed);
+        }
         if !c.running {
             return;
         }
@@ -1428,9 +1603,31 @@ impl App {
                     i["took"] = json!(now_ms().saturating_sub(i["at"].as_u64().unwrap_or(0)));
                 }
             }
+            // The agent's own part refuses this already; nothing gets by here either.
+            Event::Script(_) if c.turn.level == agent::Level::Advise => {}
             Event::Script(s) => {
-                c.chats.work().script = s.clone();
+                let rev = now_ms().max(c.turn.made + 1);
+                c.turn.made = rev;
+                let t = c.turn.clone();
+                let k = c.chats.work();
+                // What the person has not taken is not this chat's model yet.
+                if t.level == agent::Level::Do {
+                    k.script = s.clone();
+                }
+                k.offer = Some(crate::chats::Offer {
+                    rev,
+                    base: t.base,
+                    script: s.clone(),
+                    doc: t.doc,
+                    name: t.name,
+                    level: t.level,
+                    state: "open".into(),
+                    asked: t.asked,
+                    ..Default::default()
+                });
+                let of = k.id.clone();
                 let _ = c.chats.keep();
+                c.script_of = of;
                 c.script = s;
                 c.script_rev += 1;
             }
@@ -1443,11 +1640,17 @@ impl App {
             json!({"running": s.running, "error": s.error, "summary": s.print.as_ref().map(|p| p.summary.clone())})
         };
         let flow = {
-            let f = lock(&self.flow);
+            let now = (self.rev.load(Ordering::SeqCst), lock(&self.model).clone());
+            let mut f = lock(&self.flow);
+            if f.fits.is_none_or(|x| x.0 != now.0) {
+                let same =
+                    (f.mesh.as_ref().zip(now.1)).is_some_and(|(a, m)| a.verts == m.mesh.verts);
+                f.fits = Some((now.0, same));
+            }
             // The same figures the agent is told and the files carry.
             let numbers =
                 (f.report.as_ref().zip(f.settings.as_ref())).map(|(r, s)| flowdata::numbers(r, s));
-            json!({"running": f.running, "progress": f.progress, "history": f.history, "field": f.field_rev,
+            json!({"fits": f.fits.is_some_and(|x| x.1), "running": f.running, "progress": f.progress, "history": f.history, "field": f.field_rev,
                    "report": f.report, "error": f.error, "direction": f.direction,
                    "settings": f.settings, "spinners": f.blow.spinners, "device": f.blow.device, "numbers": numbers, "sweep": f.sweep})
         };
@@ -1460,9 +1663,17 @@ impl App {
             // Whole meshes are held against each other, so once a model.
             if s.fits.is_none_or(|f| f.0 != now.0) {
                 let same = s.of.as_ref().zip(now.1).is_some_and(|(of, m)| {
+                    let asked = s.ask.as_ref().is_some_and(|a| !a.material.is_empty());
                     of.parts.len() == m.parts.len()
+                        && crate::materials::stands(
+                            of.extra.stuff,
+                            m.extra.stuff,
+                            &json!(s.material.as_ref().map(|k| &k.name)),
+                        )
                         && (s.parts.iter())
                             .all(|i| of.parts[*i].mesh.verts == m.parts[*i].mesh.verts)
+                        && (s.parts.iter())
+                            .all(|i| asked || of.parts[*i].material == m.parts[*i].material)
                 });
                 s.fits = Some((now.0, same));
             }
@@ -1486,7 +1697,8 @@ impl App {
                 .position(|i| i["state"] == "running")
                 .unwrap_or(here.items.len());
             let from = seen.min(changing).min(here.items.len());
-            json!({"running": c.running, "status": c.status, "clock": c.clock, "from": from, "items": here.items[from..],
+            json!({"level": c.turn.level, "scriptOf": c.script_of, "offer": here.offer.as_ref().map(|o| json!({"rev": o.rev, "state": o.state, "whole": o.whole})),
+                   "running": c.running, "status": c.status, "clock": c.clock, "from": from, "items": here.items[from..],
                    "id": here.id, "title": here.name(), "work": c.chats.working(), "news": c.chats.news(),
                    "rev": c.script_rev, "script": if c.script_rev > 0 { Some(&c.script) } else { None },
                    "draw": c.draw.as_ref().map(|(id, s)| json!({"id": id, "script": s})),
@@ -1497,7 +1709,76 @@ impl App {
             let now = (self.rev.load(Ordering::SeqCst), lock(&self.model).clone());
             self.lab.poll((now.0, now.1.as_ref()))
         };
-        json!({"slice": slice, "flow": flow, "stress": stress, "sims": sims, "goals": self.goals.poll(), "chat": chat, "printer": self.printer_json(), "explore": self.explore.poll(&self.dir)})
+        let mut all = json!({"slice": slice, "flow": flow, "stress": stress, "sims": sims, "goals": self.goals.poll(), "chat": chat, "printer": self.printer_json(), "explore": self.explore.poll(&self.dir)});
+        self.fill(&mut all);
+        all
+    }
+
+    /// Every test as it was last run, for a report.
+    fn tested(&self, m: &Arc<Model>) -> Vec<crate::report::Ran> {
+        // Asking how things stand holds each against the model on show.
+        let now = self.poll(0, None);
+        let mut out = Vec::new();
+        {
+            let s = lock(&self.stress);
+            let mut report = json!(s.report);
+            if s.report.is_some() {
+                report["withheld"] = json!(s.withheld);
+                let notes = [&s.careful[..], &s.notes].concat();
+                report["notes"] = json!(notes);
+            }
+            let mut ask = json!(s.ask);
+            if let Some(made) = s.material.as_ref().filter(|_| ask.is_object()) {
+                ask["material"] = json!(made.name);
+            }
+            out.push(crate::report::Ran {
+                kind: "stress".into(),
+                running: s.running,
+                fits: now["stress"]["fits"] == true,
+                error: s.error.clone(),
+                report,
+                ask,
+                what: s.what.clone(),
+                shown: s.shown.clone().map(|f| (f, s.parts.clone())),
+                goals: Vec::new(),
+            });
+        }
+        for kind in simulate::KINDS {
+            let (s, report) = (
+                &now["sims"][kind],
+                self.lab.report(kind).unwrap_or_default(),
+            );
+            let parts: Vec<usize> =
+                serde_json::from_value(report["parts"].clone()).unwrap_or_default();
+            let mut ask = s["ask"].clone();
+            if let Some(made) = report["material"].as_str().filter(|_| ask.is_object()) {
+                ask["material"] = json!(made);
+            }
+            out.push(crate::report::Ran {
+                kind: kind.into(),
+                running: s["running"] == true,
+                fits: s["fits"] == true,
+                error: s["error"].as_str().map(String::from),
+                what: report["what"].as_str().unwrap_or("").into(),
+                shown: self.lab.shown(kind).map(|f| (f, parts)),
+                report,
+                ask,
+                goals: Vec::new(),
+            });
+        }
+        let f = lock(&self.flow);
+        out.push(crate::report::Ran {
+            kind: "flow".into(),
+            running: f.running,
+            fits: (f.mesh.as_ref()).is_some_and(|k| k.verts == m.mesh.verts),
+            error: f.error.clone(),
+            report: json!(f.report),
+            ask: json!(f.settings),
+            what: String::new(),
+            shown: None,
+            goals: Vec::new(),
+        });
+        out
     }
 
     fn printer_json(&self) -> Value {
@@ -1572,7 +1853,8 @@ impl App {
         let mat: String = arg(a, "material")?;
         let quality: slicer::Settings = arg::<Option<_>>(a, "settings")?.unwrap_or_default();
         let start: bool = arg(a, "start")?;
-        let slot: Option<i64> = arg(a, "slot").unwrap_or(None);
+        let extras = desk::extras(a)?;
+        let slots = desk::slots(a, 1 + extras.more.len())?;
         let name: String = arg::<String>(a, "name").unwrap_or_default();
         let name: String = name
             .chars()
@@ -1585,7 +1867,7 @@ impl App {
             name
         };
         let a = a.clone();
-        let (p, link) = {
+        let pair = {
             let mut g = lock(&self.printer);
             if !g.busy.is_empty() {
                 return Err("The printer is already being sent a file.".into());
@@ -1599,6 +1881,18 @@ impl App {
             g.made = None;
             pair
         };
+        // A person has to have seen what will happen, as it is now.
+        let seen = {
+            let mut b = a.clone();
+            b["machine"] = json!(print::bambu(&pair.0.model).name);
+            a["confirm"] == json!(desk::key(&b, &pair.0.serial))
+        };
+        if start && !seen {
+            let mut g = lock(&self.printer);
+            g.busy.clear();
+            return Err("Look at the summary first, then start the print from there.".into());
+        }
+        let (p, link) = pair;
         let app = self.clone();
         std::thread::spawn(move || {
             let r = guard(|| {
@@ -1612,8 +1906,12 @@ impl App {
                     dir.join(format!("{name}.3mf")),
                     dir.join(format!("{name}.gcode.3mf")),
                 );
-                write(&src, &plate.threemf())?;
-                bambu::slice_for(&src, &p.model, &mat, Some(&quality), &out)?;
+                let whom = crate::plate::files::For::Bambu;
+                write(&src, &desk::threemf(&plate, &extras, &quality, whom))?;
+                // Bambu has settings for kinds of filament, not for our copies.
+                let mut kinds = vec![material(&mat).kind];
+                kinds.extend(extras.more.iter().map(|m| material(m).kind));
+                bambu::slice_for(&src, &p.model, &kinds, Some(&quality), &out)?;
                 lock(&app.printer).made = bambu::estimate(&out);
                 lock(&app.printer).busy = if start {
                     "Sending and starting"
@@ -1621,7 +1919,7 @@ impl App {
                     "Sending"
                 }
                 .into();
-                bambu::send(&p, &link, &out, start, slot)
+                bambu::send_from(&p, &link, &out, start, &slots)
             });
             let mut g = lock(&app.printer);
             g.busy.clear();
@@ -1671,10 +1969,10 @@ fn live_json(live: &Live) -> Value {
 fn model_json(m: &Model) -> Value {
     let (lo, hi) = m.mesh.bounds();
     json!({
-        "parts": m.parts.iter().zip(&m.curves).map(|(p, c)| json!({"name": p.name, "color": p.color, "aid": p.aid, "triangles": p.mesh.tris.len(),
-            "exact": c.as_ref().is_some_and(|c| c.exact())})).collect::<Vec<_>>(),
+        "parts": m.parts.iter().zip(&m.bodies).map(|(p, b)| json!({"name": p.name, "color": p.color, "aid": p.aid, "triangles": p.mesh.tris.len(),
+            "exact": cfg!(feature = "exact") && b.why().is_none(), "lost": b.why().filter(|_| cfg!(feature = "exact"))})).collect::<Vec<_>>(),
         "params": m.params.iter().map(|p| json!({"name": p.name, "value": p.value, "min": p.min, "max": p.max, "whole": p.whole})).collect::<Vec<_>>(),
-        "extra": m.extra, "joints": m.motion.as_ref().map(|s| s.joints.len()), "explode": inspect::exploded(m),
+        "extra": m.extra, "joints": m.motion.as_ref().map(|s| s.joints.len()), "explode": crate::assembly::apart(m),
         "log": m.log, "min": lo, "max": hi, "volume": m.solid.volume(),
     })
 }
@@ -1714,6 +2012,7 @@ fn plate_json(p: &Plate, c: &Check) -> Value {
             json!({
                 "key": b.key, "name": b.name, "colors": b.parts.iter().map(|q| q.1).collect::<Vec<_>>(),
                 "size": on.map(|k| p.pieces[k].size),
+                "parts": b.parts.iter().map(|q| &q.0).collect::<Vec<_>>(),
                 "left": on.map_or(0, |k| p.left[k]),
             })
         })
@@ -1733,15 +2032,32 @@ struct Shop<'a> {
 }
 
 impl Shop<'_> {
-    /// Stopping the agent stops the test it runs: they share the switch. It
-    /// may still be in place from this agent's last test, so press only
-    /// someone else's.
-    fn share(&self, switch: &Mutex<Arc<AtomicBool>>) {
-        let mut g = lock(switch);
-        if !Arc::ptr_eq(&g, self.cancel) {
-            g.store(true, Ordering::Relaxed);
-            *g = self.cancel.clone();
+    /// One test of the agent's, with a switch of its own. The person's test of
+    /// that kind goes first, and one they start or stop meanwhile ends this
+    /// test, not the agent. Stopping the agent ends it too.
+    fn test<T>(
+        &self,
+        switch: &Mutex<Arc<AtomicBool>>,
+        busy: &dyn Fn() -> bool,
+        run: impl FnOnce(&Arc<AtomicBool>) -> Result<T, String>,
+    ) -> Result<T, String> {
+        while busy() {
+            if self.cancel.load(Ordering::Relaxed) {
+                return Err("Stopped.".into());
+            }
+            std::thread::sleep(std::time::Duration::from_millis(100));
         }
+        let own = renew(switch);
+        *lock(&self.app.agent_test) = Some(own.clone());
+        if self.cancel.load(Ordering::Relaxed) {
+            own.store(true, Ordering::Relaxed);
+        }
+        let r = run(&own);
+        *lock(&self.app.agent_test) = None;
+        if r.is_err() && own.load(Ordering::Relaxed) && !self.cancel.load(Ordering::Relaxed) {
+            return Err("The person stopped this test or started one of their own. Go on without it, and say that it was not run.".into());
+        }
+        r
     }
 }
 
@@ -1789,22 +2105,39 @@ impl Workshop for Shop<'_> {
             .clone()
             .map_or_else(|| self.app.model(), Ok)?;
         let (s, blow, sweep) = air_test(settings, &m.mesh)?;
-        self.share(&self.app.flow_stop);
-        if let Some(sw) = sweep {
-            return flowdata::sweep(&m.mesh, &s, &sw, self.cancel, &|p, table| {
+        let busy = || {
+            let f = lock(&self.app.flow);
+            f.running || f.sweep.running
+        };
+        self.test(&self.app.flow_stop, &busy, |stop| {
+            if let Some(sw) = sweep {
+                let mine = || Arc::ptr_eq(stop, &lock(&self.app.flow_stop));
+                let done = flowdata::sweep(&m.mesh, &s, &sw, stop, &|p, table| {
+                    if !mine() {
+                        return;
+                    }
+                    let mut f = lock(&self.app.flow);
+                    f.sweep = flowdata::Sweeping {
+                        running: p < 1.0,
+                        progress: p,
+                        table: Some(table.clone()),
+                        error: None,
+                    };
+                });
+                // Stopped or failed half way, it no longer runs either. A sweep
+                // the person started meanwhile is theirs.
+                let own = mine();
                 let mut f = lock(&self.app.flow);
-                f.sweep = flowdata::Sweeping {
-                    running: p < 1.0,
-                    progress: p,
-                    table: Some(table.clone()),
-                    error: None,
-                };
-            })
-            .map(|t| flowdata::describe_table(&t));
-        }
-        self.app
-            .run_flow(&m, &s, &blow, self.cancel)
-            .map(|r| told_flow(&r, &s))
+                if own || f.running {
+                    f.sweep.running = false;
+                }
+                drop(f);
+                return done.map(|t| flowdata::describe_table(&t));
+            }
+            self.app
+                .run_flow(&m, &s, &blow, stop)
+                .map(|r| told_flow(&r, &s))
+        })
     }
 
     fn stress(&self, settings: &str) -> Result<String, String> {
@@ -1813,8 +2146,10 @@ impl Workshop for Shop<'_> {
             .map_or_else(|| self.app.model(), Ok)?;
         let ask = stress_ask(settings)?;
         let job = stressdata::job(&m, &ask, &self.material)?;
-        self.share(&self.app.stress_stop);
-        self.app.run_stress(&m, &ask, &job, self.cancel)
+        let busy = || lock(&self.app.stress).running;
+        self.test(&self.app.stress_stop, &busy, |stop| {
+            self.app.run_stress(&m, &ask, &job, stop)
+        })
     }
 
     fn simulate(&self, kind: &str, ask: &str) -> Result<String, String> {
@@ -1822,8 +2157,10 @@ impl Workshop for Shop<'_> {
             .clone()
             .map_or_else(|| self.app.model(), Ok)?;
         let lab = &self.app.lab;
-        self.share(lab.switch(kind)?);
-        lab.run(kind, &m, &sim_ask(ask)?, &self.material, self.cancel)
+        let ask = sim_ask(ask)?;
+        self.test(lab.switch(kind)?, &|| lab.running(kind), |stop| {
+            lab.run(kind, &m, &ask, &self.material, stop)
+        })
     }
 
     fn making(&self, ask: &str) -> Result<String, String> {
@@ -1831,6 +2168,12 @@ impl Workshop for Shop<'_> {
             .clone()
             .map_or_else(|| self.app.model(), Ok)?;
         shop_says(&m, ask)
+    }
+    fn assembly(&self, ask: &str) -> Result<String, String> {
+        let m = lock(&self.built)
+            .clone()
+            .map_or_else(|| self.app.model(), Ok)?;
+        crate::assembly::said::told(&m, ask)
     }
 
     fn explore(&self, script: &str, ask: &str) -> Result<String, String> {
@@ -1843,8 +2186,10 @@ impl Workshop for Shop<'_> {
         let m = lock(&self.built)
             .clone()
             .map_or_else(|| self.app.model(), Ok)?;
-        self.share(&self.app.goals.stop);
-        (self.app.goals).answer(&m, &self.material, ask, self.cancel)
+        let busy = || self.app.goals.poll()["running"] == true;
+        self.test(&self.app.goals.stop, &busy, |stop| {
+            (self.app.goals).answer(&m, &self.material, ask, stop)
+        })
     }
 
     fn standing(&self) -> (Vec<goals::Goal>, Vec<goals::Verdict>) {
@@ -2032,7 +2377,11 @@ fn act(
         for k in kinds {
             let k = k.to_lowercase();
             let (ext, data) = match k.as_str() {
-                "step" | "stp" => ("step", crate::step::model(m, name).0),
+                "step" | "stp" => {
+                    let (data, whys) = crate::step::model(m, name);
+                    out.push(crate::step::told(m, &whys));
+                    ("step", data)
+                }
                 "stl" => ("stl", export::stl(&m.printed().mesh)),
                 "3mf" => ("3mf", export::threemf(&m.printed().parts)),
                 "png" | "picture" => ("png", raster::sheet(&m.parts, &m.mesh, 900).png()),
@@ -2055,7 +2404,10 @@ fn act(
         }
     }
     if let Some(e) = v.get("estimate") {
-        let mut s = slicer::Settings::default();
+        // Any setting of the Print tab by its own name; the usual ones are kept
+        // within reason below.
+        let mut s: slicer::Settings =
+            serde_json::from_value(e.clone()).map_err(|x| format!("estimate: {x}"))?;
         if let Some(x) = e["layer"].as_f64() {
             s.layer = x.clamp(0.05, 0.6);
         }
@@ -2084,6 +2436,7 @@ fn act(
             s.infill,
             s.walls
         ));
+        out.extend(su.notes.iter().cloned());
     }
     if v["files"].as_bool() == Some(true) {
         let mut names: Vec<String> = std::fs::read_dir(dir)
@@ -2171,13 +2524,7 @@ impl Workshop for Bench {
             wind: None,
             heat: warm.as_ref().map(simulate::Warmth::on),
         };
-        let (r, _) = stress::run_with(
-            &job.mesh,
-            &job.settings,
-            &options,
-            &AtomicBool::new(false),
-            &|_| {},
-        )?;
+        let (r, _) = job.run(&options, &AtomicBool::new(false), &|_| {})?;
         let withheld = stressdata::withheld(&r, &job);
         Ok(stressdata::describe(&r, &job, &withheld))
     }
@@ -2190,6 +2537,10 @@ impl Workshop for Bench {
     fn making(&self, ask: &str) -> Result<String, String> {
         let m = lock(&self.0).clone().ok_or("Build a model first.")?;
         shop_says(&m, ask)
+    }
+    fn assembly(&self, ask: &str) -> Result<String, String> {
+        let m = lock(&self.0).clone().ok_or("Build a model first.")?;
+        crate::assembly::said::told(&m, ask)
     }
     fn goals(&self, ask: &str) -> Result<String, String> {
         let m = lock(&self.0).clone().ok_or("Build a model first.")?;
@@ -2206,10 +2557,7 @@ impl Workshop for Bench {
 /// What a shop would say, for an agent.
 fn shop_says(m: &Model, ask: &str) -> Result<String, String> {
     let a = sim_ask(ask)?;
-    Ok(crate::making::told(
-        &crate::making::check(m),
-        a["process"].as_str(),
-    ))
+    crate::making::answer(m, &a)
 }
 
 /// What an agent asks of any other test, as it wrote it.
@@ -2331,6 +2679,9 @@ mod tests {
         );
         let est = go(r#"{"estimate": {"layer": 0.2, "infill": 20}}"#).unwrap();
         assert!(est.contains("min") && est.contains(" g "), "{est}");
+        let more = go(r#"{"estimate": {"pattern": "gyroid", "raft": 3, "support_style": "tree"}}"#);
+        assert_ne!(more.unwrap(), est);
+        assert!(go(r#"{"estimate": {"raft": "thick"}}"#).is_err());
         assert!(
             go(r#"{"files": true}"#)
                 .unwrap()
@@ -2410,6 +2761,119 @@ mod tests {
         assert_eq!(sim(&a)["error"], "Stopped.");
         let e = a.call("sim_run", &json!({"kind": "magic"})).unwrap_err();
         assert!(e.contains("magic"));
+    }
+
+    #[test]
+    fn a_stopped_sweep_of_the_agents_does_not_keep_the_air_busy() {
+        let a = app();
+        a.call("build", &json!({"script": "sphere(10)"})).unwrap();
+        let cancel = Arc::new(AtomicBool::new(false));
+        let shop = Shop {
+            app: &a,
+            machine: String::new(),
+            material: String::new(),
+            cancel: &cancel,
+            built: Mutex::new(None),
+        };
+        let ask = r#"{"direction": "+x", "speed": 10, "cells": 60000, "sweep": {"kind": "speed", "from": 5, "to": 40, "steps": 12}}"#;
+        let said = std::thread::scope(|s| {
+            let t = s.spawn(|| shop.flow(ask).unwrap_err());
+            while !lock(&a.flow).sweep.running && !t.is_finished() {
+                std::thread::sleep(std::time::Duration::from_millis(2));
+            }
+            lock(&a.flow_stop).store(true, Ordering::Relaxed);
+            t.join().unwrap()
+        });
+        assert!(said.starts_with("The person stopped"), "{said}");
+        assert!(!lock(&a.flow).sweep.running);
+    }
+
+    #[test]
+    fn stopping_the_agents_test_does_not_stop_the_agent() {
+        let a = app();
+        a.call("build", &json!({"script": "sphere(10)"})).unwrap();
+        let cancel = Arc::new(AtomicBool::new(false));
+        let shop = Shop {
+            app: &a,
+            machine: String::new(),
+            material: String::new(),
+            cancel: &cancel,
+            built: Mutex::new(None),
+        };
+        let (idle, going) = (
+            || false,
+            |stop: &Arc<AtomicBool>| {
+                while !stop.load(Ordering::Relaxed) {
+                    std::thread::sleep(std::time::Duration::from_millis(5));
+                }
+                Err::<(), _>("Stopped.".to_string())
+            },
+        );
+        let during = |f: &(dyn Fn() + Sync)| {
+            std::thread::scope(|s| {
+                let t = s.spawn(|| shop.test(&a.flow_stop, &idle, going).unwrap_err());
+                while lock(&a.agent_test).is_none() {
+                    std::thread::yield_now();
+                }
+                f();
+                t.join().unwrap()
+            })
+        };
+        // The person stops it, or starts their own: the agent goes on.
+        let said = during(&|| lock(&a.flow_stop).store(true, Ordering::Relaxed));
+        assert!(said.starts_with("The person stopped"), "{said}");
+        let said = during(&|| drop(renew(&a.flow_stop)));
+        assert!(said.starts_with("The person stopped"), "{said}");
+        assert!(!cancel.load(Ordering::Relaxed));
+        // Stopping the agent leaves what the person started alone.
+        *lock(&a.chat_stop) = cancel.clone();
+        lock(&a.chat).running = true;
+        let theirs = Mutex::new(None);
+        let said = during(&|| {
+            *lock(&theirs) = Some(renew(&a.flow_stop));
+            a.stop_chat();
+        });
+        assert_eq!(said, "Stopped.");
+        assert!(!lock(&theirs).take().unwrap().load(Ordering::Relaxed));
+        // It waits for a test of the person's, and Stop ends the waiting.
+        let r = shop.test(&a.flow_stop, &|| true, |_| Ok(()));
+        assert_eq!(r.unwrap_err(), "Stopped.");
+    }
+
+    #[test]
+    fn the_window_knows_whether_the_air_ran_over_this_model() {
+        let a = app();
+        let fits = || a.call("poll", &json!({"chat": 0})).unwrap()["flow"]["fits"] == true;
+        a.call("build", &json!({"script": "sphere(10)"})).unwrap();
+        assert!(!fits());
+        let m = a.model().unwrap();
+        let (s, blow, _) = air_test(
+            r#"{"direction": "+x", "speed": 0.1, "fluid": "air"}"#,
+            &m.mesh,
+        )
+        .unwrap();
+        let stop = renew(&a.flow_stop);
+        a.run_flow(&m, &s, &blow, &stop).unwrap();
+        assert!(fits());
+        a.call("build", &json!({"script": "sphere(11)"})).unwrap();
+        assert!(!fits());
+        a.call("build", &json!({"script": "sphere(10)"})).unwrap();
+        assert!(fits());
+    }
+
+    #[test]
+    fn advice_never_reaches_the_model_even_if_the_agent_sends_one() {
+        let a = app();
+        let run = {
+            let mut c = lock(&a.chat);
+            (c.running, c.turn.level) = (true, agent::Level::Advise);
+            c.run += 1;
+            c.run
+        };
+        a.hear(Event::Script("box(9, 9, 9)".into()), &Live::default(), run);
+        let mut c = lock(&a.chat);
+        assert_eq!(c.script_rev, 0);
+        assert!(c.chats.work().offer.is_none() && c.chats.work().script.is_empty());
     }
 
     #[test]
@@ -2640,6 +3104,37 @@ mod tests {
         assert!(b.call("ask", &gone).unwrap_err().contains("b.txt is gone"));
     }
 
+    #[test]
+    fn many_parts_are_joined_into_the_same_solid() {
+        // 100 boxes of 8 mm, 12 mm apart, and then 7 mm apart in a row so that each overlaps the next by 1 mm.
+        let volume = |step: &str| {
+            let s = format!(
+                "for i in 0..100 {{ part(\"p\" + i, box(8, 8, 8).move(i * {step}, 0, 0)); }}"
+            );
+            script::build_simple(&s).unwrap().solid.volume()
+        };
+        assert!((volume("12.0") - 100.0 * 512.0).abs() < 1e-3);
+        assert!((volume("7.0") - (99.0 * 7.0 + 8.0) * 64.0).abs() < 1e-3);
+    }
+    #[test]
+    fn a_long_build_can_be_stopped_and_the_model_stays() {
+        let a = app();
+        a.call("build", &json!({"script": "box(9, 9, 9)"})).unwrap();
+        let parts = a.model().unwrap().parts.len();
+        let long = "for i in 0..100000 { part(\"p\" + i, sphere(5).cut(box(3, 3, 30)).move(i * 12.0, 0, 0)); }";
+        let told = std::thread::scope(|s| {
+            let run = s.spawn(|| a.call("build", &json!({"script": long})));
+            // Until it has begun, there is nothing to stop.
+            while !run.is_finished() {
+                a.call("build_stop", &json!({})).unwrap();
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            run.join().unwrap()
+        });
+        assert!(told.is_err());
+        assert_eq!(a.model().unwrap().parts.len(), parts);
+        assert!(a.call("build", &json!({"script": "box(9, 9, 9)"})).is_ok());
+    }
     #[test]
     fn stop_frees_the_chat_at_once_and_drops_what_the_run_says_after() {
         let a = app();

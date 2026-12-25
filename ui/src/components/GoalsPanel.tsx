@@ -13,11 +13,13 @@ type Props = {
   onRun: () => void; onStop: () => void;
   /** Put a request in the chat, for the person to send. */
   onAsk: (text: string) => void;
+  /** All of it as pages to send. */
+  onReport: () => void;
 };
 
 const WRITE = "Write goals for this design: what it must hold, how far it may bend, its weight, and the size it must fit in. Use the numbers I gave, ask me for the ones that are missing, then check them.";
 
-export function GoalsPanel({ head, goals, check, busy, onRun, onStop, onAsk }: Props) {
+export function GoalsPanel({ head, goals, check, busy, onRun, onStop, onAsk, onReport }: Props) {
   const run = !!check?.running, began = useRef(0), all = goals ?? [], sum = summary(all), fix = repair(all), slow = all.some((g) => g.test);
   if (run && !began.current) began.current = Date.now();
   if (!run) began.current = 0;
@@ -26,6 +28,7 @@ export function GoalsPanel({ head, goals, check, busy, onRun, onStop, onAsk }: P
       {head}
       <div className="panel-body">
         {goals && !all.length && <p className="note">Nothing is said yet about what this design must do. Tell the agent, such as "holds 50 kg here, bends under 1 mm, weighs under 200 g", and each becomes a goal that passes or fails.</p>}
+        {goals && !all.length && <p className="note">To write one yourself, add a line such as <code>goal("weight &lt; 200 g");</code> under Script in Design.</p>}
         {all.length > 0 && <div className="goals-sum" role="status"><b data-level={sum.level}>{sum.word}</b>{sum.about && <p>{sum.about}</p>}</div>}
         {run && <Running title={doing(check!.doing)} progress={check!.progress} since={began.current} />}
         {all.length > 0 && <ul className="goals">{all.map((g) => <Item key={g.n} g={g} />)}</ul>}
@@ -37,6 +40,7 @@ export function GoalsPanel({ head, goals, check, busy, onRun, onStop, onAsk }: P
           : <>
             {fix && <Button variant="secondary" icon={Icons.spark} disabled={busy} onClick={() => onAsk(fix)}>Ask the agent to meet them</Button>}
             {slow && <Button disabled={busy} onClick={onRun}>Check all goals</Button>}
+            {all.length > 0 && <Button variant="secondary" icon={Icons.file} disabled={busy} onClick={onReport}>Make a report</Button>}
           </>}
       </footer>
     </section>
