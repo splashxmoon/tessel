@@ -93,8 +93,9 @@ const BACK: f64 = 0.9;
 /// The share of the wind's push below which the air beside the wall belongs
 /// to a wake. Chosen on the wings at 8 degrees and the sphere at a million.
 const WAKE: f64 = 0.1;
-/// How far out the speed is read, in cells.
-const OUT: f32 = 2.5;
+/// How far out the speed is read, in cells. A body thinner than that has no
+/// skin to speak of: the reading goes past its edges.
+pub(super) const OUT: f32 = 2.5;
 
 /// One cell of air that touches the body, as each step needs it.
 #[derive(Clone)]
@@ -454,6 +455,23 @@ impl Skin {
             slip: false,
             hold: 1.0,
         }
+    }
+
+    /// The share of the skin the wall slides under, by the friction there.
+    pub fn sliding(&self, levels: &[Level]) -> f64 {
+        let (mut all, mut free) = (0.0, 0.0);
+        for (i, &(l, z, k)) in self.cells.iter().enumerate() {
+            let Some(sheet) = &levels[l as usize].wall else {
+                continue;
+            };
+            let c = &sheet.cells[z as usize][k as usize];
+            let m = self.mean[i];
+            let fast = m[0] * m[0] + m[1] * m[1] + m[2] * m[2];
+            let rub = c.area as f64 * self.size[i].powi(2) * fast;
+            all += rub;
+            free += rub * c.free as f64;
+        }
+        if all > 0.0 { free / all } else { 0.0 }
     }
 
     /// Take all friction off the wall.

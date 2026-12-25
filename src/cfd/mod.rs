@@ -21,11 +21,11 @@
 //! - Wall model (`wallmodel.rs`), where the boundary layer is thinner than two
 //!   cells: the skin slides under the air instead of stopping a layer of it
 //!   cells thick, and holds the air where a real layer would have let go. It
-//!   spans the finer cells of narrow passages too, and costs about a tenth
-//!   of the speed.
-//! - Friction (`surface.rs`). Steps of the cells still add some friction of
-//!   their own, so on a slender body the drag's friction part is worked out
-//!   from the speed of the air along the skin, by the flat-plate laws of
+//!   spans the finer cells of narrow passages too. A body thinner than the
+//!   2.5 cells out it reads the air goes without.
+//! - Friction (`surface.rs`). A wall that slides hands over next to none, so
+//!   it is added where the wall slides; without the wall model it replaces
+//!   the cells' own on a slender body. It is worked out from the speed of the air along the skin, by the flat-plate laws of
 //!   Blasius and Prandtl with transition at a Reynolds number of 500,000 on
 //!   the distance run. Lift and side force stay as the cells gave them.
 //!   `Options` can switch it off or on.
@@ -37,52 +37,55 @@
 //! - Turning parts (`spin.rs`, `run_moving`): fans, propellers, turbines,
 //!   wheels, at a given speed or turned by the air. The part's true surface
 //!   moves through the grid. Small ones get a patch of finer cells.
-//! - The three do not mix yet, because none was tested with another: where a
-//!   passage has patches or a part turns, the wall model is left out, and a
-//!   run on the graphics chip has neither patches, turning parts nor the wall
-//!   model. Left to itself a run goes to the CPU when it needs any of them.
+//! - Turning parts do not mix with the other two yet, because that was never
+//!   tested: where a part turns the wall model is left out. A run on the
+//!   graphics chip has neither patches, turning parts nor the wall model.
+//!   Left to itself a run goes to the CPU when it needs any of them.
 //! - The wind starts three percent askew and is straightened by the tunnel
 //!   within a few body lengths, so that wakes which shed eddies start to.
 //!
 //! How far to trust it, measured with this code by the ignored tests in
 //! `tests/cfd.rs` and `tests/cfd_validation.rs` (air; coefficients on the
-//! frontal area unless said; "before" is without the wall model):
+//! frontal area unless said; "before" is with the wall model as it was before
+//! the wall slid freely, and without it where passages have patches):
 //!
-//! | Case                                     | Cells | Before | Here  | Reference    |
-//! |------------------------------------------|-------|--------|-------|--------------|
-//! | Sphere, Re 10, drag                      | 24    | 4.36   | 4.36  | 4.15         |
-//! | Sphere, Re 100, drag                     | 24    | 1.11   | 1.11  | 1.09         |
-//! | Sphere, Re 1000, drag                    | 32    | 0.56   | 0.56  | 0.47         |
-//! | Sphere, Re 10,000, drag                  | 40    | 0.45   | 0.45  | 0.41         |
-//! | Sphere, Re 100,000, drag                 | 40    | 0.46   | 0.46  | 0.47         |
-//! | Sphere, Re 500,000, drag                 | 40    | 0.45   | 0.33  | about 0.1    |
-//! | Sphere, Re 1,000,000, drag               | 40    | 0.49   | 0.37  | about 0.13   |
-//! | Cube, face on, drag                      | 30    | 1.03   | 0.97  | 1.05         |
-//! | Cube on the floor, drag                  | 40    | 1.22   | 1.22  | 1.05         |
-//! | Square plate, face on, drag              | 30    | 1.04   | 1.05  | 1.17         |
-//! | Cylinder 5 diameters long, Re 88,000, drag | 100 | 0.78   | 0.75  | 0.74         |
-//! | Cylinder 8 diameters long, Re 150, Strouhal | 80 | 0.12   | 0.12  | 0.13 to 0.18 |
-//! | Spheroid 4 to 1, nose on, drag           | 96    | 0.12   | 0.11  | about 0.1    |
-//! | Flat plate, Re 660,000, friction (planform) | 100 | 0.0039 | 0.0044 | 0.0045     |
-//! | Ahmed body, 25 degree slant, drag        | 96    | 0.44   | 0.40  | 0.285 to 0.30 |
-//! | Ahmed body, 35 degree slant, drag        | 96    | 0.44   | 0.40  | 0.26         |
-//! | Ahmed body, square back, drag            | 96    | 0.44   | 0.41  | 0.25         |
-//! | NACA 0012, 80 x 120 mm, 0, 4, 8 deg, lift (planform) | 120 | 0.03, 0.15, 0.30 | 0.03, 0.15, 0.28 | 0, 0.15, 0.29 |
-//! | The same, drag                           | 120   | 0.023, 0.031, 0.062 | 0.026, 0.033, 0.058 | 0.015, 0.020, 0.035 |
-//! | NACA 2412, the same, lift                | 120   | 0.07, 0.16, 0.33 | 0.06, 0.15, 0.33 | 0.08, 0.22, 0.37 |
-//! | The same, drag                           | 120   | 0.029, 0.035, 0.073 | 0.030, 0.036, 0.074 | 0.016, 0.027, 0.047 |
-//! | Wing 22% thick, Re 490,000, 0, 8 deg, lift (planform) | 128 | 0.12, 0.36 | 0.12, 0.38 | 0.54, 0.95 |
-//! | The same, drag                           | 128   | 0.086, 0.178 | 0.089, 0.175 | 0.065, 0.145 |
+//! | Case | Cells | Before | Here | Reference |
+//! |------|-------|--------|------|-----------|
+//! | Sphere, Re 10, drag | 24 | 4.36 | 4.36 | 4.15 |
+//! | Sphere, Re 100, drag | 24 | 1.11 | 1.11 | 1.09 |
+//! | Sphere, Re 1000, drag | 32 | 0.56 | 0.56 | 0.47 |
+//! | Sphere, Re 10,000, drag | 40 | 0.45 | 0.45 | 0.41 |
+//! | Sphere, Re 100,000, drag | 40 | 0.46 | 0.46 | 0.47 |
+//! | Sphere, Re 300,000, drag | 40 | 0.46 | 0.45 | 0.1 to 0.4 |
+//! | Sphere, Re 500,000, drag | 40 | 0.33 | 0.09 | about 0.1 |
+//! | Sphere, Re 1,000,000, drag | 40 | 0.37 | 0.09 | about 0.13 |
+//! | Cube, face on, drag | 30 | 0.97 | 1.03 | 1.05 |
+//! | Cube on the floor, drag | 40 | 1.22 | 1.07 | 1.05 |
+//! | Square plate, face on, drag | 30 | 1.05 | 1.04 | 1.17 |
+//! | Cylinder 5 diameters long, Re 88,000, drag | 100 | 0.75 | 0.78 | 0.74 |
+//! | Cylinder 8 diameters long, Re 150, Strouhal | 80 | 0.12 | 0.12 | 0.13 to 0.18 |
+//! | Spheroid 4 to 1, nose on, drag | 96 | 0.11 | 0.08 | about 0.1 |
+//! | Flat plate, Re 660,000, friction (planform) | 100 | 0.0044 | 0.0039 | 0.0045 |
+//! | Ahmed body, 25 degree slant, drag | 96 | 0.40 | 0.32 | 0.285 to 0.30 |
+//! | Ahmed body, 35 degree slant, drag | 96 | 0.40 | 0.36 | 0.26 |
+//! | Ahmed body, square back, drag | 96 | 0.41 | 0.35 | 0.25 |
+//! | NACA 0012, 80 x 120 mm, 0, 4, 8 deg, lift (planform) | 120 | 0.03, 0.15, 0.28 | 0.04, 0.18, 0.38 | 0, 0.15, 0.29 |
+//! | The same, drag | 120 | 0.026, 0.033, 0.058 | 0.002, 0.014, 0.037 | 0.015, 0.020, 0.035 |
+//! | NACA 2412, the same, lift | 120 | 0.06, 0.15, 0.33 | 0.15, 0.31, 0.47 | 0.08, 0.22, 0.37 |
+//! | The same, drag | 120 | 0.030, 0.036, 0.074 | 0.016, 0.022, 0.048 | 0.016, 0.027, 0.047 |
+//! | Wing 22% thick, Re 490,000, 0, 8 deg, lift (planform) | 128 | 0.12, 0.38 | 0.48, 0.93 | 0.54, 0.95 |
+//! | The same, drag | 128 | 0.089, 0.175 | 0.053, 0.153 | 0.065, 0.145 |
+//! | The same 0.33 and 0.17 chords off the road, 4 deg, lift | 128 | 0.39, 0.53 | 0.86, 0.95 | 0.82, 0.92 |
+//! | The same, drag | 128 | 0.165, 0.143 | 0.098, 0.089 | 0.093, 0.087 |
+//! | Body with a diffuser 50 mm off the road, lift | 60 | -0.87 | -0.69 | -0.73 |
+//! | The same, drag | 60 | 0.27 | 0.26 | 0.30 |
+//! | The same 20 mm off the road, lift | 60 | -1.06 | -1.20 | about -1.18 |
+//! | The same, drag | 60 | 0.28 | 0.31 | about 0.35 |
 //!
-//! Passages and turning parts, all without the wall model. Car shapes near the
-//! road belong here too: with patches under it Ahmed's body gives 0.45.
+//! Turning parts, without the wall model:
 //!
 //! | Case                                     | Cells | Here  | Reference    |
 //! |------------------------------------------|-------|-------|--------------|
-//! | Body with a diffuser 50 mm off the road, lift | 60 | -0.87 | -0.73       |
-//! | The same, drag                           | 60    | 0.27  | 0.30         |
-//! | The same 20 mm off the road, lift        | 60    | -1.06 | about -1.18  |
-//! | The same, drag                           | 60    | 0.28  | about 0.35   |
 //! | Ball turning in a hollow one, torque     | 32    | 0.98 of it | exact   |
 //! | Ball at Re 100, surface at 0.5 and 1 of the wind, lift | 24 | 0.49, 0.72 | 0.50, 0.72 |
 //! | The same, drag                           | 24    | 1.26, 1.42 | 1.22, 1.38 |
@@ -99,25 +102,27 @@
 //! So, and `trust` says the same in each report:
 //! - Blunt and sharp-edged bodies: drag within about 15%, and a sphere within
 //!   about 20% at any Reynolds number below its drag crisis.
-//! - Round bodies past the crisis (above 250,000 or so): drag two to three
-//!   times too high. The wall model turns the layer turbulent and drag does
-//!   fall, by a quarter, but not nearly as far as the air's.
-//! - Car shapes: drag 40 to 65% too high, and two slants whose flow differs
-//!   in kind give one drag. The back's part is right (0.22 against 0.22);
-//!   the excess is on the rounded nose, 9 cells to its radius.
-//! - Thin wings: lift within about 10% at 8 degrees and too low by a quarter
-//!   or more at small angles; drag 0.01 to 0.03 of the planform too high,
-//!   which at small angles is two to four times the air's.
-//! - Thick wings (22%): the flow lets go of the back, and lift is a third to
-//!   three quarters too low.
+//! - Round bodies past the crisis (above 400,000 or so): a sphere's drag
+//!   within the spread of the experiments, 0.08 to 0.2. In the crisis itself
+//!   (250,000 to 400,000) it is 80% too high: the model lets go too early.
+//! - Car shapes: drag 13 to 38% too high. The rounded nose is right now; what
+//!   is left is that the pressure behind the body is too low.
+//! - Thin wings: lift about right at no lift, but at an angle about a quarter
+//!   above Helmbold's formula, more than before. Drag at 8 degrees within
+//!   10%, but at no lift nearly nothing instead of 0.015 of the planform: the
+//!   cells push the square tips of a short wing forward by 0.007. Where the
+//!   pressure's part of the drag comes out below nothing it is withheld.
+//! - Thick wings (22%): lift within 10%, drag within 20%, free and near the
+//!   ground.
 //!
 //! What the error is made of, by changing one thing at a time (Ahmed's body
 //! at 40 to 96 cells, a sphere and a wing):
-//! - Cells: the most of it. 40, 64 and 96 cells give 0.48, 0.46 and 0.40. A
-//!   wall without any friction, where the drag of a wing at no lift must be
-//!   0, still gives 0.02 to 0.03, and the thick wing without friction lifts
-//!   no better: the air loses its push in the cells beside the skin.
-//! - Wall treatment: 9% on Ahmed's body, a quarter on a sphere at 1,000,000.
+//! - Cells: Ahmed's body at 25 degrees gives 0.38 with 48 and 0.32 with 96.
+//! - Wall treatment: a wall without any friction, where the drag of a wing at
+//!   no lift must be 0, gave 0.038 while the pressure on the steps of the
+//!   cells was taken for friction, and gives -0.007 now, -0.001 on a wing
+//!   three times as long. The air is hardly slowed by the friction asked for
+//!   (see `wallmodel.rs`), so wakes of slender bodies are too fresh.
 //! - Averaging for four passes instead of one and a half: 4%.
 //! - Collision: third-order terms (Malaspinas 2015) take 5 to 10% off
 //!   slender bodies but put a sphere at 100,000 16% too low, so they are left
@@ -137,8 +142,9 @@
 //! - A gap to the floor of fewer than four cells chokes, and the body is
 //!   lifted by it. Where the budget for finer cells does not reach, the
 //!   report says so and withholds the lift.
-//! - Downforce near the road is within about 20%, not better: on a floor with
-//!   two venturi tunnels it was 1.97 with 60 cells and 1.66 with 90.
+//! - Downforce near the road is within about 10% on the body with a diffuser.
+//!   A floor with two venturi tunnels gives 2.9 with 60 cells, where it was
+//!   1.97 without the wall model; nobody has measured that shape.
 //! - Fast air: the run is of air that cannot be squeezed. From Mach 0.3 to
 //!   0.7 pressures are scaled by Prandtl and Glauert's rule; above 0.7 the
 //!   coefficients are withheld, because shock waves are not modelled.
@@ -281,8 +287,9 @@ pub struct Report {
     pub cd_pressure: f64,
     pub cd_friction: f64,
     /// The friction the grid's own cells gave. Where a boundary layer is too
-    /// thin for them `cd_friction` replaces it, or with the wall model at
-    /// work, which leaves the cells friction only in wakes, comes on top.
+    /// thin for them `cd_friction` replaces it; with the wall model at work
+    /// it does so where the wall slides, and what the cells felt there counts
+    /// as pressure.
     pub cd_friction_grid: f64,
     /// How sure the averages are: the standard error of the mean of the drag
     /// and lift coefficients over the time they were averaged.
@@ -1695,13 +1702,15 @@ fn trust(slender: bool, ground: bool, reynolds: f64, narrow: f64, walled: bool) 
     } else if slender && ground && !walled {
         "How far to trust this: on car shapes near the road, drag came out 60 to 75% higher than experiments, and downforce within about 20%. Use it to compare shapes with care, not as the real figure."
     } else if slender && ground {
-        "How far to trust this: on car shapes near the road, drag came out 40 to 65% higher than experiments, mostly from the rounded nose. Use it to compare shapes with care, not as the real figure."
+        "How far to trust this: on car shapes near the road, drag came out up to 40% higher than experiments, because the pressure behind the body is too low, and downforce within about 10%. Use it to compare shapes, not as the real figure."
     } else if slender {
-        "How far to trust this: on thin wings, lift came out within about 10% of the reference at 8 degrees but a quarter or more too low at small angles, and drag 0.01 to 0.03 (on the planform area) too high. On a wing 22% thick, lift was a third to three quarters too low."
+        "How far to trust this: on a wing 22% thick, lift came out within 10% of experiments and drag within 20%. On thin wings lift came out a quarter to 40% above the reference at an angle, and drag within 10% at 8 degrees but up to 0.013 (on the planform area) too low at small angles."
     } else if narrow > 250_000.0 && !walled {
         "How far to trust this: on sharp-edged blunt bodies drag came out within about 15% of experiments, but on a round body this fast it was about four times too high, because the real air clings on further round the back."
+    } else if narrow > 400_000.0 {
+        "How far to trust this: on sharp-edged blunt bodies drag came out within about 15% of experiments. On a sphere this fast it came out near the low end of what experiments give, 0.08 to 0.2."
     } else if narrow > 250_000.0 {
-        "How far to trust this: on sharp-edged blunt bodies drag came out within about 15% of experiments, but on a round body this fast it was two to three times too high, because the real air clings on further round the back."
+        "How far to trust this: on sharp-edged blunt bodies drag came out within about 15% of experiments. At this Reynolds number a round body's drag falls suddenly, and here it falls too late: on a sphere it was 80% too high."
     } else {
         "How far to trust this: on blunt bodies like a cube, a plate, a short cylinder or a sphere, drag came out within 15 to 20% of experiments."
     }
@@ -2492,7 +2501,22 @@ fn tunnel(
         return Err(c.decline("it cannot do the finer cells in narrow passages yet"));
     }
     // Turning parts were never tested with the wall model.
-    let walled = thin && !turning && chip.is_none();
+    // The body's mean thickness, at any angle to the wind: twice its volume
+    // over its surface.
+    let (volume, surface) = tris.iter().fold((0.0, 0.0), |(v, s), [a, b, c]| {
+        let less = |p: &[f64; 3]| [0, 1, 2].map(|k| p[k] - a[k]);
+        let (p, q) = (less(b), less(c));
+        let n = [
+            p[1] * q[2] - p[2] * q[1],
+            p[2] * q[0] - p[0] * q[2],
+            p[0] * q[1] - p[1] * q[0],
+        ];
+        let through = a[0] * n[0] + a[1] * n[1] + a[2] * n[2];
+        let size = (n[0] * n[0] + n[1] * n[1] + n[2] * n[2]).sqrt();
+        (v + through / 6.0, s + size / 2.0)
+    });
+    let sheet = 2.0 * volume.abs() / surface < wallmodel::OUT as f64 * h;
+    let walled = thin && !turning && !sheet && chip.is_none();
     if still.is_some() {
         let across_wind = still_size[1].min(still_size[2]) / length;
         let narrow = simulated * across_wind;
@@ -2503,6 +2527,8 @@ fn tunnel(
             "The model of the air next to the surface was left out: {}. Drag of smooth, rounded shapes comes out higher for it.",
             if turning {
                 "it does not work with turning parts yet"
+            } else if sheet {
+                "the body is too thin in cells for it"
             } else {
                 "the graphics chip does not have it yet"
             }
@@ -2861,24 +2887,30 @@ fn tunnel(
         _ if !slender => 0.0,
         _ => ((4.0 - layer) / 2.0).clamp(0.0, 1.0),
     };
+    let sliding = wall.as_ref().map_or(0.0, |w| w.sliding(&nest.levels));
     let friction: [f64; 3] = std::array::from_fn(|k| {
         match o.friction.as_str() {
             // No laws where nothing rubs: what is left is the cells' error.
             _ if o.wall == "slip" && walled => friction_grid[k],
-            // Where the wall slides it hands over next to no friction, so the
-            // laws' comes on top. Where it holds the air, in wakes, what the
-            // cells feel stays.
-            "" if walled => friction_grid[k] + friction_model[k],
+            // Where the wall slides it hands over next to no friction: there
+            // it is the laws'. Where it holds the air it is the cells'.
+            "" if walled => (1.0 - sliding) * friction_grid[k] + sliding * friction_model[k],
             _ => (1.0 - model) * friction_grid[k] + model * friction_model[k],
         }
     });
+    // What the cells felt along a wall that slides is pressure on its steps
+    // and edges. It stays in the drag.
+    let mut pressure = pressure;
+    if walled && o.wall != "slip" && o.friction.is_empty() {
+        pressure[0] += sliding * friction_grid[0];
+    }
     if o.wall == "slip" && walled {
         notes
             .push("There is no friction in this run: it is there to check the tunnel with.".into());
     } else if walled && o.friction.is_empty() {
         notes.push(format!(
             "A boundary layer here is about {layer:.1} cells thick at the tail, too thin for the cells to give its friction. Friction is worked out from the speed of the air along the skin by the flat-plate laws (smooth up to Reynolds number {transition:.0} on the distance run, turbulent beyond) and added to what the cells gave: drag coefficient {:.3} from the laws, {:.3} from the cells. The drag history shows what the cells gave.",
-            friction_model[0] * frontal / ref_area,
+            sliding * friction_model[0] * frontal / ref_area,
             grid_force[0] * frontal / ref_area,
         ));
     } else if model > 0.0 {
@@ -2940,6 +2972,15 @@ fn tunnel(
             withheld.push(format!(
                 "{name}: the body in the tunnel has {:.0}% of the model's volume, so the grid is too coarse for this shape",
                 ratio * 100.0
+            ));
+        }
+    }
+    // No body is pushed into the wind: what the cells miss at the tips of a
+    // short wing (0.007 of its planform) is then more than the drag itself.
+    if walled && o.wall != "slip" && pressure[0] < 0.0 {
+        for name in ["cd", "ld", "cd_pressure"] {
+            withheld.push(format!(
+                "{name}: the pressure on the body came out pushing it into the wind, so the drag is smaller than the error of the cells"
             ));
         }
     }

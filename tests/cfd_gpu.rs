@@ -230,11 +230,15 @@ fn the_wall_model_is_never_left_out_unsaid() {
         wall: "off".into(),
         ..on("cpu")
     };
-    let (bare, _) = blow(cube, &s, &without);
+    // On a cube the wall holds the air all over, as without the model. On a
+    // rounded body it slides.
+    let egg = "sphere(25).scale(3, 1, 1)";
+    let (round, _) = blow(egg, &s, &on("cpu"));
+    let (bare, _) = blow(egg, &s, &without);
     assert!(
-        (cpu.cd / bare.cd - 1.0).abs() > 1e-3,
+        (round.cd / bare.cd - 1.0).abs() > 1e-3,
         "the wall model does nothing: {} {}",
-        cpu.cd,
+        round.cd,
         bare.cd
     );
     let says = |r: &Report| {
@@ -252,8 +256,7 @@ fn the_wall_model_is_never_left_out_unsaid() {
     assert!(!left.notes.is_empty());
 }
 
-/// Finer cells in a narrow gap are for the CPU, whoever is asked, and go
-/// without the wall model.
+/// Finer cells in a narrow gap are for the CPU, whoever is asked.
 #[test]
 fn narrow_passages_go_to_the_cpu() {
     let _one = one();
@@ -264,7 +267,22 @@ fn narrow_passages_go_to_the_cpu() {
     assert_eq!(r.device, "cpu");
     let said = r.notes.join(" ");
     assert!(said.contains("Narrow passages have finer cells"), "{said}");
-    assert!(said.contains("next to the surface was left out"), "{said}");
+    // Its walls are a cell or two thick, so the wall model stays out of it.
+    assert!(said.contains("too thin in cells for it"), "{said}");
+}
+
+/// The chip cannot take the friction off a body, and says who did.
+#[test]
+fn a_wall_without_friction_goes_to_the_cpu() {
+    let _one = one();
+    let o = Options {
+        wall: "slip".into(),
+        ..on("gpu")
+    };
+    let (r, _) = blow("box(50, 50, 50)", &settings("+x", 30.0, 16, 0.2), &o);
+    assert_eq!(r.device, "cpu");
+    let said = r.notes.join(" ");
+    assert!(said.contains("on the CPU"), "{said}");
 }
 
 /// Without a chip, and when a run fails on it, the CPU takes over by itself
