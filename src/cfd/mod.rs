@@ -18,10 +18,11 @@
 //!   little leaks (0.3% of a puff of air passing through, measured).
 //! - The surface is where the mesh is, not where the cells are: each link
 //!   that crosses it bounces back from the true distance (Bouzidi).
-//! - Wall model (`wallmodel.rs`), where the boundary layer is thinner than
-//!   four cells: the skin slides under the air so that it takes the momentum
-//!   a real layer would, and holds the air where a layer has let go. It
-//!   costs about a tenth of the speed.
+//! - Wall model (`wallmodel.rs`), where the boundary layer is thinner than two
+//!   cells: the skin slides under the air instead of stopping a layer of it
+//!   cells thick, and holds the air where a real layer would have let go. It
+//!   spans the finer cells of narrow passages too, and costs about a tenth
+//!   of the speed.
 //! - Friction (`surface.rs`). Steps of the cells still add some friction of
 //!   their own, so on a slender body the drag's friction part is worked out
 //!   from the speed of the air along the skin, by the flat-plate laws of
@@ -162,6 +163,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
 
 mod body;
+#[cfg(test)]
+mod exact;
 mod gaps;
 #[doc(hidden)]
 pub mod gpu;
@@ -217,7 +220,8 @@ pub struct Options {
     pub device: String,
     /// The model of the boundary layer that acts on the flow: "off", or
     /// "model", "auto" or left empty for wherever the layer is thinner than a
-    /// few cells and there are no patches or turning parts.
+    /// few cells and no part turns. "slip" takes all friction off the body,
+    /// to check the tunnel with: a wing at no lift must then have no drag.
     pub wall: String,
 }
 
@@ -276,8 +280,9 @@ pub struct Report {
     /// The part of `cd` that comes from pressure, and the part from friction.
     pub cd_pressure: f64,
     pub cd_friction: f64,
-    /// The friction the grid's own cells gave, which `cd_friction` replaces
-    /// where a boundary layer is too thin for them.
+    /// The friction the grid's own cells gave. Where a boundary layer is too
+    /// thin for them `cd_friction` replaces it, or with the wall model at
+    /// work, which leaves the cells friction only in wakes, comes on top.
     pub cd_friction_grid: f64,
     /// How sure the averages are: the standard error of the mean of the drag
     /// and lift coefficients over the time they were averaged.
@@ -555,7 +560,7 @@ struct Level {
     les: f32,
     /// The boundary layer's grip on the flow, where the cells are too thick
     /// to give it themselves.
-    wall: Option<wallmodel::Skin>,
+    wall: Option<wallmodel::Sheet>,
 }
 
 /// Collide B cells: regularised, so only density, momentum and stress survive.
@@ -983,6 +988,7 @@ impl Level {
                     }
                 }
                 let mut touches = [false; B];
+                let mut free = [0.0f32; B];
                 let mut touching = false;
                 while let Some(l) = links.next_if(|l| (l.x as usize) < x + B) {
                     let (lx, i) = (l.x as usize, l.dir as usize);
@@ -1034,7 +1040,8 @@ impl Level {
                     }
                 }
                 if touching && let Some(wall) = &self.wall {
-                    let add = wall.slide(self, src, [x, y, z], &mut wall_cell, &mut f);
+                    let at = [x, y, z];
+                    let add = wall.slide(self, src, at, &mut wall_cell, &mut f, &mut free);
                     for k in 0..9 {
                         force[k] += add[k];
                     }
@@ -1046,7 +1053,7 @@ impl Level {
                 let mut les = [self.les; B];
                 if self.les > 0.0 && touching {
                     // Beside the body: WALE in place of most of Smagorinsky.
-                    self.eddies(src, [x, y, z], &mut nut);
+                    self.eddies(src, [x, y, z], &free, &mut nut);
                     for k in 0..B {
                         if touches[k] {
                             tau[k] += 3.0 * nut[k];
@@ -1098,8 +1105,10 @@ impl Level {
 
     /// The eddy viscosity of B cells of a row from `x` on by the WALE model,
     /// from the velocities of the cells around them one step ago. A cell of
-    /// the body holds no velocity, which is what the wall asks for.
-    fn eddies(&self, src: &[f32], [x, y, z]: [usize; 3], nut: &mut [f32; B]) {
+    /// the body holds no velocity, which is what the wall asks for where it
+    /// holds the air. Where the air slides (`free`), the body's cells count
+    /// as sliding with it, or the steps would stir up eddies of their own.
+    fn eddies(&self, src: &[f32], [x, y, z]: [usize; 3], free: &[f32; B], nut: &mut [f32; B]) {
         let [nx, ny, _] = self.n;
         let slab = self.slab();
         let row = |a: usize, dz: i32, dy: i32| -> &[f32] {
@@ -1129,9 +1138,30 @@ impl Level {
                 } else {
                     down[k + 1]
                 };
-                g[a][0][k] = 0.5 * (here[k + 2] - here[k]);
-                g[a][1][k] = 0.5 * (north[k + 1] - south[k + 1]);
-                g[a][2][k] = 0.5 * (up[k + 1] - below);
+                let (mut ahead, mut behind) = (here[k + 2], here[k]);
+                let (mut north, mut south) = (north[k + 1], south[k + 1]);
+                let (mut up, mut below) = (up[k + 1], below);
+                if free[k] > 0.0 {
+                    let i = (z * ny + y) * nx + x + k;
+                    let slide = free[k] * here[k + 1];
+                    for (v, j) in [
+                        (&mut ahead, i + 1),
+                        (&mut behind, i - 1),
+                        (&mut north, i + nx),
+                        (&mut south, i - nx),
+                        (&mut up, i + nx * ny),
+                    ] {
+                        if self.solid[j] {
+                            *v = slide;
+                        }
+                    }
+                    if !floor && self.solid[i - nx * ny] {
+                        below = slide;
+                    }
+                }
+                g[a][0][k] = 0.5 * (ahead - behind);
+                g[a][1][k] = 0.5 * (north - south);
+                g[a][2][k] = 0.5 * (up - below);
             }
         }
         let wale = (WALE * WALE) as f32;
@@ -1648,6 +1678,13 @@ const SLENDER: f64 = 2.5;
 /// 76% of its lift with 7 cells, 96% with 15 and 99% with 21.
 const ENOUGH: f64 = 12.0;
 
+/// The wall model works where a smooth layer at the tail is thinner than this
+/// many cells, which is where the laws' friction takes over in full. Above it
+/// the cells begin to hold the layer themselves: a box at Reynolds number
+/// 1300, whose layer is 2.2 cells, had 0.61 with the model and 1.01 without,
+/// where three times the cells gave 0.90.
+const THIN: f64 = 2.0;
+
 /// How far off the drag and lift of a body like this one came out in tests
 /// against experiments (`tests/cfd_validation.rs`). `narrow` is the Reynolds
 /// number on the body's smaller width across the wind, `walled` whether the
@@ -2154,11 +2191,12 @@ fn tunnel(
     // The wall model is for boundary layers thinner than a few cells.
     let layer = 5.0 * across / reynolds.sqrt();
     let thin = match o.wall.as_str() {
-        "" | "auto" | "model" => turbulent && layer < 4.0,
+        "" | "auto" | "model" => turbulent && layer < THIN,
+        "slip" => turbulent,
         "off" => false,
         w => {
             return Err(format!(
-                "Unknown wall \"{w}\". Use auto, model or off, or leave it out."
+                "Unknown wall \"{w}\". Use auto, model, slip or off, or leave it out."
             ));
         }
     };
@@ -2453,8 +2491,8 @@ fn tunnel(
     {
         return Err(c.decline("it cannot do the finer cells in narrow passages yet"));
     }
-    // Neither patches nor turning parts were ever tested with the wall model.
-    let walled = thin && levels.len() == depth && !turning && chip.is_none();
+    // Turning parts were never tested with the wall model.
+    let walled = thin && !turning && chip.is_none();
     if still.is_some() {
         let across_wind = still_size[1].min(still_size[2]) / length;
         let narrow = simulated * across_wind;
@@ -2465,10 +2503,8 @@ fn tunnel(
             "The model of the air next to the surface was left out: {}. Drag of smooth, rounded shapes comes out higher for it.",
             if turning {
                 "it does not work with turning parts yet"
-            } else if chip.is_some() {
-                "the graphics chip does not have it yet"
             } else {
-                "it does not work with the finer cells in narrow passages yet"
+                "the graphics chip does not have it yet"
             }
         ));
     }
@@ -2489,17 +2525,22 @@ fn tunnel(
         view,
     };
 
-    if walled {
-        let finest = nest.levels.last().unwrap();
-        let wall = wallmodel::Skin::new(
-            finest,
+    let mut wall = walled.then(|| {
+        let skin = wallmodel::Skin::new(
+            &mut nest.levels,
+            trunk,
+            &tris,
             speed * across / reynolds,
             o.transition_reynolds.unwrap_or(surface::TRANSITION),
             2.0 * across,
             slender,
         );
-        nest.levels.last_mut().unwrap().wall = Some(wall);
-    }
+        if o.wall == "slip" {
+            skin.frictionless(&mut nest.levels)
+        } else {
+            skin
+        }
+    });
 
     // The far field, in cells of the outermost grid.
     let wide = nest.levels[0].h / h;
@@ -2581,12 +2622,10 @@ fn tunnel(
             }
         } else {
             nest.advance(0);
-            if round.is_multiple_of(look) {
-                let finest = nest.levels.len() - 1;
-                if let Some(mut wall) = nest.levels[finest].wall.take() {
-                    wall.refresh(&nest.levels[finest], &nest.now[finest], 0.1);
-                    nest.levels[finest].wall = Some(wall);
-                }
+            if round.is_multiple_of(look)
+                && let Some(wall) = &mut wall
+            {
+                wall.refresh(&mut nest.levels, &nest.now, 0.1);
             }
         }
         let lost = !nest.force.iter().all(|v| v.is_finite());
@@ -2822,9 +2861,27 @@ fn tunnel(
         _ if !slender => 0.0,
         _ => ((4.0 - layer) / 2.0).clamp(0.0, 1.0),
     };
-    let friction: [f64; 3] =
-        std::array::from_fn(|k| (1.0 - model) * friction_grid[k] + model * friction_model[k]);
-    if model > 0.0 {
+    let friction: [f64; 3] = std::array::from_fn(|k| {
+        match o.friction.as_str() {
+            // No laws where nothing rubs: what is left is the cells' error.
+            _ if o.wall == "slip" && walled => friction_grid[k],
+            // Where the wall slides it hands over next to no friction, so the
+            // laws' comes on top. Where it holds the air, in wakes, what the
+            // cells feel stays.
+            "" if walled => friction_grid[k] + friction_model[k],
+            _ => (1.0 - model) * friction_grid[k] + model * friction_model[k],
+        }
+    });
+    if o.wall == "slip" && walled {
+        notes
+            .push("There is no friction in this run: it is there to check the tunnel with.".into());
+    } else if walled && o.friction.is_empty() {
+        notes.push(format!(
+            "A boundary layer here is about {layer:.1} cells thick at the tail, too thin for the cells to give its friction. Friction is worked out from the speed of the air along the skin by the flat-plate laws (smooth up to Reynolds number {transition:.0} on the distance run, turbulent beyond) and added to what the cells gave: drag coefficient {:.3} from the laws, {:.3} from the cells. The drag history shows what the cells gave.",
+            friction_model[0] * frontal / ref_area,
+            grid_force[0] * frontal / ref_area,
+        ));
+    } else if model > 0.0 {
         notes.push(format!(
             "A boundary layer here is about {layer:.1} cells thick at the tail, too thin for the cells to give its friction. Friction is worked out from the speed of the air along the skin by the flat-plate laws (smooth up to Reynolds number {transition:.0} on the distance run, turbulent beyond): drag coefficient {:.3} from friction, where the cells alone gave {:.3}. The drag history shows what the cells gave.",
             friction[0] * frontal / ref_area,

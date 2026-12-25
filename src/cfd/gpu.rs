@@ -209,7 +209,7 @@ pub(super) fn attempt<T>(
 /// Options this path does not know yet and leaves to the CPU: the name of
 /// the first one found. Add to it what `cfd` learns before the shaders do.
 pub(super) fn unknown(o: &Options) -> Option<&'static str> {
-    (o.wall == "model").then_some("wall")
+    matches!(o.wall.as_str(), "model" | "slip").then_some("wall")
 }
 
 impl Chip {

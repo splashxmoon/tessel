@@ -429,7 +429,7 @@ pub(super) fn lay(
             let me = levels.len();
             levels[parent].kids.push(me);
             levels[parent].give_up(hole);
-            level.cut = body::Cut::new(&level, &levels[parent]);
+            level.cut = body::Cut::new(&level, &levels[parent], &held.nearest, &held.planes);
             levels.push(level);
             (parent, around) = (me, *b);
         }
