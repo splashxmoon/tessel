@@ -76,6 +76,8 @@ mod with {
         done: AtomicUsize,
         out: Mutex<Option<All>>,
         ready: Condvar,
+        /// What a STEP file could not be given after all, by part.
+        whys: Mutex<Vec<Option<String>>>,
         /// The triangles of each part, sorted when first asked about.
         skins: Vec<OnceLock<Skin>>,
     }
@@ -104,6 +106,7 @@ mod with {
                 done: AtomicUsize::new(0),
                 out: Mutex::new(None),
                 ready: Condvar::new(),
+                whys: Mutex::default(),
                 skins: m.parts.iter().map(|_| OnceLock::new()).collect(),
             });
             *now = Some(j.clone());
@@ -156,12 +159,15 @@ mod with {
 
         /// The model as a STEP file, once its exact shapes are made.
         pub fn step(&self, m: &Arc<Model>, name: &str) -> Result<Vec<u8>, String> {
-            let all = self.job(m).wait();
+            let j = self.job(m);
+            let all = j.wait();
             let all = all.map_err(|e| match e.as_str() {
                 CANCELLED => "Stopped, and no file was saved.".to_string(),
                 _ => e,
             })?;
-            Ok(crate::step::with(m, name, &all).0)
+            let (data, whys) = crate::step::with(m, name, &all);
+            *lock(&j.whys) = whys;
+            Ok(data)
         }
     }
 
@@ -179,8 +185,12 @@ mod with {
         fn state(&self) -> Value {
             let out = lock(&self.out).clone();
             let m = &self.model;
+            let whys = lock(&self.whys).clone();
             let part = |i: usize| {
                 let p = &m.parts[i];
+                if let Some(Some(e)) = whys.get(i) {
+                    return json!({"name": p.name, "why": e});
+                }
                 match &out {
                     Some(Ok(all)) => match &all[i] {
                         Ok(b) => json!({"name": p.name, "exact": true,

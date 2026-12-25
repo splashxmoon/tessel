@@ -181,7 +181,10 @@ fn build(
     for (i, m) in todo.iter().zip(made) {
         let m = m.and_then(|d| opened(&d).ok_or("its helper sent something odd".into()));
         let m = m.map(Arc::new);
-        if let Some(k) = keys[*i] {
+        // What came of a busy computer may go well the next time.
+        let passing = ["it took more", "its helper", "the engine crashed"];
+        let once = matches!(&m, Err(e) if passing.iter().any(|p| e.starts_with(p)));
+        if let Some(k) = keys[*i].filter(|_| !once) {
             let mut d = DONE.lock().unwrap_or_else(|e| e.into_inner());
             d.push_back((k, m.clone()));
             if d.len() > KEPT {

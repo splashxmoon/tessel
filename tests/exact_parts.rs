@@ -158,6 +158,15 @@ fn rounds_and_bevels_are_true_where_edges_meet() {
 }
 
 #[test]
+fn a_hole_smaller_than_the_round_of_its_sketch_closes() {
+    let m = one("(rect(60,40) - circle(2)).fillet(3).extrude(5)");
+    let area = 2400.0 - (4.0 - std::f64::consts::PI) * 9.0;
+    close(m.volume, area * 5.0, 1e-6);
+    assert_eq!(kinds(&m)["cylinder 3.0000"], 4, "{:?}", kinds(&m));
+    assert_eq!(kinds(&m).len(), 2, "{:?}", kinds(&m));
+}
+
+#[test]
 fn a_step_that_cant_be_followed_is_named() {
     for (src, why) in [
         ("hull([sphere(3), sphere(4).move(10,0,0)])", "hull()"),

@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { ModelInfo } from "./api.ts";
 import { ask, exported, source, type Exact } from "./exact.ts";
-import { facts, settle, type Truth } from "./measure.ts";
+import { facts, type Truth } from "./measure.ts";
 import type { Spot, V3 } from "./spots.ts";
 
 /** The wall of an upright cylinder in 12 flat strips, which lie inside the true one. */
@@ -30,13 +30,30 @@ test("between two shafts the distances are the true ones", () => {
   const far = facts([wall(0, 3), wall(20, 4)], [a, truth("free", {})]).find((x) => x.label === "Closest")!;
   assert.ok(far.about, "between facets only, and told so");
 });
-test("the closest places settle on the true surfaces, or not at all", () => {
-  const ball = truth("sphere", { r: 5, at: [0, 0, 20] }), floor = truth("flat", {});
-  assert.ok(Math.abs(settle([0, 0.1, 14.9], [0, 0.1, 0], ball, floor)!.d - 15) < 1e-9);
-  const ring = truth("torus", { r: 1, other: 10, at: [0, 0, 5] });
-  assert.ok(Math.abs(settle([10, 0, 4.01], [10, 0, 0], ring, floor)!.d - 4) < 1e-9);
-  assert.equal(settle([3, 0, 16], [3, 0, 0], ball, floor), null, "the true closest place is not on what was picked");
-  assert.equal(settle([0, 0, 1], [0, 0, 0], truth("free", {}), floor), null);
+/** One flat four-sided face. */
+function quad(n: V3, ...[a, b, c, d]: V3[]): Spot { return { key: `${a}`, kind: "face", part: 0, p: a, n, pts: new Float32Array([...a, ...b, ...c, ...a, ...c, ...d]), flat: true }; }
+const gap = (l: Spot[], t: Truth[]) => facts(l, t).find((f) => f.label === "Closest")!;
+test("the closest places settle on the true surfaces", () => {
+  // A shaft of radius 5 on its side of a wall 12 from its axis, turned so that a facet faces the wall.
+  const shaft = wall(0, 5), t = truth("cylinder", { r: 5 }), k = Math.PI / 12, c = Math.cos(k), s = Math.sin(k);
+  for (let i = 0; i < shaft.pts.length; i += 3) { const [x, y] = [shaft.pts[i], shaft.pts[i + 1]]; shaft.pts[i] = x * c - y * s; shaft.pts[i + 1] = x * s + y * c; }
+  const side = quad([-1, 0, 0], [12, -20, 0], [12, 20, 0], [12, 20, 10], [12, -20, 10]), flat = truth("flat", { at: [12, 0, 0], axis: [-1, 0, 0] });
+  const f = gap([shaft, side], [t, flat]);
+  assert.ok(Math.abs(f.value - 7) < 1e-6 && !f.about, `${f.value}`);
+});
+test("a distance never runs past the end of what was picked", () => {
+  // The top and a side of a 20 mm cube with every edge bevelled by 0.2: they end 0.2 from the lost edge, both ways.
+  const top = quad([0, 0, 1], [0.2, 0.2, 20], [19.8, 0.2, 20], [19.8, 19.8, 20], [0.2, 19.8, 20]), side = quad([1, 0, 0], [20, 0.2, 0.2], [20, 19.8, 0.2], [20, 19.8, 19.8], [20, 0.2, 19.8]);
+  const f = gap([top, side], [truth("flat", { at: [0, 0, 20] }), truth("flat", { at: [20, 0, 0], axis: [1, 0, 0] })]);
+  assert.ok(Math.abs(f.value - 0.2 * Math.SQRT2) < 1e-5, `${f.value}`);
+  // A shaft beside a wall that ends 0.2 short of the place that faces it.
+  const short = quad([-1, 0, 0], [6, 0.2, 0], [6, 9, 0], [6, 9, 10], [6, 0.2, 10]);
+  const g = gap([wall(0, 5, 10, 96), short], [truth("cylinder", { r: 5 }), truth("flat", { at: [6, 0, 0], axis: [-1, 0, 0] })]);
+  assert.ok(g.about && g.value > 1, "measured between the facets, and told so");
+});
+test("a total over several picks says when one of them is only that of its facets", () => {
+  const t = truth("cylinder", { r: 5, size: 314 }), sum = (b: Truth) => facts([wall(0, 5), wall(20, 5), wall(40, 5)], [t, t, b])[0];
+  assert.ok(!sum(t).about && sum(truth("cylinder", { r: 5 })).about);
 });
 test("what a pick sends is small, and says its size", () => {
   const a = ask(wall(0, 5, 10, 400));

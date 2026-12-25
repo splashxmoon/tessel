@@ -659,13 +659,31 @@ fn set(s: &mut Side, to: P, end: bool) {
     }
 }
 
+/// The least radius along a smooth ring.
+fn tightest(p: &[P]) -> f64 {
+    let n = p.len();
+    let one = |i: usize| {
+        let (a, b, c) = (p[i], p[(i + 1) % n], p[(i + 2) % n]);
+        let (u, v) = (sub(b, a), sub(c, a));
+        let twice = (u[0] * v[1] - u[1] * v[0]).abs();
+        far(a, b) * far(b, c) * far(a, c) / (2.0 * twice).max(1e-12)
+    };
+    (0..n).map(one).fold(f64::MAX, f64::min)
+}
+
 /// Every corner made round, outside and in.
 fn rounded(l: &Loop, r: f64) -> Option<Loop> {
     let n = l.len();
     let mut sides = l.clone();
     let mut joints: Vec<Option<Side>> = vec![None; n];
     if n == 1 {
-        return Some(sides);
+        return match &l[0] {
+            // A circle no larger than the round is rounded away, hole or not.
+            Side::Arc { a, c, .. } if far(*a, *c) <= r + SAME => Some(Vec::new()),
+            // Nor does a smooth ring keep a bend that is tighter.
+            Side::Ring(p) if tightest(p) <= r * 1.01 => None,
+            _ => Some(sides),
+        };
     }
     for i in 0..n {
         let j = (i + 1) % n;
@@ -841,7 +859,12 @@ impl Flat {
     /// The same change to every outline, or `why` not.
     fn change(&self, why: &str, f: impl Fn(&Loop) -> Option<Loop>) -> Flat {
         let Ok(a) = &self.0 else { return self.clone() };
-        match a.each(&|l| l.iter().map(&f).collect()) {
+        let all = |l: &[Loop]| {
+            let mut out = l.iter().map(&f).collect::<Option<Vec<Loop>>>()?;
+            out.retain(|l| !l.is_empty());
+            Some(out)
+        };
+        match a.each(&all) {
             Some(a) => Flat(Ok(Arc::new(a))),
             None => Flat::lost(why),
         }
@@ -1162,6 +1185,11 @@ mod tests {
         let bit = (4.0 - PI) * 4.0 / 4.0;
         near(size(&ell.rounded(2.0)), 500.0 - 5.0 * bit + bit);
         assert!(ell.rounded(8.0).0.is_err(), "no room");
+        // A hole smaller than the round closes up, as it does in the mesh.
+        let plate = |r: f64| square(20.0).with(&Flat::circle(r), Op::Cut);
+        let corners = (4.0 - PI) * 9.0;
+        near(size(&plate(2.0).rounded(3.0)), 400.0 - corners);
+        near(size(&plate(4.0).rounded(3.0)), 400.0 - corners - PI * 16.0);
         // Steiner: area + perimeter d + π d² for a convex shape.
         near(size(&square(10.0).offset(2.0)), 100.0 + 80.0 + PI * 4.0);
         near(size(&square(10.0).offset(-2.0)), 36.0);

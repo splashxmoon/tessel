@@ -378,7 +378,7 @@ function SpotBar({ t, unit, onAsk, view, onCut, model }: { t: Tools; unit: Unit;
     return () => { on = false; };
   }, [s, model]);
   const truth = useMemo(() => now?.map(known) ?? [], [now]), told = useMemo(() => facts(s, truth), [s, truth]), from = model ? source(now, s, model) : "";
-  useEffect(() => { if (!view) return; const m = two ? closest(s[0], s[1]) : null, c = m && truth[0] && truth[1] ? settle(m.from, m.to, truth[0], truth[1]) ?? m : m; view.showGap(c && c.d > 0.005 ? [c.from, c.to] : null); return () => view.showGap(null); }, [s, two, view, truth]);
+  useEffect(() => { if (!view) return; const m = two ? closest(s[0], s[1]) : null, c = m && truth[0] && truth[1] ? settle(m.from, m.to, s[0], s[1], truth[0], truth[1]) ?? m : m; view.showGap(c && c.d > 0.005 ? [c.from, c.to] : null); return () => view.showGap(null); }, [s, two, view, truth]);
   useEffect(() => () => view?.lightSpot(null), [view]);
   const say = (f: Fact) => `${f.about ? "about " : ""}${f.unit === "°" ? `${f.value.toFixed(1)}°` : f.unit === "mm²" ? (unit === "in" ? `${(f.value / 645.16).toFixed(3)} in²` : `${f.value.toFixed(1)} mm²`) : length(f.value, unit)}`;
   const go = (id: string) => { const x = T.toolOf(id)!; return { label: x.label, icon: Icons[x.icon as "cube"], onSelect: () => t.start(id) }; };
