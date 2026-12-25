@@ -52,7 +52,7 @@ impl Shot {
             (lo, hi)
         }
     }
-    fn span(&self) -> f32 {
+    pub(crate) fn span(&self) -> f32 {
         let (lo, hi) = self.bounds();
         let reach = |axis: V3| -> f32 { (0..3).map(|k| (axis[k] * (hi[k] - lo[k])).abs()).sum() };
         self.size

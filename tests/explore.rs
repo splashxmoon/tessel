@@ -58,6 +58,7 @@ fn most(name: &str, value: f64, most: f64) -> Met {
         value: Some(value),
         most: Some(most),
         least: None,
+        ..Default::default()
     }
 }
 type Test = dyn Fn(&[f64]) -> Result<Judged, String>;
@@ -484,4 +485,75 @@ fn what_cannot_be_searched_is_said_before_it_starts() {
         let said = with(k, v);
         assert!(said.contains(why), "{k}: {said}");
     }
+}
+
+/// The bar again, with what it must do written in its script.
+fn scripted(goals: &str) -> String {
+    format!(
+        "{}\nlet held = #{{ material: \"PLA\", detail: \"quick\", holds: [#{{ Box: #{{ lo: [0, -b / 2, 0], hi: [0, b / 2, h] }} }}], loads: [#{{ Force: #{{ at: [100, 0, h / 2], newtons: [0, 0, -40], spread_mm: 3 }} }}] }};\n{goals}\nbar",
+        BAR.replace("box(100", "let bar = box(100") + ";"
+    )
+}
+
+#[test]
+fn the_goals_of_the_script_steer_the_search_and_the_best_is_checked_in_full() {
+    let dir = scratch("goals");
+    let one = app(&dir);
+    // No holds or loads but those of the goal, and an aim it answers too.
+    let src = scripted(
+        "goal(\"bend < 0.5 mm\", held); goal(\"wall >= 5 mm\"); goal(\"drag < 50 N\", #{ direction: \"+y\", speed: 0.05, cells: 72 });",
+    );
+    let ask = json!({"sizes": [{"name": "wide"}, {"name": "high", "max": 20}], "aims": [{"what": "weight"}], "runs": 14});
+    one.call(
+        "explore_start",
+        &json!({"script": src, "ask": ask, "material": "PLA"}),
+    )
+    .unwrap();
+    wait(&one, |p| p["running"] == false);
+    let s: Search =
+        serde_json::from_value(one.call("explore_report", &json!({})).unwrap()).unwrap();
+    println!("{}", tessel::explore::tell(&s));
+    let v = &s.versions[s.best[0]];
+    // The figure behind a goal is there, though nobody asked for it.
+    assert!(v.judged.figures["bend"] < 0.5);
+    let [bend, wall, drag] = &v.judged.goals[..] else {
+        panic!("{:?}", v.judged.goals)
+    };
+    assert!(bend.script && bend.most == Some(0.5) && bend.value.is_some());
+    assert_eq!(wall.met, Some(true));
+    // The tunnel is left out of the search, and says so.
+    assert!(drag.skipped && drag.met.is_none() && drag.why.contains("minutes"));
+    // In the full check it is not.
+    let full = v.checked.as_ref().expect("checked in full");
+    assert!(full.goals.iter().all(|g| !g.skipped));
+    assert!(v.good(&s.ask.aims) && full.goals[2].met == Some(true));
+    let said = tessel::explore::tell(&s);
+    assert!(said.contains("[checked in full]") && said.contains("NOT TESTED"));
+    // Any other version can be checked in full too.
+    let i = (0..s.versions.len())
+        .find(|i| s.versions[*i].checked.is_none())
+        .unwrap();
+    one.call("explore_check", &json!({"version": i})).unwrap();
+    wait(&one, |p| p["running"] == false);
+    let s: Search =
+        serde_json::from_value(one.call("explore_report", &json!({})).unwrap()).unwrap();
+    assert!(s.versions[i].checked.is_some() && s.versions.len() == 14);
+    // The goals can be left out.
+    let ask = json!({"sizes": [{"name": "wide"}], "aims": [{"what": "cost"}], "runs": 3, "script_goals": false});
+    one.call(
+        "explore_start",
+        &json!({"script": src, "ask": ask, "material": "PLA"}),
+    )
+    .unwrap();
+    wait(&one, |p| p["running"] == false);
+    let s: Search =
+        serde_json::from_value(one.call("explore_report", &json!({})).unwrap()).unwrap();
+    let v = &s.versions[s.best[0]];
+    assert!(v.judged.goals.is_empty());
+    // Its grams of PLA at the typical price of a kilogram.
+    assert!(
+        (v.judged.figures["cost"] - v.judged.figures["weight"] / 1000.0 * 16.6).abs() < 1e-3,
+        "{v:?}"
+    );
+    let _ = std::fs::remove_dir_all(dir);
 }

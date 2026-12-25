@@ -165,8 +165,9 @@ pub struct Material {
 /// A material from the app's own list (`engineering::material`), by any of
 /// the names that list knows it by, with what this check needs besides.
 ///
-/// Poisson's ratio is not in that list, so the handbook figure for each kind
-/// of material is used. A material that is laid down layer by layer on a
+/// None too for one that is there but gives differently each way, or has no
+/// yield to speak of: wood, laminates and rubber (`unfit` says why). Where a
+/// person's own material has no Poisson's ratio, 0.33 is taken. A material that is laid down layer by layer on a
 /// filament printer is taken at six tenths of its strength across the layers:
 /// makers' sheets and tests put that anywhere from a third to most of the
 /// strength along them, so put in your own figure where it matters. Any
@@ -174,34 +175,15 @@ pub struct Material {
 /// ones: brand, temper and how a print was made all move them.
 pub fn material(name: &str) -> Option<Material> {
     let m = crate::engineering::material(name)?;
-    const POISSON: [(&str, f64); 15] = [
-        ("aluminium", 0.33),
-        ("stainless", 0.29),
-        ("cast iron", 0.26),
-        ("inconel", 0.29),
-        ("steel", 0.29),
-        ("brass", 0.31),
-        ("titanium", 0.34),
-        ("pom", 0.35),
-        ("nylon", 0.39),
-        ("polycarbonate", 0.37),
-        ("abs", 0.35),
-        ("peek", 0.38),
-        ("pla", 0.36),
-        ("petg", 0.38),
-        ("asa", 0.35),
-    ];
-    let kind = m.name.to_lowercase();
-    let poisson = POISSON
-        .iter()
-        .find(|(k, _)| kind.contains(k))
-        .map_or(0.33, |(_, v)| *v);
+    if m.unfit.is_some() {
+        return None;
+    }
     Some(Material {
         name: m.name.into(),
         stiffness_mpa: m.e_gpa * 1000.0,
-        poisson,
+        poisson: m.poisson.unwrap_or(0.33),
         strength_mpa: m.yield_mpa,
-        across_layers: if m.made.contains("FDM") { 0.6 } else { 1.0 },
+        across_layers: m.across,
         density_g_cm3: m.density,
     })
 }

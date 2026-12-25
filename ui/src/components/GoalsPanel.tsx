@@ -13,11 +13,13 @@ type Props = {
   onRun: () => void; onStop: () => void;
   /** Put a request in the chat, for the person to send. */
   onAsk: (text: string) => void;
+  /** All of it as pages to send. */
+  onReport: () => void;
 };
 
 const WRITE = "Write goals for this design: what it must hold, how far it may bend, its weight, and the size it must fit in. Use the numbers I gave, ask me for the ones that are missing, then check them.";
 
-export function GoalsPanel({ head, goals, check, busy, onRun, onStop, onAsk }: Props) {
+export function GoalsPanel({ head, goals, check, busy, onRun, onStop, onAsk, onReport }: Props) {
   const run = !!check?.running, began = useRef(0), all = goals ?? [], sum = summary(all), fix = repair(all), slow = all.some((g) => g.test);
   if (run && !began.current) began.current = Date.now();
   if (!run) began.current = 0;
@@ -37,6 +39,7 @@ export function GoalsPanel({ head, goals, check, busy, onRun, onStop, onAsk }: P
           : <>
             {fix && <Button variant="secondary" icon={Icons.spark} disabled={busy} onClick={() => onAsk(fix)}>Ask the agent to meet them</Button>}
             {slow && <Button disabled={busy} onClick={onRun}>Check all goals</Button>}
+            {all.length > 0 && <Button variant="secondary" icon={Icons.file} disabled={busy} onClick={onReport}>Make a report</Button>}
           </>}
       </footer>
     </section>

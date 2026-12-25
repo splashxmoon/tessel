@@ -45,6 +45,9 @@ pub struct Extra {
     pub free: Vec<Free>,
     /// Why this is not the whole model, when it was rolled back.
     pub rolled: Option<String>,
+    /// How often the person's own materials had been changed when it was made.
+    #[serde(skip)]
+    pub stuff: usize,
     #[serde(skip)]
     pub(super) mates: Vec<Mate>,
 }

@@ -12,7 +12,7 @@ export type Goal = {
 /** How far a check is. The goals themselves are fetched when `rev` goes up. */
 export type GoalsPoll = { running: boolean; progress: number; doing: string; error: string | null; rev: number };
 
-const DOING: Record<string, string> = { motion: "Moving the parts", heat: "Working out the heat", stress: "Checking if it holds", shake: "Finding how it rings", buckle: "Checking if it folds" };
+const DOING: Record<string, string> = { motion: "Moving the parts", heat: "Working out the heat", stress: "Checking if it holds", shake: "Finding how it rings", buckle: "Checking if it folds", flow: "Running the wind tunnel" };
 export const doing = (test: string) => DOING[test] ?? "Checking the goals";
 
 export type Mark = { level: "good" | "warn" | "bad" | "none"; word: string };

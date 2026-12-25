@@ -6,7 +6,7 @@ use crate::cfd::{self, Spinner};
 use crate::engine::{self, Engine};
 use crate::mesh::Mesh;
 use crate::script::Model;
-use crate::{gas, heat, inspect, motion, stress, stressdata};
+use crate::{gas, heat, inspect, materials, motion, stress, stressdata};
 use manifold_rust::linalg::Vec3;
 use manifold_rust::manifold::Manifold;
 use manifold_rust::types::OpType;
@@ -62,6 +62,13 @@ struct State {
     fits: Option<(u64, bool)>,
 }
 
+impl State {
+    /// What it was asked, and the material it says it was done with.
+    fn used(&self) -> Value {
+        json!([self.ask, self.report.as_ref().map(|r| &r["material"])])
+    }
+}
+
 #[derive(Default)]
 struct Run {
     state: Mutex<State>,
@@ -85,13 +92,20 @@ pub fn why<'a>(withheld: &'a [String], name: &str) -> Option<&'a str> {
     })
 }
 
-/// Whether two models would give a test the same answer.
-pub(crate) fn same(a: &Model, b: &Model) -> bool {
+/// Whether two models would give a test the same answer. `said` names the
+/// materials it used beside those of the parts.
+pub(crate) fn same(a: &Model, b: &Model, said: &Value) -> bool {
     a.parts.len() == b.parts.len()
         && (a.parts.iter().zip(&b.parts)).all(|(p, q)| {
             p.name == q.name && p.material == q.material && p.mesh.verts == q.mesh.verts
         })
         && json!(a.motion) == json!(b.motion)
+        && materials::stands(a.extra.stuff, b.extra.stuff, &{
+            json!([
+                said,
+                a.parts.iter().map(|p| &p.material).collect::<Vec<_>>()
+            ])
+        })
 }
 
 impl Lab {
@@ -214,7 +228,10 @@ impl Lab {
             let mut s = lock(&r.state);
             // Whole meshes are held against each other, so once a model.
             if s.fits.is_none_or(|f| f.0 != now.0) {
-                let fits = s.of.as_ref().zip(now.1).is_some_and(|(a, b)| same(a, b));
+                let fits =
+                    s.of.as_ref()
+                        .zip(now.1)
+                        .is_some_and(|(a, b)| same(a, b, &s.used()));
                 s.fits = Some((now.0, fits));
             }
             json!({"running": s.running, "progress": s.progress, "error": s.error, "rev": s.rev,
@@ -234,11 +251,19 @@ impl Lab {
             .map_or(Value::Null, |r| (**r).clone()))
     }
 
+    /// The temperatures of the last heat run, for a picture of them.
+    pub(crate) fn shown(&self, kind: &str) -> Option<Arc<stressdata::Shown>> {
+        match lock(&self.at(kind).ok()?.state).kept.as_ref()? {
+            Kept::Heat(k) => Some(Arc::new(k.shown.clone())),
+            _ => None,
+        }
+    }
+
     /// What was kept of a kind's last run, if it is about this model.
     fn kept(&self, kind: &str, m: &Arc<Model>) -> Option<Kept> {
         let s = lock(&self.at(kind).ok()?.state);
         let of = s.of.as_ref()?;
-        (Arc::ptr_eq(of, m) || same(of, m))
+        (Arc::ptr_eq(of, m) || same(of, m, &s.used()))
             .then(|| s.kept.clone())
             .flatten()
     }

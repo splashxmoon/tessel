@@ -442,12 +442,17 @@ fn says_in_plain_words_what_is_wrong() {
     assert!(error(BAR, s).contains("Poisson"));
 
     assert!(material("unobtainium").is_none());
-    // Every material the app knows can be checked.
+    // Every material the app knows can be checked, but for wood, laminates
+    // and rubber.
     for m in tessel::engineering::MATERIALS {
+        if m.unfit.is_some() {
+            assert!(material(m.name).is_none());
+            continue;
+        }
         let got = material(m.name).unwrap();
         assert_eq!(got.stiffness_mpa, m.e_gpa * 1000.0);
         assert_eq!(got.strength_mpa, m.yield_mpa);
-        assert!((0.25..0.4).contains(&got.poisson), "{}", m.name);
+        assert!((0.25..0.47).contains(&got.poisson), "{}", m.name);
         // Only what a filament printer lays down is weaker across its layers.
         assert_eq!(
             got.across_layers < 1.0,
