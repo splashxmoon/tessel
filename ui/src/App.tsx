@@ -38,7 +38,7 @@ import { carryCut } from "@/lib/history";
 import { curves, fileName, isCad, isForeign, isModel } from "@/lib/cad";
 import { useWork } from "@/lib/useWork";
 import * as V from "@/lib/versions";
-import { read as readSettings, tests as testSettings } from "@/lib/settings";
+import { extras, layOut, read as readSettings, tests as testSettings } from "@/lib/settings";
 import { COMPUTER, hear, isMac } from "@/lib/platform";
 import { feed, forget, nextFeed } from "@/lib/feed";
 import { WorkBar, WorkDialogs } from "@/components/Work";
@@ -349,7 +349,7 @@ export function App() {
     setPlan(null); setSketchOn(null); setRuns([]);
     const set = readSettings(w.settings, boot_.current?.machines.map((m) => m.name) ?? [], DEFAULTS);
     l.newBed();
-    if (set.plan) bed.take(set.plan);
+    if (set.plan) layOut(bed, set.plan, set.extras);
     if (w.settings) { const { machine, material, slice, flow } = set; setPrefs({ ...(machine && { machine }), ...(material && { material }), ...(slice && { slice }), ...(flow && { flow }) }); }
     l.after = () => {
       l.after = null; l.settling = null;
@@ -804,7 +804,7 @@ export function App() {
   proj.hands.current = {
     adopt, locked, material: prefs.material, remember, forget: forgetRecent,
     doc: () => live.current.doc,
-    settings: () => live.current.settling ?? { plan: bed.plan, machine: prefs.machine, material: prefs.material, slice: prefs.slice, flow: prefs.flow, stress: testSettings(stressStore.get()) },
+    settings: () => live.current.settling ?? { plan: bed.plan, extras: extras(bed), machine: prefs.machine, material: prefs.material, slice: prefs.slice, flow: prefs.flow, stress: testSettings(stressStore.get()) },
   };
   // Finished tests are kept with the project.
   useEffect(() => { if (poll) proj.tested(active, JSON.stringify([poll.flow.field, poll.stress.field, poll.goals.rev, Object.values(poll.sims).map((x) => x.rev)])); }, [poll, active]); // eslint-disable-line

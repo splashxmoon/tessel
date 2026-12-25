@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { read, tests } from "./settings.ts";
+import { layOut, read, tests } from "./settings.ts";
 import { HEAT, STRESS } from "./sim.ts";
 
 const usual = { slice: { layer: 0.2, walls: 3, infill: 15, shells: 4, supports: false, brim: false, speed: 100 }, flow: { direction: "+x", speed: 20, fluid: "air", cells: 32, ground: false, passes: 2 } };
@@ -18,4 +18,15 @@ test("nonsense in a file falls back to the usual", () => {
   assert.deepEqual(r.plan, { pieces: {}, scale: 1, apart: false });
   assert.deepEqual([r.slice, r.flow], [usual.slice, usual.flow]);
   assert.deepEqual(r.stress, { setup: STRESS, heat: HEAT, turns: null });
+});
+test("the plate gets its plan and what else it kept, unread", () => {
+  const plan = { pieces: { a: { copies: 2, turn: [[1, 0, 0], [0, 1, 0], [0, 0, 1]] as [[number, number, number], [number, number, number], [number, number, number]] } }, scale: 2, apart: true };
+  const extras = { pauses: [{ at: 3 }], other: "as it is" }, back = read(JSON.parse(JSON.stringify({ plan, extras })), [], usual);
+  assert.deepEqual([back.plan, back.extras], [plan, extras]);
+  assert.ok(!("extras" in read({ plan }, [], usual)));
+  const did: unknown[] = [], old = { put: (...a: unknown[]) => did.push(a), setScale: (k: number) => did.push(k), setApart: (k: boolean) => did.push(k) };
+  layOut(old, plan, extras);
+  assert.deepEqual(did, [["a", plan.pieces.a], 2, true]);
+  layOut({ ...old, take: (...a: unknown[]) => did.push(a) } as typeof old, plan, extras);
+  assert.deepEqual(did.at(-1), [plan, extras]);
 });

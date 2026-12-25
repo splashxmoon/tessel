@@ -98,8 +98,6 @@ export function usePlate({ rev, on, prefs, machine, view, say }: Around) {
     onlyWhatFits: () => plate?.bodies.forEach((b) => { if (b.left) put(b.key, { copies: choice(b.key).copies - b.left }); }),
     /** A new model starts with nothing chosen. */
     reset: () => { setPlan(FRESH); setChosen(-1); setPicking(false); },
-    /** The way a project was last laid out. */
-    take: setPlan,
     /** Call as a slice starts; `moved` and `stale` then say whether it still counts. */
     began: () => { setSliced(`${where}\n${all}`); setSolid(false); setPicking(false); },
     moved: !sliced.startsWith(where + "\n"),
