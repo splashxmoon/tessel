@@ -52,3 +52,14 @@
 .ribbon-row > div > .draft-packed { flex: 1; grid-template-rows: 1fr 1fr; column-gap: 2px; }
 .ribbon-row > div > .draft-packed[data-rows="3"] { grid-template-rows: 1fr 1fr 1fr; }
 .ribbon .draft-packed .draft-more { height: auto; justify-content: space-between; padding: 0 5px; color: var(--aui-ink); }
+
+/* An empty board offers the whole drawing in one press. Lines can still be drawn around and under it. */
+.draft-empty { position: absolute; left: 50%; top: 50%; transform: translate(-50%, -58%); width: min(360px, calc(100vw - 48px)); padding: 20px; display: grid; gap: 10px; justify-items: center; text-align: center; background: var(--panel); border-radius: var(--r-3, 14px); box-shadow: var(--shadow-2, 0 10px 30px rgba(0,0,0,.14)); }
+.draft-empty h3 { font-size: var(--t-3, 14px); font-weight: 600; margin: 0; }
+.draft-empty p { margin: 0; color: var(--aui-muted); font-size: var(--t-2, 12px); }
+.draft-empty > div { display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; }
+.draft-logo { display: flex; align-items: center; gap: 8px; min-height: 44px; }
+.draft-logo img { max-height: 44px; max-width: 160px; background: #fff; border-radius: 6px; padding: 4px; }
+.draft-templates { list-style: none; margin: 0; padding: 0; display: grid; gap: 4px; }
+.draft-templates li { display: flex; align-items: center; gap: 10px; }
+.draft-templates li > span:first-child { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

@@ -103,11 +103,11 @@ test("a sheet says its rules, its tolerances and its revisions, on every paper",
   const { e } = board("DRAFTSTD ASME T\nGENTOL\nISO 2768-m\nREC 0,0 80,50\nLO N"); run(e, "REVISION\nA\nFirst issue\nRJ"); run(e, "REVISION\n;\nHole moved\nRJ");
   for (const p of ["A4 P", "A4 L", "A3 L", "A0 L"]) { run(e, `PAGESETUP ${p} Y`); const s = e.doc.sheets[0], f = frame(s, e.doc), [W, H] = size(s), t = f.words.map((w) => w.text); assert.ok(t.includes("Hole moved") && t.includes("B") && t.some((x) => x.includes("ISO 2768-m")) && t.some((x) => x.includes("ASME")) && t.includes("Third angle"), t.join("|")); for (const l of [...f.thick, ...f.thin]) for (const q of l) assert.ok(q[0] >= 0 && q[1] >= 0 && q[0] <= W && q[1] <= H, `${p}: ${q}`); }
 });
-test("captions and the title block give the scale on the paper", () => {
+test("the title block gives the scale on the paper, and a view says its own when it differs", () => {
   const { e } = board("VIEWBASE SC 2:1 T 0,0"), { at } = view(e, 1); run(e, `VIEWDETAIL V1 ${at(25, 15)} 24 4 300,0`);
   const says = (n: number) => { const b = e.doc.blocks[`*V${n}`]; return b.ents.slice(b.view!.n).flatMap((x) => (x.t === "text" && x.text.startsWith("SCALE") ? [x.text] : [])).join(); }, title = () => { const w = frame(e.doc.sheets[0], e.doc).words, i = w.findIndex((x) => x.text === "Scale"); return w[i + 1].text; };
   assert.deepEqual([says(1), says(2)], ["SCALE 2:1", "SCALE 4:1"]);
-  run(e, "LO N\nVPSCALE 1:2"); assert.deepEqual([says(1), says(2), title()], ["SCALE 1:1", "SCALE 2:1", "1:1"]);
-  run(e, "VPSCALE 1:4"); assert.deepEqual([says(1), says(2), title()], ["SCALE 1:2", "SCALE 1:1", "1:2"]);
+  run(e, "LO N\nVPSCALE 1:2"); assert.deepEqual([says(1), says(2), title()], ["", "SCALE 2:1", "1:1"]);
+  run(e, "VPSCALE 1:4"); assert.deepEqual([says(1), says(2), title()], ["", "SCALE 1:1", "1:2"]);
   run(e, "UNDO\nUNDO\nUNDO"); assert.equal(says(1), "SCALE 2:1");
 });

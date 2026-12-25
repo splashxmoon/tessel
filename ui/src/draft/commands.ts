@@ -4,6 +4,8 @@ import * as G from "./geom.ts";
 import type { Ent, P, Shape } from "./geom.ts";
 import { relink, size, spot, tieAt } from "./links.ts";
 import { MORE } from "./more.ts";
+import { MAKE } from "./make.ts";
+import { greet, TEMPLATE, type Logo, type Store } from "./template.ts";
 import { goodMark, GUIDE, RELEASE, viewWords } from "./release.ts";
 import type { Sheet } from "./sheet.ts";
 import { settle, type Std } from "./tables.ts";
@@ -19,6 +21,8 @@ export type Doc = {
   dims: Record<string, G.DimStyle>; dim: string; units: Units; ptype: number; psize: number; sheets: Sheet[];
   /** ASME or ISO, first or third angle, general tolerances; and the model's parts when views were last drawn. */
   std?: Std; parts?: PartRow[];
+  /** The firm's picture for the title block, and what a template says of sheets to come. */
+  logo?: Logo; firm?: { title: Record<string, string>; block: boolean; paper: string; own?: string };
   /** While a symbol is being edited: its name, and the drawing it belongs to. */
   edit?: { name: string; ents: Ent[] };
 };
@@ -99,9 +103,10 @@ export const COMMANDS: Record<string, [string, string, ...string[]]> = {
   TEXT: ["Single line text", "Annotate", "DT"], MTEXT: ["Text in a box", "Annotate", "T", "MT"], TEXTEDIT: ["Edit text", "Annotate", "ED", "DDEDIT"], FIND: ["Find and replace words", "Annotate"], LEADER: ["Arrow with a note", "Annotate", "LE", "MLEADER", "MLD", "QLEADER"],
   DIM: ["Size of what you point at", "Annotate"], DIMLINEAR: ["Horizontal or vertical size", "Annotate", "DLI"], DIMALIGNED: ["Size along a slope", "Annotate", "DAL"], DIMRADIUS: ["Radius", "Annotate", "DRA"], DIMDIAMETER: ["Diameter", "Annotate", "DDI"], DIMANGULAR: ["Angle", "Annotate", "DAN"],
   DIMARC: ["Length along an arc", "Annotate", "DAR"], DIMORDINATE: ["Distance from the origin", "Annotate", "DOR"], DIMCONTINUE: ["Next size in a row", "Annotate", "DCO"], DIMBASELINE: ["Next size from the same start", "Annotate", "DBA"], QDIM: ["Sizes for several objects at once", "Annotate"],
-  DIMSET: ["Chain, baseline or ordinate sizes over many points", "Annotate", "DSET"], DIMHOLE: ["Hole note: how many, how wide, how deep", "Annotate", "HOLE"],
+  DIMSET: ["Chain, baseline or ordinate sizes over many points", "Annotate", "DSET"], DIMHOLE: ["Hole note: how many, how wide, how deep", "Annotate", "HOLE"], THREAD: ["Thread in a hole note", "Annotate"],
   DIMTOL: ["Tolerance, fit, basic or reference on a size", "Tolerances", "DTOL"], GENTOL: ["General tolerance for the rest", "Tolerances"], TOLERANCE: ["Feature control frame", "Tolerances", "TOL", "FCF"], DATUM: ["Datum letter on a feature", "Tolerances"], DATUMTARGET: ["Datum target", "Tolerances"], FINISH: ["Surface finish", "Tolerances"], WELD: ["Weld symbol", "Tolerances"], TOLCHECK: ["Look for tolerances that make no sense", "Tolerances"], STACKUP: ["Tolerance stack-up along a chain", "Tolerances", "STACK"],
   HOLETABLE: ["Table of holes with their places", "Tables"], PARTSLIST: ["Parts list with material and mass", "Tables", "BOM"], BALLOON: ["Item number on a part", "Tables"],
+  MAKEDRAWING: ["Whole drawing from the 3D model: views, sizes, sheet", "Sheet", "MD", "DRAWING"], AUTODIM: ["Give every size that is missing", "Annotate", "AD"], DIMCHECK: ["What has no size yet, and what has two", "Annotate", "DCK"],
   VIEWBASE: ["Views drawn from the 3D model", "Model views", "VB"], VIEWPROJ: ["Another view beside one", "Model views", "VP"], VIEWSECTION: ["Section through a view", "Model views", "VS", "SECTION"], VIEWDETAIL: ["Enlarge part of a view", "Model views", "VD"], VIEWBREAK: ["Shorten a long view", "Model views"], VIEWEDIT: ["Lines, scale and parts of a view", "Model views"], VIEWUPDATE: ["Draw the views again from the model", "Model views", "VU"], DRAFTSTD: ["ASME or ISO, first or third angle", "Model views"],
   CENTERMARK: ["Centre lines of a circle", "Annotate", "CM"], CENTERLINE: ["Centre line between two lines", "Annotate", "CL"], DIMSTYLE: ["Dimension styles", "Annotate", "D", "DST", "DDIM"], DIMUPDATE: ["Give dimensions the current style", "Annotate"],
   BLOCK: ["Make a reusable symbol", "Block", "B"], INSERT: ["Place a symbol", "Block", "I"], BEDIT: ["Edit a symbol everywhere", "Block", "BE", "REFEDIT"], BCLOSE: ["Finish editing a symbol", "Block", "BC", "REFCLOSE"], ATTDEF: ["Text to fill in when a symbol is placed", "Block", "ATT"], ATTEDIT: ["Change a symbol's filled-in text", "Block", "ATE", "EATTEDIT"], RENAME: ["Rename a symbol, layer or style", "Block", "REN"], PURGE: ["Remove unused symbols and layers", "Block", "PU"],
@@ -113,7 +118,7 @@ export const COMMANDS: Record<string, [string, string, ...string[]]> = {
   SELECTALL: ["Select everything", "Edit", "ALL"], SELECTSIMILAR: ["Select objects like these", "Edit"], QSELECT: ["Select by a property", "Edit"], U: ["Undo", "Edit", "UNDO"], REDO: ["Redo", "Edit"], COPYCLIP: ["Copy to clipboard", "Edit"], COPYBASE: ["Copy with a base point", "Edit"], CUTCLIP: ["Cut", "Edit"], PASTECLIP: ["Paste", "Edit"], PASTEORIG: ["Paste in the same place", "Edit"],
   ISOLATE: ["Show only these objects", "Edit", "ISOLATEOBJECTS"], HIDEOBJECTS: ["Hide objects", "Edit"], UNISOLATE: ["Show hidden objects again", "Edit", "UNISOLATEOBJECTS"],
   ZOOM: ["Zoom", "View", "Z"], PAN: ["Move the view", "View", "P"], PLOT: ["Print to PDF", "File", "PRINT"], DXFOUT: ["Save as DXF", "File", "SAVEAS"], DXFIN: ["Open a DXF", "File", "OPEN"], NEW: ["New drawing", "File"],
-  LAYOUT: ["Make, switch or remove a sheet", "Sheet", "LO", "SHEET"], PAGESETUP: ["Paper size and direction", "Sheet"], TITLEBLOCK: ["Fill in the title block", "Sheet"], REVISION: ["Add to the revision table", "Sheet"], MVIEW: ["Add a view to the sheet", "Sheet", "MV"], VPSCALE: ["Scale of a view on the sheet", "Sheet"],
+  LAYOUT: ["Make, switch or remove a sheet", "Sheet", "LO", "SHEET"], PAGESETUP: ["Paper size and direction", "Sheet"], TITLEBLOCK: ["Fill in the title block, or use your own", "Sheet"], TEMPLATE: ["Keep a title block and logo for other drawings", "Sheet"], REVISION: ["Add to the revision table", "Sheet"], MVIEW: ["Add a view to the sheet", "Sheet", "MV"], VPSCALE: ["Scale of a view on the sheet", "Sheet"],
   ORTHO: ["Right angles on or off", "Settings"], OSNAP: ["Object snap on or off", "Settings"], DSETTINGS: ["Choose the object snaps", "Settings", "DS", "OS", "SE"], GRID: ["Grid on or off", "Settings"], SNAP: ["Grid snap on or off", "Settings", "SN"], POLAR: ["Angle tracking on or off", "Settings"], POLARANG: ["Step of angle tracking", "Settings"], PICKSTYLE: ["Pick whole groups on or off", "Settings"], UNITS: ["Units and decimals", "Settings", "UN"], PTYPE: ["How points look", "Settings", "DDPTYPE"],
 };
 const NAMES = new Map(Object.entries(COMMANDS).flatMap(([n, [, , ...a]]) => [n, ...a].map((x) => [x, n] as const)));
@@ -138,6 +143,7 @@ type GripAt = { id: number; i: number };
 export type Shell = {
   zoom?: (how: "extents" | "in" | "out" | "previous" | number | { a: P; b: P } | { by: P }) => void;
   action?: (name: string) => void;
+  store?: Store;
   solid?: (kind: "extrude" | "revolve", ents: Ent[], value: number, axis?: [P, P]) => string;
 };
 type Aim = { p: P; mark?: string; guide?: [P, P][] };
@@ -311,7 +317,7 @@ export class Engine {
     if (full === "U") return this.undo();
     if (full === "REDO") return this.redo();
     this.print(full, "in");
-    if (this.tab >= 0 && !["Sheet", "View", "File", "Settings"].includes(group)) { this.tab = this.port = -1; this.print("Back in the drawing."); }
+    if (this.tab >= 0 && !["Sheet", "View", "File", "Settings"].includes(group) && !["AUTODIM", "DIMCHECK"].includes(full)) { this.tab = this.port = -1; this.print("Back in the drawing."); }
     this.repeat = full;
     this.go(full, this.command(full));
   }
@@ -636,7 +642,7 @@ export class Engine {
 
   // ---- The commands ----
 
-  command(name: string): Run { return RELEASE[name] ? RELEASE[name](this) : MORE[name] ? MORE[name](this) : this.basic(name); }
+  command(name: string): Run { return MAKE[name] ? MAKE[name](this) : TEMPLATE[name] ? TEMPLATE[name](this) : RELEASE[name] ? RELEASE[name](this) : MORE[name] ? MORE[name](this) : this.basic(name); }
   private *basic(name: string): Run {
     const doc = () => this.doc, v = this.vars;
     switch (name) {

@@ -54,6 +54,9 @@ export function words(g: CanvasRenderingContext2D, t: G.Words, v: Eye, color: st
 export function scene(g: CanvasRenderingContext2D, E: Engine, v: Eye, see: G.Box, o: Pen & { chosen?: string }) {
   for (const e of E.doc.ents) if (E.visible(e) && (e.t === "xline" || G.boxHit(E.box(e), see))) { if (o.chosen && E.sel.has(e.id)) put(g, E, e, v, { ...o, color: o.chosen, ...(e.t === "hatch" ? { alpha: 0.6 } : { wide: 1 }) }); else put(g, E, e, v, o); }
 }
+const pictures = new Map<string, HTMLImageElement>();
+/** A picture once it is read; until then nothing, and a call when it is. */
+function picture(jpeg: string, ready: () => void): HTMLImageElement | null { let im = pictures.get(jpeg); if (!im) { im = new Image(); im.onload = ready; im.src = `data:image/jpeg;base64,${jpeg}`; pictures.set(jpeg, im); } return im.complete && im.naturalWidth ? im : null; }
 /** A sheet of paper with its views. `held` stands in for the view being moved. */
 export function paper(g: CanvasRenderingContext2D, E: Engine, v: Eye, held: Port | null) {
   const s = E.doc.sheets[E.tab]; if (!s) return; const [W, H] = size(s), at = (x: number, y: number) => toScreen(v, [x, y]), a = at(0, H);
@@ -62,7 +65,7 @@ export function paper(g: CanvasRenderingContext2D, E: Engine, v: Eye, held: Port
     const p = i === E.port && held ? held : q, b = portBox(p), c = at(b[0], b[3]), m = at(p.x + p.w / 2, p.y + p.h / 2), hw = p.w / 2 / p.k, hh = p.h / 2 / p.k; g.save(); g.beginPath(); g.rect(c[0], c[1], p.w * v.k, p.h * v.k); g.clip();
     scene(g, E, { x: p.at[0], y: p.at[1], k: p.k * v.k, ox: m[0], oy: m[1] }, [p.at[0] - hw, p.at[1] - hh, p.at[0] + hw, p.at[1] + hh], { dark: false, mm: v.k }); g.restore();
   });
-  const f = frame(s, E.doc), line = (l: P[], w: number) => { g.lineWidth = Math.max(0.7, w * v.k); g.beginPath(); l.forEach((p, i) => { const q = toScreen(v, p); if (i) g.lineTo(...q); else g.moveTo(...q); }); g.stroke(); }; g.strokeStyle = "#1d1f26"; g.lineJoin = "miter"; g.lineCap = "square"; f.thick.forEach((l) => line(l, 0.5)); f.thin.forEach((l) => line(l, 0.25)); f.words.forEach((t) => t.h * v.k > 1.5 && words(g, t, v, "#1d1f26"));
+  const f = frame(s, E.doc), line = (l: P[], w: number) => { g.lineWidth = Math.max(0.7, w * v.k); g.beginPath(); l.forEach((p, i) => { const q = toScreen(v, p); if (i) g.lineTo(...q); else g.moveTo(...q); }); g.stroke(); }; g.strokeStyle = "#1d1f26"; g.lineJoin = "miter"; g.lineCap = "square"; f.thick.forEach((l) => line(l, 0.5)); f.thin.forEach((l) => line(l, 0.25)); f.images.forEach((q) => { const im = picture(q.logo.jpeg, () => E.changed()), c = at(q.at[0], q.at[1] + q.h); if (im) g.drawImage(im, c[0], c[1], q.w * v.k, q.h * v.k); }); f.words.forEach((t) => t.h * v.k > 1.5 && words(g, t, v, "#1d1f26"));
 }
 /** The sign for a snap. */
 export function mark(g: CanvasRenderingContext2D, m: string, X: number, Y: number) {

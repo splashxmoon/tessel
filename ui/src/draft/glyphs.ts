@@ -37,7 +37,7 @@ export const GLYPHS: Record<string, Glyph> = {
 };
 /** Letters in a circle, the material modifiers. */
 export const CIRCLED: Record<string, string> = { "Ⓜ": "M", "Ⓛ": "L", "Ⓕ": "F", "Ⓟ": "P", "Ⓣ": "T", "Ⓤ": "U", "Ⓢ": "S", "Ⓔ": "E", "Ⓡ": "R" };
-const SPECIAL = new RegExp(`[${Object.keys(GLYPHS).filter((k) => k !== "⌀").join("")}${Object.keys(CIRCLED).join("")}]`), ALL = new RegExp(`([${Object.keys(GLYPHS).join("")}${Object.keys(CIRCLED).join("")}])`);
+const SPECIAL = new RegExp(`[${Object.keys(GLYPHS).filter((k) => k !== "⌀").join("")}${Object.keys(CIRCLED).join("")}]`), ALL = new RegExp(`([${Object.keys(GLYPHS).filter((k) => k !== "⌀").join("")}${Object.keys(CIRCLED).join("")}])`);
 /** Whether some words need drawing by `rich`. Ordinary fonts have the diameter sign. */
 export const hasGlyph = (s: string) => SPECIAL.test(s);
 const CIRC = 1.5;

@@ -150,15 +150,20 @@ const CASES: Record<string, [string, string, (e: Engine, was: Doc) => unknown, "
   FINISH: [PLATE, "FINISH 10,20 10,30\nRa 1.6|milled", (e) => signs(e, "finish")[0].text === "Ra 1.6|milled|removed" && !signs(e, "finish")[0].rot],
   WELD: [PLATE, "WELD 40,0 60,20\nfillet 6 50-100|around", (e) => signs(e, "weld")[0].pts.length === 1],
   TOLCHECK: [`${PLATE}\nDATUM\nA\n0,0 0,-15`, "TOLCHECK", (e) => said(e, /Datum A is marked but no frame/), "still"],
-  STACKUP: ["DLI 0,0 80,0 40,-10\nDLI 0,0 30,0 15,-20\nDIMTOL ALL ; E 0.1", "STACKUP 40,-10 S 15,-20 ; 100,0", (e) => { const r = all(e, "table")[0].rows; return r.at(-2)![3] === "49.8" && r.at(-2)![4] === "50.2" && said(e, /Nominal 50/); }],
+  STACKUP: ["DLI 0,0 80,0 40,-10\nDLI 0,0 30,0 15,-20\nDIMTOL ALL ; E 0.1", "STACKUP 40,-10 S 15,-20 ; 100,0", (e) => { const r = all(e, "table")[0].rows; return r.at(-2)![4] === "49.8" && r.at(-2)![5] === "50.2" && said(e, /Nominal 50/) && said(e, /√\(0\.1² \+ 0\.1²\) = ±0\.1414/); }],
   DIMSET: ["", "DIMSET B 0,0 20,0 50,0 ; 25,-10", (e) => all(e, "dim").map((d) => G.measure(d)).join() === "20,50"],
   DIMHOLE: [FROM_TOP, "DIMHOLE 29,15 60,45", (e) => all(e, "leader")[0].text === "2X ⌀8 THRU"],
   HOLETABLE: [FROM_TOP, "HOLETABLE V1 ; 200,0", (e) => all(e, "table")[0].rows.length === 4],
   PARTSLIST: [FROM_TOP, "PARTSLIST 200,100", (e) => all(e, "table")[0].rows.length === 4 && e.doc.parts?.length === 2],
   BALLOON: [FROM_TOP, "BALLOON -16,18 -50,60 ;", (e) => signs(e, "balloon")[0].text === "2"],
+  MAKEDRAWING: ["", "MAKEDRAWING ONe\nbase\n;", (e) => e.doc.sheets[0].part === "base" && all(e, "dim").length > 5 && !all(e, "dim").some((d) => !d.tie) && said(e, /Every face, hole and radius seen has its size/)],
+  AUTODIM: ["VIEWBASE T 0,0", "AUTODIM W C ;", (e) => all(e, "dim").length > 3 && all(e, "leader").length === 2 && said(e, /sizes and 2 notes placed/)],
+  DIMCHECK: ["VIEWBASE T 0,0\nDLI END -40,-25 END 40,-25 0,-40", "DIMCHECK", (e) => said(e, /No size for the holes ⌀8 \(2 alike\)/) && !said(e, /right face is/), "still"],
+  THREAD: ["VIEWBASE T 0,0\nAUTODIM ;", "THREAD L ;\nM9x1", (e) => all(e, "leader").some((l) => l.text === "2× M9×1 THRU")],
+  TEMPLATE: ["LO N\nTITLEBLOCK Company\nTessel works\n;", "TEMPLATE U\nHouse\n", (e) => e.doc.sheets[0].title.Company === "House of brackets" && e.doc.sheets[0].title["Drawn by"] === "RJ"],
   REVISION: ["LO N", "REVISION\nA\nFirst issue\nRJ", (e) => e.doc.sheets[0].revs?.[0].text === "First issue" && e.doc.sheets[0].title.Revision === "A"],
 };
-const board = () => { const e = new Engine(); e.model = fakeModel({ which: "before" }); e.shell = { zoom: (h) => e.print(`zoomed ${typeof h === "string" ? h : JSON.stringify(h)}`), solid: (k, _l, v) => `made ${k} ${v}`, action: undefined }; return e; };
+const board = () => { const e = new Engine(); e.model = fakeModel({ which: "before" }); e.shell = { store: { all: () => [{ name: "House", paper: "A3", portrait: false, block: true, title: { Company: "House of brackets", "Drawn by": "RJ" } }], put: () => {} }, zoom: (h) => e.print(`zoomed ${typeof h === "string" ? h : JSON.stringify(h)}`), solid: (k, _l, v) => `made ${k} ${v}`, action: undefined }; return e; };
 
 for (const [name, [first, typed, good, still]] of Object.entries(CASES)) test(`${name}: ${COMMANDS[name]?.[0]}`, () => {
   const e = board(); e.script(first); assert.equal(e.ask, null, `setup asks: ${e.ask?.msg}`); assert.ok(!e.log.some((l) => l.kind === "bad"), e.log.find((l) => l.kind === "bad")?.text);

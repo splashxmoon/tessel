@@ -144,6 +144,35 @@ fn longest(n: usize, i: usize, least: usize, ok: &dyn Fn(usize) -> bool) -> usiz
 /// Breaks a run into lines, arcs and what is neither. `loose` is how far the
 /// cut end of a faceted arc may lie inside its circle.
 pub fn segment(p: &[P3], tol: f64, loose: f64) -> Vec<Piece> {
+    // Points a hair apart are one corner that was rounded twice.
+    let mut keep: Vec<usize> = Vec::with_capacity(p.len());
+    for i in 0..p.len() {
+        if keep
+            .last()
+            .is_none_or(|l| len(sub(p[i], p[*l])) > 2.0 * tol)
+        {
+            keep.push(i);
+        }
+    }
+    if keep.len() == p.len() || keep.len() < 3 {
+        return pieces(p, tol, loose);
+    }
+    if keep[keep.len() - 1] != p.len() - 1 {
+        keep.pop();
+        keep.push(p.len() - 1);
+    }
+    let q: Vec<P3> = keep.iter().map(|i| p[*i]).collect();
+    pieces(&q, tol, loose)
+        .into_iter()
+        .map(|s| Piece {
+            from: keep[s.from],
+            to: keep[s.to],
+            kind: s.kind,
+        })
+        .collect()
+}
+
+fn pieces(p: &[P3], tol: f64, loose: f64) -> Vec<Piece> {
     let n = p.len();
     let mut out: Vec<Piece> = Vec::new();
     let mut i = 0;
@@ -225,7 +254,39 @@ pub fn segment(p: &[P3], tol: f64, loose: f64) -> Vec<Piece> {
         }
         done.push(s);
     }
-    done
+    whole(p, done, tol)
+}
+
+/// Arcs that go on from each other round the same circle are one, though the
+/// points of each lie a hair to its own side.
+fn whole(p: &[P3], l: Vec<Piece>, tol: f64) -> Vec<Piece> {
+    let arc = |s: &Piece| matches!(s.kind, Kind::Arc(_));
+    let mut out: Vec<Piece> = Vec::with_capacity(l.len());
+    for s in l {
+        out.push(s);
+        // Two arcs, with or without one odd step between them.
+        for back in [2, 3] {
+            let n = out.len();
+            if n < back || !arc(&out[n - 1]) || !arc(&out[n - back]) {
+                continue;
+            }
+            if back == 3 && out[n - 2].to - out[n - 2].from > 1 {
+                continue;
+            }
+            let (from, to) = (out[n - back].from, out[n - 1].to);
+            if let Some((mut c, _)) = is_arc(&p[from..=to], 3.0 * tol) {
+                c.u = unit(sub(p[from], c.c));
+                c.v = cross(c.n, c.u);
+                out.truncate(n - back);
+                out.push(Piece {
+                    from,
+                    to,
+                    kind: Kind::Arc(c),
+                });
+            }
+        }
+    }
+    out
 }
 
 /// The same for a run whose end meets its start; may turn the points so that
@@ -556,5 +617,34 @@ mod tests {
         assert!(
             matches!(l[..], [Shape::Arc(_, _, s, w)] if (s - PI).abs() < 1e-9 && (w - PI).abs() < 1e-9)
         );
+    }
+
+    /// A slot whose two halves were each rounded to a thousandth.
+    #[test]
+    fn a_slot_is_two_arcs_and_two_lines_wherever_it_starts() {
+        let at = |x: f64| (x * 1000.0).round() / 1000.0;
+        let mut p: Vec<P3> = Vec::new();
+        for (cx, cy, from) in [
+            (-15.499, 19.65, 0),
+            (-15.501, 19.65, 90),
+            (-15.501, 13.649, 180),
+            (-15.499, 13.649, 270),
+        ] {
+            for k in 0..=6 {
+                let (s, c) = f64::from(from + 15 * k).to_radians().sin_cos();
+                let q = [at(cx + 1.7 * c), at(cy + 1.7 * s), 0.0];
+                if p.last().is_none_or(|l| *l != q) {
+                    p.push(q);
+                }
+            }
+        }
+        for start in 0..p.len() {
+            let mut q = p.clone();
+            q.rotate_left(start);
+            q.push(q[0]);
+            let (l, _) = segment_loop(&mut q, 1.3e-3, 0.03);
+            let arcs = l.iter().filter(|s| matches!(s.kind, Kind::Arc(_))).count();
+            assert!(l.len() == 4 && arcs == 2, "from {start}: {l:?}");
+        }
     }
 }

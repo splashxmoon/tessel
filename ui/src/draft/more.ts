@@ -3,7 +3,8 @@ import { colour, deg, box4, holds, JUST, layer, LTYPES, NAMED, pl, rad, SNAPS, U
 import * as G from "./geom.ts";
 import type { Ent, P, Shape } from "./geom.ts";
 import { allProps, setProp, STYLE_FIELDS, styleValue } from "./props.ts";
-import { FIELDS, newSheet, PAPERS, portFor, room, sayScale, type Sheet } from "./sheet.ts";
+import { FIELDS, newSheet, PAPERS, portFor, room, sayScale, tagsOf, type Sheet } from "./sheet.ts";
+import { greet, titleSymbols } from "./template.ts";
 
 type Of<T extends Shape["t"]> = Extract<Ent, { t: T }>;
 const count = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
@@ -198,21 +199,28 @@ export const MORE: Record<string, (E: Engine) => Run> = {
   // ---- Sheets ----
   *LAYOUT(E) {
     const d = E.doc, k = yield* E.key1("Sheet", ["New", ...(d.sheets.length ? ["Set", "Rename", "Delete", "Model"] : [])], "New"), named = function* (msg: string) { const n = (yield* E.text(msg, d.sheets[Math.max(0, E.tab)].name)).trim(), i = d.sheets.findIndex((s) => s.name.toLowerCase() === n.toLowerCase()); if (i < 0) throw new Error(`There is no sheet "${n}".`); return i; };
-    if (k === "New") { E.doc = { ...d, sheets: [...d.sheets, newSheet(d, E.span(E.shown))] }; E.tab = E.doc.sheets.length - 1; E.port = -1; E.shell.zoom?.("extents"); } if (k === "Set") { E.tab = yield* named("Go to sheet"); E.port = -1; E.shell.zoom?.("extents"); } if (k === "Model") { E.tab = E.port = -1; E.shell.zoom?.("extents"); }
+    if (k === "New") { greet(E); E.doc = { ...E.doc, sheets: [...E.doc.sheets, newSheet(E.doc, E.span(E.shown))] }; E.tab = E.doc.sheets.length - 1; E.port = -1; E.shell.zoom?.("extents"); } if (k === "Set") { E.tab = yield* named("Go to sheet"); E.port = -1; E.shell.zoom?.("extents"); } if (k === "Model") { E.tab = E.port = -1; E.shell.zoom?.("extents"); }
     if (k === "Rename") { const i = yield* named("Rename sheet"), n = (yield* E.text("New name")).trim(); if (n) setSheet(E, { name: n }, i); } if (k === "Delete") { const i = yield* named("Delete sheet"); E.doc = { ...d, sheets: d.sheets.filter((_, j) => j !== i) }; E.tab = E.port = -1; E.shell.zoom?.("extents"); }
   },
   *PAGESETUP(E) {
     const s = sheetOn(E), paper = yield* E.key1("Paper", Object.keys(PAPERS), s.paper), portrait = (yield* E.key1("Direction", ["Landscape", "Portrait"], s.portrait ? "Portrait" : "Landscape")) === "Portrait", block = (yield* E.key1("Title block?", ["Yes", "No"], s.block ? "Yes" : "No")) === "Yes"; resize(E, { paper, portrait, block });
   },
-  *TITLEBLOCK(E) { sheetOn(E); for (;;) { const k = yield { k: "key", msg: "Fill in", opts: FIELDS }; if (typeof k !== "string") return; const v = yield* E.text(k, E.doc.sheets[E.tab].title[k] ?? ""); setSheet(E, { block: true, title: { ...E.doc.sheets[E.tab].title, [k]: v } }); } },
-  *MVIEW(E) { const s = sheetOn(E), a = yield* E.point("First corner on the paper", { opts: ["Fit"] }); const r = room(s), box = Array.isArray(a) ? G.boxOf([a, yield* E.must("Other corner", { show: (q) => [box4(a, q)] })]) : a === "Fit" ? r : null; if (!box) return; if (box[2] - box[0] < 5 || box[3] - box[1] < 5) throw new Error("That view is too small."); setSheet(E, { ports: [...E.doc.sheets[E.tab].ports, portFor(E.doc, box, E.span(E.shown))] }); E.port = E.doc.sheets[E.tab].ports.length - 1; },
+*TITLEBLOCK(E) {
+    sheetOn(E); for (;;) {
+      const k = yield { k: "key", msg: "Fill in", opts: [...FIELDS, "OWn", "STandard"] }; if (typeof k !== "string") return;
+      if (k === "STandard") { const { own: _, ...s } = E.doc.sheets[E.tab]; E.doc = { ...E.doc, sheets: E.doc.sheets.map((x, i) => (i === E.tab ? { ...s, block: true } : x)) }; continue; }
+      if (k === "OWn") { const l = titleSymbols(E.doc); if (!l.length) throw new Error("Draw the title block full size first, with ATTDEF for the blanks (TITLE, MATERIAL, SCALE, LOGO and so on), then make it a symbol with BLOCK."); const n = l.length === 1 ? l[0] : yield* E.key1("Symbol", l, l[0]); resize(E, { own: n, block: true }); E.print(`${n} is the title block. It fills in ${tagsOf(E.doc, n).join(", ")}.`); continue; }
+      const v = yield* E.text(k, E.doc.sheets[E.tab].title[k] ?? ""); setSheet(E, { block: true, title: { ...E.doc.sheets[E.tab].title, [k]: v } });
+    }
+  },
+  *MVIEW(E) { const s = sheetOn(E), a = yield* E.point("First corner on the paper", { opts: ["Fit"] }); const r = room(s, E.doc), box = Array.isArray(a) ? G.boxOf([a, yield* E.must("Other corner", { show: (q) => [box4(a, q)] })]) : a === "Fit" ? r : null; if (!box) return; if (box[2] - box[0] < 5 || box[3] - box[1] < 5) throw new Error("That view is too small."); setSheet(E, { ports: [...E.doc.sheets[E.tab].ports, portFor(E.doc, box, E.span(E.shown))] }); E.port = E.doc.sheets[E.tab].ports.length - 1; },
   *VPSCALE(E) {
     const s = sheetOn(E); if (!s.ports.length) throw new Error("This sheet has no views. MVIEW adds one."); const i = E.port >= 0 ? E.port : s.ports.length === 1 ? 0 : Math.round(yield* E.num(`Which view (1 to ${s.ports.length})`, 1)) - 1, v = s.ports[i]; if (!v) throw new Error("There is no such view."); const mm = UNIT_MM[E.doc.units.unit], n = yield* E.num("Scale (as 1:50 or 2:1)", v.k / mm, { opts: ["Fit"] } as Partial<Ask>); if (!(n > 0)) throw new Error("The scale must be above zero.");
     setSheet(E, { ports: s.ports.map((p, k) => (k === i ? { ...p, k: n * mm } : p)) }); E.print(`View ${i + 1} is ${sayScale(n)}.`);
   },
 };
 /** New paper: one view grows or shrinks with it, and several keep their places. */
-export function resize(E: Engine, p: Partial<Sheet>) { const s = { ...E.doc.sheets[E.tab], ...p }, was = E.doc.sheets[E.tab], r = room(s), o = room(was); setSheet(E, { ...p, ports: was.ports.map((v) => { const kx = (r[2] - r[0]) / (o[2] - o[0]), ky = (r[3] - r[1]) / (o[3] - o[1]); return { ...v, x: r[0] + (v.x - o[0]) * kx, y: r[1] + (v.y - o[1]) * ky, w: v.w * kx, h: v.h * ky }; }) }); }
+export function resize(E: Engine, p: Partial<Sheet>) { const s = { ...E.doc.sheets[E.tab], ...p }, was = E.doc.sheets[E.tab], r = room(s, E.doc), o = room(was, E.doc); setSheet(E, { ...p, ports: was.ports.map((v) => { const kx = (r[2] - r[0]) / (o[2] - o[0]), ky = (r[3] - r[1]) / (o[3] - o[1]); return { ...v, x: r[0] + (v.x - o[0]) * kx, y: r[1] + (v.y - o[1]) * ky, w: v.w * kx, h: v.h * ky }; }) }); }
 /** Everything on layer a moves to b, in symbols too, and a is gone. */
 export function mergeLayer(E: Engine, a: string, b: string) { const f = (e: Ent) => (e.layer === a ? { ...e, layer: b } : e), d = E.doc; E.doc = { ...d, ents: d.ents.map(f), blocks: Object.fromEntries(Object.entries(d.blocks).map(([n, k]) => [n, { ...k, ents: k.ents.map(f) }])), layers: d.layers.filter((l) => l.name !== a), layer: d.layer === a ? b : d.layer, ...(d.edit ? { edit: { ...d.edit, ents: d.edit.ents.map(f) } } : {}) }; if (!E.doc.layers.some((l) => l.name === b)) E.doc = { ...E.doc, layers: [...E.doc.layers, layer(b)] }; }
 export function rename(E: Engine, kind: string, old: string, n: string) {
