@@ -10,6 +10,8 @@ import type { Logo } from "./template.ts";
 export type Port = { x: number; y: number; w: number; h: number; at: P; k: number };
 export type Sheet = { name: string; paper: string; portrait: boolean; block: boolean; title: Record<string, string>; ports: Port[]; /** A symbol of the drawing in place of the usual title block. */ own?: string; /** The part of the model it shows, and what MAKEDRAWING put on it. */ part?: string; made?: number[]; revs?: { rev: string; text: string; by: string; date: string }[] };
 export const PAPERS: Record<string, [number, number]> = { A4: [297, 210], A3: [420, 297], A2: [594, 420], A1: [841, 594], A0: [1189, 841], A5: [210, 148], Letter: [279.4, 215.9], Legal: [355.6, 215.9], Tabloid: [431.8, 279.4], "ANSI C": [558.8, 431.8], "ANSI D": [863.6, 558.8], "ARCH D": [914.4, 609.6] };
+/** Today where the person is, not in Greenwich. */
+export const today = (d = new Date()) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
 export const FIELDS = ["Title", "Company", "Drawn by", "Checked by", "Date", "Material", "Weight", "Finish", "Number", "Revision"];
 /** Usual scales, as paper over real size. */
 export const SCALES = [100, 50, 20, 10, 5, 2, 1, 1 / 2, 1 / 5, 1 / 10, 1 / 20, 1 / 25, 1 / 50, 1 / 75, 1 / 100, 1 / 200, 1 / 250, 1 / 500, 1 / 1000, 1 / 2000, 1 / 5000];
@@ -38,7 +40,7 @@ export function portFor(doc: Doc, on: G.Box, show: G.Box | null): Port {
 }
 export function newSheet(doc: Doc, show: G.Box | null): Sheet {
   let n = doc.sheets.length + 1; while (doc.sheets.some((s) => s.name === `Sheet ${n}`)) n++;
-  const like = doc.sheets.at(-1), s: Sheet = { name: `Sheet ${n}`, paper: like?.paper ?? "A3", portrait: like?.portrait ?? false, block: like?.block ?? true, title: { ...(like?.title ?? { Title: "Drawing", Date: new Date().toISOString().slice(0, 10) }) }, ports: [] };
+  const like = doc.sheets.at(-1), s: Sheet = { name: `Sheet ${n}`, paper: like?.paper ?? "A3", portrait: like?.portrait ?? false, block: like?.block ?? true, title: { ...(like?.title ?? { Title: "Drawing", Date: today() }) }, ports: [] };
   if (!like && doc.firm) { s.title = { ...s.title, ...doc.firm.title }; s.block = doc.firm.block; s.paper = doc.firm.paper; } const own = like ? like.own : doc.firm?.own; if (own) s.own = own; s.ports = [portFor(doc, room(s, doc), show)]; return s;
 }
 export const toPaper = (v: Port, p: P): P => [v.x + v.w / 2 + (p[0] - v.at[0]) * v.k, v.y + v.h / 2 + (p[1] - v.at[1]) * v.k];

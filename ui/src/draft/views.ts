@@ -159,7 +159,7 @@ export const loose = (e: Extract<Ent, { t: "dim" }>) => !!e.from && (e.kind === 
 
 /** The pins of a view that something holds on to. */
 const names = (d: Doc, block: string): string[] => { const ids = new Set(d.ents.filter((e) => e.t === "insert" && e.name === block).map((e) => e.id)), out = new Set<string>(); for (const e of d.ents) { if ("tie" in e && e.tie && e.t !== "hatch") for (const t of Object.values(e.tie) as (Tie | undefined)[]) if (t && ids.has(t[0]) && /^[vre]\|/.test(t[1])) { const [k, a, b] = t[1].split("|"); out.add(a); if (k === "e") out.add(b); } if (e.t === "table" && e.of?.k === "holes" && ids.has(e.of.view) && e.of.pin) out.add(e.of.pin); } for (const b of Object.values(d.blocks)) if (b.view?.parent === block) b.view.hold?.forEach((h) => out.add(h.pin)); return [...out]; };
-export type Job = { do: "stamp" } | { do: "parts" } | { do: "views"; views: { spec: Spec; pins: string[] }[] };
+export type Job = { do: "letters"; text: string } | { do: "stamp" } | { do: "parts" } | { do: "views"; views: { spec: Spec; pins: string[] }[] };
 export const askFor = (d: Doc, list: string[], specs: Record<string, Spec> = {}): Job => ({ do: "views", views: list.map((n) => ({ spec: specs[n] ?? d.blocks[n].view!.spec, pins: names(d, n) })) });
 /** The pins a cut or a detail was put on, best first: the middle of something round, then a corner, no further than `most` true millimetres. A few, since any one of them may go. */
 export function heldAt(v: View, far: (p: P) => number, most: number): { pin: string; at: P }[] {

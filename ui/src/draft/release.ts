@@ -5,7 +5,7 @@ import { check, readFinish, readFrame, readWeld, writeFinish, writeFrame } from 
 import * as G from "./geom.ts";
 import type { DimTol, Ent, P, Shape, Tie } from "./geom.ts";
 import { tieAt } from "./links.ts";
-import { sayScale } from "./sheet.ts";
+import { sayScale, today } from "./sheet.ts";
 import { boreOf, readThread, tapFor, writeThread } from "./threads.ts";
 import { alike, callout } from "./notes.ts";
 import { chain, fitted, holeRows, limitsOf, partRows, stackRows, stackSteps, stdOf } from "./tables.ts";
@@ -196,7 +196,7 @@ export const RELEASE: Record<string, (E: Engine) => Run> = {
   *REVISION(E) {
     const s = E.doc.sheets[E.tab]; if (!s) throw new Error("Revisions belong to a sheet. LAYOUT makes one."); const i = E.tab, last = s.revs?.at(-1)?.rev ?? "", next = /^\d+$/.test(last) ? `${+last + 1}` : !last ? "A" : freeAfter(last);
     const rev = (yield* E.text("Revision", next)).trim().toUpperCase(); if (!rev) return; if (s.revs?.some((r) => r.rev === rev)) throw new Error(`Revision ${rev} is in the table already.`); const text = (yield* E.text("What changed")).trim(); if (!text) throw new Error("Say what changed: that is what the table is for."); const by = (yield* E.text("Approved by", s.title["Checked by"] ?? "")).trim();
-    E.doc = { ...E.doc, sheets: E.doc.sheets.map((x, j) => (j === i ? { ...x, title: { ...x.title, Revision: rev }, revs: [...(x.revs ?? []), { rev, text, by, date: new Date().toISOString().slice(0, 10) }] } : x)) };
+    E.doc = { ...E.doc, sheets: E.doc.sheets.map((x, j) => (j === i ? { ...x, title: { ...x.title, Revision: rev }, revs: [...(x.revs ?? []), { rev, text, by, date: today() }] } : x)) };
   },
 };
 /** The letter after another, without those easily misread. */

@@ -8,7 +8,7 @@ import { Switch } from "@/components/ui/switch";
 import { Icons } from "@/components/icons";
 import { Num, Txt } from "./Side";
 import { amount, type Engine } from "./commands.ts";
-import { writePdf } from "./files.ts";
+import { strangers, writePdf, type Letters, type PlotAs } from "./files.ts";
 import * as G from "./geom.ts";
 import { STYLE_FIELDS, styleValue } from "./props.ts";
 import { PAPERS, SCALES, sayScale } from "./sheet.ts";
@@ -16,11 +16,14 @@ import { PAPERS, SCALES, sayScale } from "./sheet.ts";
 export type Print = { what: "all" | "area" | "sheet" | "sheets"; area?: G.Box };
 export function PrintDialog({ engine, print, setPrint, onArea, onPdf, say }: { engine: Engine; print: Print | null; setPrint: (p: Print | null) => void; onArea: () => void; onPdf: (pdf: string) => void; say: (t: string, bad?: boolean) => void }) {
   const [paper, setPaper] = useState({ paper: "A4", portrait: false, scale: "0", mono: true }), sheets = engine.doc.sheets, p = print ?? { what: "all" as const }, on = p.what === "sheet" || p.what === "sheets";
-  const save = () => {
-    try { const r = writePdf(engine.doc, { ...paper, scale: +paper.scale, title: "Drawing", window: p.what === "area" ? p.area : undefined, sheets: p.what === "sheets" ? sheets.map((_, i) => i) : p.what === "sheet" ? [Math.max(0, engine.tab)] : undefined }); setPrint(null); onPdf(r.pdf); } catch (e) { say(e instanceof Error ? e.message : String(e), true); }
+  const save = async () => {
+    try {
+      const o: PlotAs = { ...paper, scale: +paper.scale, title: "Drawing", window: p.what === "area" ? p.area : undefined, sheets: p.what === "sheets" ? sheets.map((_, i) => i) : p.what === "sheet" ? [Math.max(0, engine.tab)] : undefined }, odd = strangers(engine.doc, o);
+      const r = writePdf(engine.doc, odd && engine.model ? { ...o, letters: ((await engine.model({ do: "letters", text: odd })) as { letters: Letters }).letters } : o); setPrint(null); onPdf(r.pdf);
+    } catch (e) { say(e instanceof Error ? e.message : String(e), true); }
   };
   return (
-    <Dialog open={!!print} onOpenChange={(o) => !o && setPrint(null)} title="Print to PDF" size="sm" footer={<><Button variant="secondary" onClick={() => setPrint(null)}>Cancel</Button><Button icon={Icons.save} onClick={save}>Save PDF</Button></>}>
+    <Dialog open={!!print} onOpenChange={(o) => !o && setPrint(null)} title="Print to PDF" size="sm" footer={<><Button variant="secondary" onClick={() => setPrint(null)}>Cancel</Button><Button icon={Icons.save} onClick={() => void save()}>Save PDF</Button></>}>
       <div className="form">
         <Select label="Print" value={p.what} options={[{ value: "all", label: "The whole drawing" }, { value: "area", label: "Part of the drawing" }, ...(sheets.length ? [{ value: "sheet", label: sheets[Math.max(0, engine.tab)].name }, { value: "sheets", label: `All sheets (${sheets.length})` }] : [])]} onChange={(v) => (v === "area" ? onArea() : setPrint({ what: v as Print["what"] }))} />
         {p.what === "area" && <Button size="sm" variant="secondary" onClick={onArea}>Choose the part again</Button>}

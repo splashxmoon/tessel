@@ -21,8 +21,8 @@ export function share(n: Needs, lack: Lack, steer: Steer, only?: Set<number>): L
   const rows: Row[] = [], left: Place[] = [], views = n.views.filter((s) => s.v.kind !== "detail" && (!only || only.has(s.e.id)));
   for (const axis of [0, 1, 2] as Axis[]) {
     const all = n.places[axis], z = steer.zero?.[axis], zero = z !== undefined ? all.find((p) => Math.abs(p.at - z) < 0.02) : all[datumOf(all)]; if (!zero) continue;
-    // Of places that hang together already, one is enough.
-    const seen = new Set<number>(); let todo = lack.places.filter((p) => { if (p.axis !== axis || p === zero) return false; const g = lack.group[axis][all.indexOf(p)]; if (seen.has(g)) return false; seen.add(g); return true; }); if (!todo.length) continue;
+    // Of places that hang together already, one is enough: the end of the part, so that its size over all is there to read.
+    const one = new Map<number, Place>(); for (const p of lack.places) { if (p.axis !== axis || p === zero) continue; const g = lack.group[axis][all.indexOf(p)]; if (!one.has(g) || p === all.at(-1) || p === all[0]) one.set(g, p); } let todo = [...one.values()].sort((a, b) => a.at - b.at); if (!todo.length) continue;
     const sees = (p: Place, s: Square) => p.spots.filter((q) => q.view === s && q.long >= 0), on = views.filter((s) => (s.x === axis || s.y === axis) && sees(zero, s).length);
     // A centre belongs to the view that looks along its axis; a face to one that shows its edge in full lines.
     const good = (p: Place, s: Square) => { const l = sees(p, s); if (!l.length) return 0; if (p.kind === "centre") return l.some((q) => { const m = markOf(q.tie.split("|")[1]); return m?.round && Math.abs(m.axis[s.z]) > 0.99; }) ? 3 : 0.5; const long = Math.max(...l.map((q) => q.long)); return long > 0 ? 2 + Math.min(0.9, long / 1e4) : l.every((q) => q.hidden) ? 0.3 : 0.6; };

@@ -6,7 +6,7 @@ import * as G from "./geom.ts";
 import type { Ent, P } from "./geom.ts";
 import { AXES, compare, given, isDim, markOf, needs, viewsOf, type Axis, type Lack, type Needs, type Place } from "./needs.ts";
 import { choose, fit, lettering, put, trial, usual, type Ask6, type Cell, type Fit } from "./plan.ts";
-import { PAPERS, room, sayScale, toModel, type Sheet } from "./sheet.ts";
+import { PAPERS, room, sayScale, today, toModel, type Sheet } from "./sheet.ts";
 import { greet } from "./template.ts";
 import { tapFor } from "./threads.ts";
 import { partRows, sizeWords, stdOf } from "./tables.ts";
@@ -41,7 +41,7 @@ const views6 = (E: Engine): Ask6 => function* (specs) { const a = (yield { k: "w
 const freeSpot = (E: Engine): P => { const b = E.span(E.doc.ents), u = UNIT_MM[E.doc.units.unit]; return b ? [b[2] + 60 / u, 0] : [0, 0]; };
 /** A new sheet whose one window shows its own stretch of the drawing at full size. */
 function open(E: Engine, f: Fit, name: string, part: PartRow | null, O: P): number {
-  const u = UNIT_MM[E.doc.units.unit], like = E.doc.sheets.at(-1)?.title ?? E.doc.firm?.title ?? {}, s: Sheet = { name, paper: f.paper, portrait: false, block: true, title: { ...like, Title: name, Date: new Date().toISOString().slice(0, 10) }, ports: [], ...(part ? { part: part.name } : {}), ...(E.doc.sheets.at(-1)?.own ?? E.doc.firm?.own ? { own: E.doc.sheets.at(-1)?.own ?? E.doc.firm?.own } : {}) }, R = room(s, E.doc); for (const k of ["Material", "Weight", "Finish", "Number", "Revision"]) delete s.title[k];
+  const u = UNIT_MM[E.doc.units.unit], like = E.doc.sheets.at(-1)?.title ?? E.doc.firm?.title ?? {}, s: Sheet = { name, paper: f.paper, portrait: false, block: true, title: { ...like, Title: name, Date: today() }, ports: [], ...(part ? { part: part.name } : {}), ...(E.doc.sheets.at(-1)?.own ?? E.doc.firm?.own ? { own: E.doc.sheets.at(-1)?.own ?? E.doc.firm?.own } : {}) }, R = room(s, E.doc); for (const k of ["Material", "Weight", "Finish", "Number", "Revision"]) delete s.title[k];
   let n = 2; while (E.doc.sheets.some((x) => x.name === s.name)) s.name = `${name} ${n++}`; s.ports = [{ x: R[0], y: R[1], w: R[2] - R[0], h: R[3] - R[1], at: G.add(O, [(R[0] + R[2]) / 2 / u, (R[1] + R[3]) / 2 / u]), k: u }]; E.doc = { ...E.doc, sheets: [...E.doc.sheets, s] }; return E.doc.sheets.length - 1;
 }
 /** Steps too small to tell apart at this scale, gathered into places to enlarge. */
