@@ -229,7 +229,7 @@ pub fn draft(
 
 /// The shortest way that brings a point onto all these planes, or as near as
 /// it gets: each is a normal and how far off the plane is along it.
-fn settle(planes: impl Iterator<Item = (Vec3, f64)>) -> Vec3 {
+pub(super) fn settle(planes: impl Iterator<Item = (Vec3, f64)>) -> Vec3 {
     let mut m = [[0.0; 4]; 3];
     for (n, k) in planes {
         let n = [n.x, n.y, n.z];

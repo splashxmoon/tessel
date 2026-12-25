@@ -510,9 +510,16 @@ fn sweep(s: &Sketch, path: &[Vec3], bend: Option<f64>) -> Res<Solid> {
             let (q, before) = line[i - 1];
             let turn = dot(before, t).clamp(-1.0, 1.0).acos();
             if turn * reach > size(p - q) * 1.02 + 1e-9 {
-                return err(
-                    "that path bends too sharply for the size of the sketch: use a smaller sketch or a gentler path",
-                );
+                let most = (1..around).map(|i| {
+                    let ((q, a), (p, b)) = (line[i - 1], line[i % line.len()]);
+                    size(p - q) * 1.02 / dot(a, b).clamp(-1.0, 1.0).acos().max(1e-9)
+                });
+                let most = (most.fold(f64::INFINITY, f64::min) * 100.0).floor() / 100.0;
+                return err(format!(
+                    "that path bends too sharply: the sketch may reach {} mm from it, not {}. Use a smaller sketch or a gentler path",
+                    short(most),
+                    short(reach)
+                ));
             }
         }
     }
@@ -723,21 +730,17 @@ fn slab(low: &[Vec3], a: &[Vec2], high: &[Vec3], b: &[Vec2]) -> Res<Solid> {
     solid(Manifold::from_mesh_gl(&mesh))
 }
 
-/// Hollow a solid out, leaving walls of the given thickness.
-/// Hollow, closed all round unless a face is named to leave open.
-fn shell(s: &Solid, wall: f64, open: Option<(Vec3, Vec3)>) -> Res<Solid> {
+/// Hollow a solid out, leaving walls of the given thickness, closed all round.
+fn shell(s: &Solid, wall: f64) -> Res<Solid> {
     if s.0.num_tri() > 3000 {
         return err(
             "that solid has too much detail for shell(): hollow it before adding holes, threads or rounded edges, or subtract a smaller copy of it",
         );
     }
     let ball = Manifold::sphere(wall, 12);
-    let mut inside = s.0.minkowski_difference(&ball);
+    let inside = s.0.minkowski_difference(&ball);
     if inside.is_empty() {
         return err("those walls fill the whole solid: use a thinner wall");
-    }
-    if let Some((p, n)) = open {
-        inside = told(faces::push_face(&inside, p - unit(n) * wall, n, wall + 1.0))?;
     }
     s.keeps(s.0.boolean(&inside, OpType::Subtract))
 }
@@ -1458,14 +1461,8 @@ fn engine(state: Arc<Mutex<State>>, set: HashMap<String, f64>, cancel: Arc<Atomi
         },
     );
     e.register_fn("shell", |s: Solid, wall: Dynamic| {
-        shell(&s, pos(&wall, "wall")?, None)
+        shell(&s, pos(&wall, "wall")?)
     });
-    e.register_fn(
-        "shell",
-        |s: Solid, wall: Dynamic, p: Array, n: Array| -> Res<Solid> {
-            shell(&s, pos(&wall, "wall")?, Some((point(&p)?, point(&n)?)))
-        },
-    );
     shaping(&mut e);
     kit::add(&mut e);
     drawn::add(&mut e);

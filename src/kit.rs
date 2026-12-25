@@ -54,6 +54,10 @@ fn metric(name: &str) -> Res<&'static Metric> {
         )),
     }
 }
+/// Diameter, pitch and tap drill of a size.
+pub(super) fn threaded(name: &str) -> Res<[f64; 3]> {
+    metric(name).map(|m| [m.d, m.pitch, m.tap])
+}
 fn bearing(name: &str) -> Res<[f64; 3]> {
     // Shields and seals (ZZ, 2RS) do not change the size.
     let known = |k: &&(&str, [f64; 3])| {
@@ -87,6 +91,9 @@ fn prism(c: &CrossSection, from: f64, to: f64) -> Res<Manifold> {
 /// What a screw needs taken out, mouth at z = 0, going down. `room` is how far
 /// it sticks out above, to cut cleanly.
 fn screw_cut(name: &str, kind: &str, depth: f64, room: f64) -> Res<Manifold> {
+    if let Some(made) = features::holes::screw_cut(name, kind, depth, room) {
+        return made;
+    }
     let m = metric(name)?;
     let plain = |d: f64| rod(d / 2.0, -depth, room);
     Ok(match kind {
@@ -159,7 +166,7 @@ fn screw(name: &str, length: f64, kind: &str) -> Res<Solid> {
 }
 
 /// A 60 degree thread to size. `more` is added to its diameter.
-fn thread(d: f64, p: f64, length: f64, more: f64, cutter: bool) -> Res<Solid> {
+pub(super) fn thread(d: f64, p: f64, length: f64, more: f64, cutter: bool) -> Res<Solid> {
     if length / p > 150.0 {
         return err("that is more than 150 turns of thread; make it shorter");
     }

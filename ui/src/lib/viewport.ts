@@ -110,6 +110,7 @@ export class Viewport {
   private gone: THREE.Vector3[] = [];
   private refs: { name: string; plane: boolean; p: Vec3; n: Vec3 }[] = [];
   private marks = new THREE.Group();
+  private threads = new THREE.Group();
   /** A section by a plane of its own, instead of along an axis. */
   private slab: { p: Vec3; n: Vec3 } | null = null;
   private aim: Aim = "part";
@@ -928,6 +929,14 @@ export class Viewport {
     this.marks.position.copy(this.model.position);
     this.dirty = true;
   }
+  /** Rings where a screw thread is marked rather than modelled; the part hides what is behind it. */
+  setThreads(pts: Float32Array) {
+    free(this.threads);
+    if (pts.length) { const l = this.stroke(pts, new THREE.Color("#4a86e8"), 1.2); (l.material as LineMaterial).depthTest = true; this.threads.add(l); }
+    this.threads.position.copy(this.model.position);
+    this.scene.add(this.threads);
+    this.dirty = true;
+  }
   /** A reference as something to choose: a flat face or a straight edge of no part. */
   refSpot(f: { name: string; plane: boolean; p: Vec3; n: Vec3 }, r = Math.max(this.across * 0.42, 6)): Spot {
     const n = new THREE.Vector3(...f.n).normalize(), p = new THREE.Vector3(...f.p);
@@ -1179,6 +1188,7 @@ export class Viewport {
     if (mode !== "design") { this.setHandles(null, null, false); this.point(null); }
     this.over.visible = mode === "design" || mode === "stress";
     this.marks.visible = this.spots.visible = this.bit.visible = this.bitOver.visible = mode === "design";
+    this.threads.visible = mode === "design";
     this.overlay.points = [];
     this.place();
     this.view("iso");

@@ -26,6 +26,7 @@ import { ExplorePanel } from "@/components/ExplorePanel";
 import { PrintPanel } from "@/components/PrintPanel";
 import { MakeHead, MakePanel } from "@/components/MakePanel";
 import { Edge, Palette, Shortcuts, type Action } from "@/components/Shell";
+import { rings } from "@/lib/sizes";
 import { ChosenBar, CommandLine, Ribbon, ToolBar, useTools, type Tools } from "@/components/Tools";
 import { TOOLS } from "@/lib/tools";
 import { Configs } from "@/components/Configs";
@@ -407,6 +408,7 @@ export function App() {
   }, [eyes.cutting, eyes.by, mode, rev]);
   useEffect(() => { view.current?.setExplode(mode === "design" && model && apart ? model.explode.map((g) => g.map((v) => v * apart) as [number, number, number]) : []); }, [apart, model, mode, rev]);
   useEffect(() => { view.current?.setRefs(model?.extra.refs ?? []); }, [model]);
+  useEffect(() => { view.current?.setThreads(rings(apart ? [] : (model?.extra.threads ?? []).filter((t) => !hidden.includes(t.part)))); }, [model, apart, hidden]);
   // Colours over the surface belong to the shape as it is now.
   useEffect(() => {
     const v = view.current, k = mode === "design" ? eyes.paint : "none", r = range[k] ?? [0, 1];

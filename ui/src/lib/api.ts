@@ -60,12 +60,15 @@ export type Param = { name: string; value: number; min: number; max: number; who
 /** What the mates leave a part free to do, and where they took it from: turned by `lin`, then moved by `at`. */
 export type Free = { part: string; still: boolean; left: number; ways: string[]; lin: [Vec3, Vec3, Vec3]; at: Vec3 };
 export type Reference = { name: string; plane: boolean; p: Vec3; n: Vec3 };
+import type { Thread } from "./sizes";
 export type Extra = {
   refs: Reference[]; table: { active: string; sets: string[] } | null;
   /** Numbers the script works out at its top level, by variable. */
   worked: [string, number][]; free: Free[];
   /** Why this is not the whole model, when it was rolled back. */
   rolled: string | null;
+  /** Screw threads, for the view to mark. */
+  threads?: Thread[];
 };
 /** How two parts sit: how far apart at the closest, or what they share. */
 export type Pair = { a: number; b: number; gap: number; clash_mm3: number };
