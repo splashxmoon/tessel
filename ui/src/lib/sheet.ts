@@ -162,7 +162,7 @@ export const SHEET_TOOLS: Tool[] = [
       const f = frames(c.src, c.names, a.part), p = v.profile === "same" ? f?.profile ?? stop("Choose a profile: the script does not say which one the frame has.") : profile(v);
       return `.bars(${q(p)}, [${pt(a.p)}, ${pt(b.p)}], #{ between: ${q(String(v.runs))} })`;
     }) },
-  { id: "JOINT", short: ["MITRE", "COPE"], label: "Joint", icon: "join", about: "How the bars are cut where they meet. When butted, the bar you click runs on", group: "Sheet", need: "face", most: 1, ask: near,
+  { id: "JOINT", short: ["MITRE", "COPE"], label: "Frame joint", icon: "join", about: "How the bars are cut where they meet. When butted, the bar you click runs on", group: "Sheet", need: "face", most: 1, ask: near,
     fields: [pick("kind", "Joint", [...JOINTS, ["none", "Not cut"]])],
     run: (c, v) => step(c, "Changed a joint of", ([s]) => `.joint(${pt(s.p)}, ${q(String(v.kind))}${v.kind === "butt" ? `, ${pt(s.p)}` : ""})`) },
   { id: "GUSSET", short: [], label: "Gusset", icon: "rib", about: "Plates in the corners where bars meet", group: "Sheet", need: "face", most: 1, ask: near,
