@@ -399,7 +399,7 @@ fn some(s: &Solid, n: i64, skip: &[i64], at: impl Fn(f64) -> (Turn, Vec3)) -> Re
         let m = matrix(t, d);
         all.push(Dynamic::from(s.place(t, d, |x| x.transform(&m))?));
     }
-    gather(all, |l| Manifold::batch_boolean(l, OpType::Add))
+    gather(all, side_by_side)
 }
 /// The turn by `deg` about an axis.
 fn about(axis: Vec3, deg: f64) -> Turn {

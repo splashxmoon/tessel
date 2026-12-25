@@ -137,7 +137,7 @@ pub fn bodies(model: &Model, apart: bool) -> Result<Vec<Body>, String> {
             _ if of.len() == n => (*model.solid).clone(),
             _ => {
                 let all: Vec<_> = of.iter().map(|i| solids[*i].1.clone()).collect();
-                Manifold::batch_boolean(&all, OpType::Add)
+                crate::script::side_by_side(&all)
             }
         };
         let mut b = body(of.iter().map(|i| model.parts[*i].clone()).collect(), solid);

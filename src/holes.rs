@@ -341,10 +341,7 @@ fn tapped(
     if bits.is_empty() {
         return err("a tapped hole needs a place");
     }
-    out = out.keeps(s.0.boolean(
-        &Manifold::batch_boolean(&bits, OpType::Add),
-        OpType::Subtract,
-    ))?;
+    out = out.keeps(s.0.boolean(&crate::script::side_by_side(&bits), OpType::Subtract))?;
     if out.0.is_empty() {
         return err("that hole takes the whole shape away");
     }
