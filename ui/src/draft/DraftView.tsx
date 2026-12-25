@@ -298,7 +298,7 @@ export function DraftView({ engine, ghost, dark, inset, onSave, onOpen, onNew, o
 
       {!doc.ents.length && !doc.sheets.length && !doc.edit && !ask && !ghost && <div className="draft-empty" style={{ "--from": `${inset.left}px`, "--to": `${inset.right}px` } as CSSProperties} role="group" aria-label="Start a drawing"><h3>Draw this model for the workshop</h3><p>Views, sizes, sections and a title block, joined to the 3D model.</p><div><Button icon={ART.MAKEDRAWING} onClick={() => { engine.start("MAKEDRAWING"); engine.type("Make"); after(); }}>Make a drawing</Button><Button variant="secondary" onClick={() => setMaking(true)}>Choose how</Button></div><p>Or draw by hand with the tools above.</p></div>}
 
-      <aside className="panel side" aria-label="Layers and properties"><div className="panel-body"><Side engine={engine} run={run} onStyles={() => setStyles(true)} onTitle={() => setTitling(true)} /></div></aside>
+      <aside className="panel side draft-panel" aria-label="Layers and properties"><div className="panel-body"><Side engine={engine} run={run} onStyles={() => setStyles(true)} onTitle={() => setTitling(true)} /></div></aside>
 
       <div className="console" ref={consoleBox}>
         {found.length > 0 && <ul className="suggest" role="listbox" aria-label="Commands">{found.map((f, i) => <li key={f.name} role="option" aria-selected={i === picked} onPointerDown={(e) => { e.preventDefault(); run(f.name); }}><b>{f.name}</b><span>{f.about}</span>{f.short && <kbd>{f.short}</kbd>}</li>)}</ul>}

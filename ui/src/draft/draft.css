@@ -39,7 +39,7 @@
 .facts .draft-words { width: 100%; text-align: left; resize: vertical; font: inherit; color: inherit; outline: none; }
 
 .draft-styles { display: grid; grid-template-columns: 1fr auto; gap: var(--s-4, 8px); align-items: center; }
-.draft-styles .draft-txt { border: 0; border-radius: 8px; background: var(--soft); padding: 7px 10px; }
+.card-head .draft-txt, .draft-styles .draft-txt { border: 0; border-radius: 8px; background: var(--soft); padding: 7px 10px; }
 .draft-sample { width: 100%; height: 130px; background: var(--soft); border-radius: var(--r-2, 10px); stroke: currentColor; fill: none; }
 .facts.draft-two { display: grid; grid-template-columns: 1fr 1fr; column-gap: 24px; }
 @media (max-width: 640px) { .facts.draft-two { grid-template-columns: 1fr; } }
@@ -63,3 +63,5 @@
 .draft-templates { list-style: none; margin: 0; padding: 0; display: grid; gap: 4px; }
 .draft-templates li { display: flex; align-items: center; gap: 10px; }
 .draft-templates li > span:first-child { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* The strip that moves the window comes later on the page: the panel's top row must stay above it. */
+.draft-panel { z-index: 1; }
