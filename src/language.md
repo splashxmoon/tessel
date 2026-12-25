@@ -61,6 +61,12 @@ DRAWN SKETCHES (held together by rules; the app opens and edits these by hand, s
   Without a value it only measures. .at([x, y]) after it says where the number is drawn. .free is how many ways are left to move.
   Closed areas are found by themselves, one inside another is a hole. An open outline or rules that cannot all hold stop the build and are named.
 
+CAD FILES (STEP, STL and 3MF that a person opened in the app; scripts can't open files themselves)
+  import_part("motor 1f0a22c4.step", "shaft")   one part of the file, in mm, where the file has it. Keep file and part names as they are
+  import_part("motor 1f0a22c4.step")   all its parts joined. Use them like any solid. A STEP part that is only moved, rotated,
+                        mirrored or scaled evenly keeps its true curves in a STEP export; cutting or joining makes it facets
+  An STL never says its unit: .scale(25.4) after it means it was drawn in inches
+
 COMBINING AND PLACING SOLIDS (each returns a new solid)
   a + b joins, a - b cuts, a & b keeps the overlap. + and - bind tighter than &, so write (a & b) + c
   .move(x, y, z)  .rotate(x, y, z)  about the ORIGIN, x first, then y, then z: rotate before you move. cylinder(r, h).rotate(0, 90, 0) runs

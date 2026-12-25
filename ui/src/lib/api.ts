@@ -31,7 +31,7 @@ export async function bin(name: string): Promise<ArrayBuffer> {
 }
 /** Ask where to save or what to open. Null when the person cancels. */
 export const pickSave = (name: string) => shell<string | null>("pick_save", { name });
-export const pickOpen = (kind: "rhai" | "dxf" = "rhai") => shell<string | null>("pick_open", { kind });
+export const pickOpen = (kind: "rhai" | "dxf" | "cad" = "rhai") => shell<string | null>("pick_open", { kind });
 export const openUrl = (url: string) => shell<null>("open_url", { url });
 /** Show a file in Finder, or open it in the program that owns it. */
 export const reveal = (path: string) => shell<null>("reveal", { path });
@@ -68,7 +68,7 @@ export type Extra = {
 /** How two parts sit: how far apart at the closest, or what they share. */
 export type Pair = { a: number; b: number; gap: number; clash_mm3: number };
 export type ModelInfo = {
-  parts: { name: string; color: Vec3; triangles: number; /** Seen, not printed. */ aid?: boolean }[];
+  parts: { name: string; color: Vec3; triangles: number; /** Seen, not printed. */ aid?: boolean; /** An imported part that still has its true curves. */ exact?: boolean }[];
   params: Param[];
   log: string[];
   min: Vec3;

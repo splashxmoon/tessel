@@ -40,6 +40,7 @@ fn run() -> Result<(), String> {
     let at = |i: usize| args.get(i).cloned().ok_or(HELP.to_string());
     let load = || -> Result<script::Model, String> {
         let p = at(1)?;
+        tessel::files::look_in(tessel::files::beside(Path::new(&p)));
         script::build_simple(&std::fs::read_to_string(&p).map_err(|e| format!("{p}: {e}"))?)
     };
     let save = |p: &str, d: &[u8]| std::fs::write(p, d).map_err(|e| format!("{p}: {e}"));
@@ -62,7 +63,7 @@ fn run() -> Result<(), String> {
                 Some("3mf") => export::threemf(&m.printed().parts),
                 Some("step" | "stp") => {
                     let name = Path::new(&out).file_stem().and_then(|s| s.to_str());
-                    tessel::step::step(&m.parts, name.unwrap_or("Tessel model"))
+                    tessel::step::model(&m, name.unwrap_or("Tessel model")).0
                 }
                 Some("png") => raster::sheet(&m.parts, &m.mesh, 700).png(),
                 _ => return Err("The output must end in .step, .stl, .3mf or .png".into()),

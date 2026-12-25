@@ -4,6 +4,7 @@ use crate::agent::{self, Account, Event, Who, Workshop};
 use crate::arrange::{self, Body, Lay, Plan, Plate};
 use crate::attach::{self, Attachment};
 use crate::chats::Chats;
+use crate::files;
 use crate::live::Live;
 use crate::mesh::Mesh;
 use crate::print::{self, Check, MACHINES, MATERIALS, machine, material};
@@ -241,6 +242,7 @@ pub fn describe_flow(r: &cfd::Report) -> String {
 impl App {
     pub fn new(dir: PathBuf, secrets: Secrets) -> Arc<App> {
         let _ = std::fs::create_dir_all(&dir);
+        files::look_in(files::folder(&dir));
         let mut printer: Option<bambu::Printer> = std::fs::read(dir.join("printer.json"))
             .ok()
             .and_then(|b| serde_json::from_slice(&b).ok());
@@ -501,9 +503,11 @@ impl App {
                     return Err("That file is too large to open here.".into());
                 }
                 // Older drawings are not always UTF-8.
-                std::fs::read(&p)
-                    .map(|b| json!(String::from_utf8_lossy(&b)))
-                    .map_err(|e| format!("Could not open {}: {e}", p.display()))
+                let b = std::fs::read(&p)
+                    .map_err(|e| format!("Could not open {}: {e}", p.display()))?;
+                let text = String::from_utf8_lossy(&b);
+                files::opened(&p, &text, &self.dir);
+                Ok(json!(text))
             }
             "save" => {
                 let (p, kind): (PathBuf, String) = (arg(a, "path")?, arg(a, "kind")?);
@@ -520,7 +524,7 @@ impl App {
                     // For other CAD programs: every part, bought ones too.
                     "step" => {
                         let name = p.file_stem().and_then(|s| s.to_str());
-                        crate::step::step(&self.model()?.parts, name.unwrap_or("Tessel model"))
+                        crate::step::model(&*self.model()?, name.unwrap_or("Tessel model")).0
                     }
                     "png" => {
                         let m = self.model()?;
@@ -532,8 +536,14 @@ impl App {
                     },
                     k => return Err(format!("unknown file kind {k}")),
                 };
-                write(&p, &data).map(|_| json!(p))
+                write(&p, &data)?;
+                if kind == "script" {
+                    files::saved(&p, &String::from_utf8_lossy(&data))?;
+                }
+                Ok(json!(p))
             }
+            // STEP, STL and 3MF files from other programs.
+            n if n.starts_with("import_") => files::call(n, a, &self.dir),
             "slice" => self.start_slice(a),
             "slice_stop" => Ok(json!(lock(&self.slice_stop).store(true, Ordering::Relaxed))),
             "flow" => {
@@ -1618,7 +1628,8 @@ fn live_json(live: &Live) -> Value {
 fn model_json(m: &Model) -> Value {
     let (lo, hi) = m.mesh.bounds();
     json!({
-        "parts": m.parts.iter().map(|p| json!({"name": p.name, "color": p.color, "aid": p.aid, "triangles": p.mesh.tris.len()})).collect::<Vec<_>>(),
+        "parts": m.parts.iter().zip(&m.curves).map(|(p, c)| json!({"name": p.name, "color": p.color, "aid": p.aid, "triangles": p.mesh.tris.len(),
+            "exact": c.as_ref().is_some_and(|c| c.exact())})).collect::<Vec<_>>(),
         "params": m.params.iter().map(|p| json!({"name": p.name, "value": p.value, "min": p.min, "max": p.max, "whole": p.whole})).collect::<Vec<_>>(),
         "extra": m.extra, "joints": m.motion.as_ref().map(|s| s.joints.len()), "explode": inspect::exploded(m),
         "log": m.log, "min": lo, "max": hi, "volume": m.solid.volume(),
@@ -1795,7 +1806,7 @@ impl Workshop for Shop<'_> {
     }
 }
 
-fn from_base64(s: &str) -> Vec<u8> {
+pub(crate) fn from_base64(s: &str) -> Vec<u8> {
     let (mut out, mut bits, mut have) = (Vec::with_capacity(s.len() * 3 / 4), 0u32, 0);
     for b in s.bytes() {
         let v = match b {
@@ -1940,7 +1951,7 @@ fn act(
         for k in kinds {
             let k = k.to_lowercase();
             let (ext, data) = match k.as_str() {
-                "step" | "stp" => ("step", crate::step::step(&m.parts, name)),
+                "step" | "stp" => ("step", crate::step::model(m, name).0),
                 "stl" => ("stl", export::stl(&m.printed().mesh)),
                 "3mf" => ("3mf", export::threemf(&m.printed().parts)),
                 "png" | "picture" => ("png", raster::sheet(&m.parts, &m.mesh, 900).png()),
