@@ -21,6 +21,7 @@ import { AirChoice, FastPanel } from "@/components/FastPanel";
 import { EnginePanel } from "@/components/EnginePanel";
 import { MotionPanel } from "@/components/MotionPanel";
 import { StressPanel } from "@/components/StressPanel";
+import { ExplorePanel } from "@/components/ExplorePanel";
 import { PrintPanel } from "@/components/PrintPanel";
 import { Edge, Palette, Shortcuts, type Action } from "@/components/Shell";
 import { ChosenBar, CommandLine, Ribbon, ToolBar, useTools, type Tools } from "@/components/Tools";
@@ -648,7 +649,7 @@ export function App() {
   }, [load, build, say, engine]);
   /** Another chat is on show: fetch it now, not at the next look. */
   const turned = useCallback(async () => { while (live.current.polling) await new Promise((r) => setTimeout(r, 20)); await look(); }, [look]);
-  const active = !!(poll?.chat.running || poll?.flow.running || poll?.stress.running || Object.values(poll?.sims ?? {}).some((s) => s.running) || poll?.slice.running || poll?.printer.busy);
+  const active = !!(poll?.chat.running || poll?.flow.running || poll?.stress.running || Object.values(poll?.sims ?? {}).some((s) => s.running) || poll?.slice.running || poll?.printer.busy || poll?.explore.running);
   useEffect(() => { void look(); }, [look]);
   useEffect(() => {
     const t = setInterval(look, poll?.chat.kind ? 110 : active ? 220 : 1500);
@@ -918,6 +919,7 @@ export function App() {
     if (watts) stressStore.warm({ watts });
     if (h.includes("motion")) setMode("motion");
     if (h.includes("engine")) setMode("engine");
+    if (h.includes("explore")) setMode("explore");
     // #flow&spin=propeller,6000 turns a part about its thin way.
     const [, turns, rpm] = h.match(/spin=([^,&]+),(-?\d+)/) ?? [];
     if (turns) setChosen([{ name: turns, axis: [0, 0, 1], centre_mm: [0, 0, 0], rpm: +rpm, inertia_kg_m2: null }]);
@@ -1027,7 +1029,7 @@ export function App() {
     { group: "Go to", label: "Draft", icon: Icons.pen, keys: "⌘1", words: "drawing 2d", run: () => setMode("draft") },
     { group: "Go to", label: "Design", icon: Icons.cube, keys: "⌘2", words: "model 3d", run: () => setMode("design") },
     { group: "Go to", label: "Print", icon: Icons.layers, keys: "⌘3", words: "bambu slicer", run: () => setMode("print") },
-    ...TESTS.map((t) => ({ group: "Go to", label: t.label, about: "Simulate", icon: t.id === "flow" ? Icons.wind : t.id === "motion" ? Icons.turn : t.id === "engine" ? Icons.around : Icons.bed, keys: t.id === test ? "⌘4" : undefined, words: `simulate ${t.about} cfd fea strength`, run: () => setMode(t.id) })),
+    ...TESTS.map((t) => ({ group: "Go to", label: t.label, about: "Simulate", icon: t.id === "flow" ? Icons.wind : t.id === "motion" ? Icons.turn : t.id === "engine" ? Icons.around : t.id === "explore" ? Icons.test : Icons.bed, keys: t.id === test ? "⌘4" : undefined, words: `simulate ${t.about} cfd fea strength`, run: () => setMode(t.id) })),
     ...([["script", "Script"], ["versions", "Versions"], ["help", "Help with the script language"]] as const).map(([t, label]) => ({ group: "Go to", label, icon: Icons.file, run: () => { setMode("design"); setTab(t); setPanels({ showRight: true }); } })),
     ...(model?.params ?? []).map((p) => ({ group: "Sizes", label: cap(p.name), about: String(+p.value.toFixed(3)), icon: Icons.sizes, words: "size parameter", off: locked, run: () => { setMode("design"); setTab("sizes"); setPanels({ showRight: true }); keep("section:sizes", true); setTimeout(() => document.getElementById(`size-${p.name}`)?.focus(), 80); } })),
     ...(mode === "draft" ? Object.entries(COMMANDS).map(([n, c]) => ({ group: "Drawing commands", label: c[0], about: n, icon: Icons.pen, run: () => engine.start(n) })) : []),
@@ -1172,6 +1174,11 @@ export function App() {
             const { setup } = stressStore.get(), a = poll?.stress.settings ?? askOf(setup), strong = (poll?.stress.report?.safety ?? 0) >= 3 && !poll?.stress.withheld.length;
             setDraft(`${strong ? "Make this lighter, and keep a safety factor of 2 or more" : "Make this stronger, so that it holds with a safety factor of 2 or more"}. In the last check ${why}, with ${JSON.stringify({ part: a.part, holds: a.holds, loads: a.loads, ...(a.moment === undefined ? {} : { moment: a.moment }), ...(a.heat ? { heat: true } : {}) })}. Keep its size and purpose, and check the stress of the result.`);
           }} />
+      )}
+
+      {panels.showRight && mode === "explore" && (
+        <ExplorePanel head={<TestHead at="explore" onTest={setMode} />} script={script} model={model} poll={poll?.explore ?? null} material={prefs.material} busy={locked || !model || cut !== null} look={look}
+          onStress={() => { stressStore.test("load"); setMode("stress"); }} onShow={(src, done) => (src === null ? restore() : trial(src, done))} onTake={change} />
       )}
 
       {mode === "design" && <Ribbon t={tools} locked={locked || !model} />}

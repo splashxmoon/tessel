@@ -38,3 +38,5 @@
 .stations li::before { content: counter(st); width: 14px; color: var(--aui-muted); font-variant-numeric: tabular-nums; }
 .stations span { flex: 1; min-width: 0; }
 .stations small { color: var(--aui-muted); font-variant-numeric: tabular-nums; white-space: nowrap; }
+/* Five tests side by side still fit the panel. */
+.panel-head .ui-seg[aria-label="Simulation"], .panel-head [aria-label="Simulation"] { --ui-seg-px: 5px; }

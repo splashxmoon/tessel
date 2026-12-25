@@ -1,4 +1,5 @@
 import type { Spinner, Spun } from "./motion";
+import type { ExplorePoll } from "./explore";
 import type { SimId, SimPoll, StressState } from "./sim";
 
 /** The Rust core. In the app it is a direct call; in the browser (development) a local server. */
@@ -146,6 +147,7 @@ export type Poll = {
     /** The model being written: its text, the step on show, and the number of the picture of it. */
     live: { script: string; line: string; row: number; rev: number } | null };
   printer: PrinterState;
+  explore: ExplorePoll;
 };
 export type Start = {
   version: string; script: string | null; drawing: unknown; prefs: Prefs | null; examples: { name: string; script: string }[];

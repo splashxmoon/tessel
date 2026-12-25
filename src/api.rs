@@ -10,7 +10,9 @@ use crate::mesh::Mesh;
 use crate::print::{self, Check, MACHINES, MATERIALS, machine, material};
 use crate::script::{self, Model, Param};
 use crate::skills;
-use crate::{bambu, cfd, export, flowdata, inspect, raster, simulate, slicer, stress, stressdata};
+use crate::{
+    bambu, cfd, explore, export, flowdata, inspect, raster, simulate, slicer, stress, stressdata,
+};
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
@@ -165,6 +167,8 @@ pub struct App {
     /// The model an agent is writing, while one is at work.
     live: Mutex<Option<Arc<Live>>>,
     printer: Mutex<Machine>,
+    /// The search through versions.
+    explore: explore::Desk,
 }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -280,7 +284,16 @@ impl App {
                 printer,
                 ..Default::default()
             }),
+            explore: Default::default(),
         })
+    }
+
+    /// No heavy test is at work, so the search may start its next one.
+    fn at_rest(&self) -> bool {
+        let f = lock(&self.flow);
+        let flow = f.running || f.sweep.running;
+        drop(f);
+        !(flow || lock(&self.stress).running || lock(&self.slice).running || self.lab.busy())
     }
 
     fn model(&self) -> Result<Arc<Model>, String> {
@@ -341,6 +354,7 @@ impl App {
             lock(s).store(true, Ordering::Relaxed);
         }
         self.lab.stop_all();
+        self.explore.stop_all();
     }
 
     pub fn call(self: &Arc<Self>, name: &str, a: &Value) -> Result<Value, String> {
@@ -668,6 +682,9 @@ impl App {
                 };
                 r.map(|_| Value::Null)
                     .map_err(|e| format!("Bambu Studio did not open: {e}"))
+            }
+            n if n.starts_with("explore_") => {
+                explore::Desk::call(self, |s| &s.explore, App::at_rest, &self.dir, n, a)
             }
             _ => Err(format!("unknown call {name}")),
         }
@@ -1454,7 +1471,7 @@ impl App {
             let now = (self.rev.load(Ordering::SeqCst), lock(&self.model).clone());
             self.lab.poll((now.0, now.1.as_ref()))
         };
-        json!({"slice": slice, "flow": flow, "stress": stress, "sims": sims, "chat": chat, "printer": self.printer_json()})
+        json!({"slice": slice, "flow": flow, "stress": stress, "sims": sims, "chat": chat, "printer": self.printer_json(), "explore": self.explore.poll(&self.dir)})
     }
 
     fn printer_json(&self) -> Value {

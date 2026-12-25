@@ -112,6 +112,11 @@ impl Lab {
         }
     }
 
+    /// Whether any test is at work.
+    pub fn busy(&self) -> bool {
+        self.0.iter().any(|r| lock(&r.state).running)
+    }
+
     /// Take a job on: it counts as running from now, so that the window never
     /// sees a gap between asking and starting.
     pub fn begin(&self, kind: &str, m: &Arc<Model>, ask: &Value) -> Result<(), String> {

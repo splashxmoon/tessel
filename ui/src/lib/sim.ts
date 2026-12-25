@@ -10,6 +10,7 @@ export const TESTS = [
   { id: "flow", label: "Airflow", about: "How hard air or water pushes on it" },
   { id: "engine", label: "Engine", about: "What a jet engine or ducted fan gives, from the shape of its parts" },
   { id: "stress", label: "Stress", about: "Whether it holds, gets hot, rings or folds" },
+  { id: "explore", label: "Explore", about: "Try many versions, and keep the best that meet your goals" },
 ] as const;
 export type TestId = (typeof TESTS)[number]["id"];
 export const isTest = (mode: string): mode is TestId => TESTS.some((t) => t.id === mode);
