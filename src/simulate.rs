@@ -117,6 +117,11 @@ impl Lab {
         }
     }
 
+    /// Whether a kind is at work.
+    pub fn running(&self, kind: &str) -> bool {
+        self.at(kind).is_ok_and(|r| lock(&r.state).running)
+    }
+
     /// Whether any test is at work.
     pub fn busy(&self) -> bool {
         self.0.iter().any(|r| lock(&r.state).running)

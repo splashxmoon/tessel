@@ -15,6 +15,7 @@ import { PlateView, type PlateHit } from "./plateview";
 import { bendOf, draftOf } from "./measure";
 import { boxed, Tree } from "./pick";
 import { catches, type Spot } from "./spots";
+import { DiffView, type Compared } from "./compare";
 
 /** Draft is flat and draws itself; the 3D view waits behind it. */
 type Hit = { p: THREE.Vector3; /** The same place on the part as it was built, before it was moved for show. */ own?: THREE.Vector3; i: number; x: number; y: number; t: number; far: number; line?: THREE.LineSegments };
@@ -110,6 +111,8 @@ export class Viewport {
   private gone: THREE.Vector3[] = [];
   private refs: { name: string; plane: boolean; p: Vec3; n: Vec3 }[] = [];
   private marks = new THREE.Group();
+  /** What a suggestion would change, over the model. */
+  private diff = new DiffView(this.clip, () => (this.dirty = true));
   /** A section by a plane of its own, instead of along an axis. */
   private slab: { p: Vec3; n: Vec3 } | null = null;
   private aim: Aim = "part";
@@ -190,6 +193,7 @@ export class Viewport {
       if (!on) { this.typed = null; this.readout.hidden = true; }
     });
     this.gizmo.addEventListener("objectChange", () => { if (this.handle) this.dragged(); });
+    this.scene.add(this.diff.group);
     this.scene.add(this.grip, this.gizmo.getHelper());
     this.gizmo.getHelper().visible = false;
     this.readout.className = "drag-readout";
@@ -338,6 +342,8 @@ export class Viewport {
     for (let i = 0; i < n; i++) { const at = 3 + i * 4; colors.push([u[at], u[at + 1], u[at + 2]]); names.push(u[at + 3]); }
     const first = !this.overlay.svg.dataset.live, old = this.pieces.map((p) => p.print);
     if (first) { this.follow = true; this.framed = 0; this.overlay.svg.dataset.live = "1"; this.hidden.clear(); }
+    // The person's own model waits underneath, to be back at once.
+    if (!this.under) { this.under = this.pieces; this.model.clear(); }
     this.setPaths(null);
     this.fill(u, f, 3 + n * 4, colors, names);
     const lo = new THREE.Vector3(Infinity, Infinity, Infinity), hi = lo.clone().negate();
@@ -354,6 +360,15 @@ export class Viewport {
     return rev;
   }
   private wasNamed = new Set<number>();
+  /** Draws what a suggestion adds and takes away; null takes it off. */
+  showDiff(data: ArrayBuffer | null, c: Compared | null) { this.diff.set(data, c); }
+  /** Points at a place on the model and looks at it from where the camera is. */
+  showPlace(lo: Vec3, hi: Vec3, text: string) {
+    this.diff.show(lo, hi, text);
+    const o = this.model.position, mid = new THREE.Vector3(...lo).add(new THREE.Vector3(...hi)).multiplyScalar(0.5).add(o), r = Math.max(new THREE.Vector3(...lo).distanceTo(new THREE.Vector3(...hi)) / 2, this.across * 0.14);
+    const way = this.camera.position.clone().sub(this.controls.target).normalize(), far = (r / Math.sin((this.camera.fov * Math.PI) / 360)) * 1.5;
+    this.goTo({ at: mid.clone().addScaledVector(way, far).toArray(), to: mid.toArray(), flat: this.flat });
+  }
   /** The agent's pointer, on the piece it works on. */
   setHand(name: string | null, text = "") {
     const i = this.glow?.i ?? this.lastLit, m = this.pieces[i]?.mesh;
@@ -1171,6 +1186,7 @@ export class Viewport {
     const real = this.sizes && this.mode !== "flow" && (this.model.visible || this.plate.group.visible) && this.pieces.length;
     this.overlay.box = real ? [lo.toArray(), hi.toArray()] : null;
     this.overlay.tags = this.marks.visible ? this.refs.map((f) => { const s = this.refSpot(f); return { text: f.name, p: [0, 1, 2].map((k) => (f.plane ? s.pts[6 + k] : s.pts[3 + k]) + this.model.position.getComponent(k)) as Vec3 }; }) : [];
+    this.overlay.tags.push(...this.diff.tags());
     this.overlay.draw(this.project(), this.host.clientWidth - this.inset.right, this.host.clientHeight, (d) => v.set(...d).transformDirection(m).toArray(), this.inset.left);
   }
 
@@ -1179,6 +1195,7 @@ export class Viewport {
     if (mode !== "design") { this.setHandles(null, null, false); this.point(null); }
     this.over.visible = mode === "design" || mode === "stress";
     this.marks.visible = this.spots.visible = this.bit.visible = this.bitOver.visible = mode === "design";
+    this.diff.group.visible = mode === "design";
     this.overlay.points = [];
     this.place();
     this.view("iso");

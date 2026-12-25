@@ -11,6 +11,9 @@ import { MOST } from "@/lib/attach";
 import { ChatBar, ChatStrips } from "./Chats";
 import { Files, FileView } from "./Files";
 import { cap } from "./DesignPanel";
+import { LevelPick } from "./Suggest";
+import { choices } from "@/lib/pointing";
+import type { Level } from "@/lib/suggest";
 import { Icons } from "./icons";
 import { Mine, Words } from "./Words";
 
@@ -32,7 +35,7 @@ const STEPS: Record<string, ReactNode> = { Build: Icons.cube, Draw: Icons.pen, A
 export type Idea = { label: string; ask: string };
 
 /** Waiting for the agent to be free, and the chat it was written in. */
-export type Queued = { chat: string; text: string; files: Attached[] };
+export type Queued = { chat: string; text: string; files: Attached[]; /** What was chosen when it was written: exact, and in a few words. */ about: { tell: string; label: string } | null };
 
 type Props = {
   items: ChatItem[];
@@ -51,6 +54,10 @@ type Props = {
   adding: number;
   /** What is chosen in the view, which goes along with a message. */
   about: string | null; onForget: () => void;
+  /** How much the agent does, and what is chosen as a message is sent. */
+  level: Level; onLevel: (l: Level) => void; chosen: () => Queued["about"];
+  /** The suggestion and the hints, over the message box. */
+  beside: ReactNode;
   onAttach: (l: File[]) => void;
   onShot: () => void;
   skills: Skill[];
@@ -71,7 +78,7 @@ type Props = {
   onHide: () => void;
 };
 
-export function Chat({ items, chat, accounts, prefs, setPrefs, flat, draft, setDraft, onAsk, files, setFiles, adding, about, onForget, onAttach, onShot, skills, onStop, onAccounts, queued: waiting, setQueued, script, onModel, onTurn, say, ideas, onCopy, onHide }: Props) {
+export function Chat({ items, chat, accounts, prefs, setPrefs, flat, draft, setDraft, onAsk, files, setFiles, adding, about, onForget, level, onLevel, chosen, beside, onAttach, onShot, skills, onStop, onAccounts, queued: waiting, setQueued, script, onModel, onTurn, say, ideas, onCopy, onHide }: Props) {
   const box = useRef<HTMLDivElement>(null), inner = useRef<HTMLDivElement>(null), top = useRef(0);
   // Follow what is written, until the person scrolls up to read.
   const [stick, setStickState] = useState(true), held = useRef(true);
@@ -98,9 +105,11 @@ export function Chat({ items, chat, accounts, prefs, setPrefs, flat, draft, setD
   const send = () => {
     if (!some || !ready || adding) return;
     const text = draft.trim() || "Use what I attached.";
-    if (busy || elsewhere) setQueued([...others, { chat: id, text: queued ? `${queued.text}\n${text}` : text, files: [...(queued?.files ?? []), ...files] }]); else onAsk(text, files);
+    if (busy || elsewhere) setQueued([...others, { chat: id, text: queued ? `${queued.text}\n${text}` : text, files: [...(queued?.files ?? []), ...files], about: join(queued?.about ?? null, chosen()) }]); else onAsk(text, files);
     setDraft(""); setFiles([]); setStick(true);
   };
+  /** A message added to one that waits keeps what both spoke of. */
+  const join = (a: Queued["about"], b: Queued["about"]) => (a && b && a.tell !== b.tell ? { tell: `${a.tell}; ${b.tell}`, label: `${a.label} and ${b.label}` } : b ?? a);
   /** Into the box, before anything already written there. */
   const put = (text: string, l: Attached[] = []) => {
     setDraft([text, draft.trim()].filter(Boolean).join("\n"));
@@ -111,6 +120,7 @@ export function Chat({ items, chat, accounts, prefs, setPrefs, flat, draft, setD
   const code = chat?.live?.script ?? chat?.sketching ?? "", tail = busy && chat?.kind ? code.trimEnd().split("\n").slice(-6) : [];
   const lines = code.trimEnd().split("\n").length;
   const last = items.at(-1), asked = items.findLast((i) => i.who === "You");
+  const answers = !chat?.running && ready && last?.who === "Designer" ? choices(last.text ?? "") : [];
   const claude = account?.tool !== "codex";
   const models = account?.models ?? [], picked = models.find((m) => m.id === prefs.model);
   return (
@@ -185,7 +195,7 @@ export function Chat({ items, chat, accounts, prefs, setPrefs, flat, draft, setD
         {items.map((m, i) =>
           m.kind === "step" ? (
             <ToolCallCard key={i} name={m.name!} icon={STEPS[m.name!] ?? Icons.spark} summary={m.summary} status={m.state!} args={m.input} result={m.output} error={m.error} startedAt={m.at} duration={m.took} openOnError={false} maxCodeHeight={260} />
-          ) : m.kind === "error" ? (
+          ) : m.kind === "note" ? <p key={i} className="say-stopped">{m.text}</p> : m.kind === "error" ? (
             /^Stopped\.?$/.test(m.text!) ? <p key={i} className="say-stopped">You stopped the agent.</p>
               : <div key={i} className="say say-error" role="alert"><p>{m.text}</p>{m === last && !chat?.running && asked && ready && <Button size="sm" variant="secondary" icon={Icons.refresh} onClick={() => onAsk(asked.text!, asked.files ?? [])}>Try again</Button>}</div>
           ) : (
@@ -193,6 +203,7 @@ export function Chat({ items, chat, accounts, prefs, setPrefs, flat, draft, setD
               {m.who === "Reviewer" && <span className="say-who">Reviewer</span>}
               {!!m.files?.length && <Files files={m.files} onOpen={setOpen} />}
               {m.who === "You" ? <Mine text={m.text!} /> : <Words text={m.text!} />}
+              {m.about && <small className="say-about">{Icons.pointer}{cap(m.about)}</small>}
               <span className="say-tools">
                 <button aria-label="Copy message" title="Copy" onClick={() => onCopy(m.text!)}>{Icons.copy}</button>
                 {m.who === "You" && <button aria-label="Write this again" title="Edit and send again" onClick={() => put(m.text!, m.files ?? [])}>{Icons.pen}</button>}
@@ -212,7 +223,9 @@ export function Chat({ items, chat, accounts, prefs, setPrefs, flat, draft, setD
       <footer className="chat-foot">
         {!stick && items.length > 0 && <button className="to-end" onClick={() => { setStick(true); box.current?.focus({ preventScroll: true }); }}>{Icons.down}Latest</button>}
         {queued && <div className="queued"><span><b>Next:</b> {queued.text}{queued.files.length > 0 && ` (${queued.files.length} attached)`}</span><button className="link" onClick={() => { put(queued.text, queued.files); setQueued(others); }}>Edit</button><IconButton icon={Icons.close} label="Do not send it" size="sm" onClick={() => setQueued(others)} /></div>}
-        {!busy && !elsewhere && !some && last?.who === "Designer" && ideas.length > 0 && <div className="ideas" role="group" aria-label="Ideas for next">{ideas.map((t) => <button key={t.label} title={t.ask} onClick={() => put(t.ask)}>{t.label}</button>)}</div>}
+        {answers.length > 0 && !some && <div className="ideas" role="group" aria-label="Answers">{answers.map((t) => <button key={t} onClick={() => onAsk(t)}>{t}</button>)}</div>}
+        {beside}
+        {!answers.length && !busy && !elsewhere && !some && last?.who === "Designer" && ideas.length > 0 && <div className="ideas" role="group" aria-label="Ideas for next">{ideas.map((t) => <button key={t.label} title={t.ask} onClick={() => put(t.ask)}>{t.label}</button>)}</div>}
         {accounts && !ready ? (
           <div className="connect">
             <p>Use the Claude or ChatGPT plan you already have. No API key needed.</p>
@@ -236,6 +249,7 @@ export function Chat({ items, chat, accounts, prefs, setPrefs, flat, draft, setD
             <div className="composer-bar">
               <Tooltip content="Attach photos, sketches, PDFs, STL or text"><IconButton icon={Icons.clip} label="Attach files" size="sm" disabled={files.length + adding >= MOST} onClick={() => pick.current?.click()} /></Tooltip>
               <Tooltip content="Attach what you see now"><IconButton icon={Icons.camera} label="Attach a picture of this view" size="sm" disabled={files.length + adding >= MOST} onClick={onShot} /></Tooltip>
+              <LevelPick level={level} onLevel={onLevel} flat={flat} />
               <span />
               {busy && <Tooltip content="Stop the agent"><IconButton icon={Icons.stop} label="Stop the agent" variant={some ? "secondary" : "primary"} onClick={onStop} /></Tooltip>}
               {(!busy || some) && <IconButton icon={Icons.send} label={busy || elsewhere ? "Send when it is done" : "Send"} variant="primary" disabled={!some || !ready || adding > 0} onClick={send} />}

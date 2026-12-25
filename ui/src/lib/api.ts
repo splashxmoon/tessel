@@ -1,6 +1,7 @@
 import type { GoalsPoll } from "./goals";
 import type { Spinner, Spun } from "./motion";
 import type { ExplorePoll } from "./explore";
+import type { Level, Offer } from "./suggest";
 import type { SimId, SimPoll, StressState } from "./sim";
 
 /** The Rust core. In the app it is a direct call; in the browser (development) a local server. */
@@ -103,7 +104,9 @@ export type Account = { id: string; tool: string; label: string; dir: string; re
 export type Attached = { id: string; name: string; kind: "picture" | "mesh" | "pdf" | "text"; about?: string; thumb?: string };
 export type Skill = { name: string; about: string };
 export type ChatItem = {
-  kind: "say" | "step" | "error";
+  kind: "say" | "step" | "error" | "note";
+  /** What was chosen on the model when this was sent, in a few words. */
+  about?: string | null;
   who?: "You" | "Designer" | "Reviewer";
   text?: string; files?: Attached[] | null;
   id?: number; name?: string; summary?: string; input?: string; output?: string; error?: string;
@@ -136,12 +139,15 @@ export type PrinterState = {
 export type SliceSummary = { layers: number; height: number; minutes: number; grams: number; metres: number; kinds: [number, number][] };
 export type Poll = {
   slice: { running: boolean; error: string | null; summary: SliceSummary | null };
-  flow: { running: boolean; progress: number; history: [number, number][]; field: number; report: FlowReport | null; error: string | null; direction: string; /** The parts that turned in the run, and "gpu" when it was a fast preview. */ spinners: Spinner[]; device: string };
+  /** `fits`: it was run on the model on show. */
+  flow: { fits: boolean; running: boolean; progress: number; history: [number, number][]; field: number; report: FlowReport | null; error: string | null; direction: string; /** The parts that turned in the run, and "gpu" when it was a fast preview. */ spinners: Spinner[]; device: string };
   stress: StressState;
   sims: Record<SimId, SimPoll>;
   goals: GoalsPoll;
   chat: {
     /** The chat on show, the one the agent works in, and one with an answer not seen yet. */
+    /** How much the agent may do in this run, whose model came in last, and the suggestion of the chat on show. */
+    level: Level; scriptOf: string; offer: { rev: number; state: Offer["state"]; whole: boolean } | null;
     id: string; title: string; work: { id: string; title: string } | null; news: { id: string; title: string } | null;
     running: boolean; status: string; clock?: string; from: number; items: ChatItem[]; rev: number; script: string | null; draw: { id: number; script: string } | null;
     /** The answer being written, the kind of block it is in, and a drawing's commands so far. */
@@ -164,6 +170,8 @@ export type Prefs = {
   effort: string;
   /** The agent may look things up online, and the skills it should leave alone. */
   web: boolean; skillsOff: string[];
+  /** How much the agent does by itself. */
+  level: Level;
   /** What a kilogram of each material costs. */
   price: Record<string, number>;
 };
@@ -171,5 +179,5 @@ export const DEFAULTS: Prefs = {
   machine: "Bambu Lab A1", material: "PLA",
   slice: { layer: 0.2, walls: 3, infill: 15, shells: 4, supports: false, brim: false, speed: 100 },
   flow: { direction: "+x", speed: 20, fluid: "air", cells: 32, ground: false, passes: 2 },
-  account: "", model: "", effort: "high", review: true, web: true, skillsOff: [], price: {},
+  account: "", model: "", effort: "high", review: true, web: true, skillsOff: [], price: {}, level: "suggest",
 };
