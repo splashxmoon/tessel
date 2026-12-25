@@ -6,14 +6,16 @@ default-members = [".", "app", "dev"]
 name = "tessel"
 version = "0.1.0"
 edition = "2024"
+license = "MIT"
 description = "Lightweight CAD, 3D printing and airflow simulation with AI agents"
 
 [dependencies]
 manifold-rust = { version = "0.19", features = ["parallel"] }
 rhai = { version = "1.27", features = ["sync"] }
 rayon = "1.12"
-serde = { version = "1", features = ["derive"] }
-serde_json = "1"
+serde = { version = "1", features = ["derive", "rc"] }
+# Numbers come back exactly as they were written, so what was saved stays the same.
+serde_json = { version = "1", features = ["float_roundtrip"] }
 png = "0.18"
 # The printer link (bambu.rs)
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }

@@ -26,8 +26,28 @@ pub(crate) const MAX_SOLID: usize = 2_000_000;
 const MAX_LATTICE: usize = 48_000_000;
 /// The most differently cut cells: each takes a matrix of its own.
 const MAX_SHAPES: usize = 250_000;
+/// The mean of x^a y^b z^c up to the fourth power of each, at a + 5 b + 25 c:
+/// what second order cells need.
+pub(crate) type Rich = [f64; 125];
+/// How many cells there may be, and how finely the cut ones are measured.
+#[derive(Clone, Copy)]
+pub(crate) struct Room {
+    pub solid: usize,
+    pub lattice: usize,
+    pub shapes: usize,
+    /// For second order cells: keeps the `Rich` moments, off finer lines.
+    pub rich: bool,
+}
+const PLAIN: Room = Room {
+    solid: MAX_SOLID,
+    lattice: MAX_LATTICE,
+    shapes: MAX_SHAPES,
+    rich: false,
+};
 /// Sub-cells along a cell's side. Odd, so that one is in the middle.
 const SUB: usize = 5;
+/// The same for second order cells, which are larger.
+const FINE_SUB: usize = 9;
 /// A cell with less material than this in it is taken as empty.
 const SLIVER: f64 = 0.01;
 
@@ -156,6 +176,8 @@ pub(crate) struct Cells {
     pub shape: Vec<u32>,
     /// The shapes there are. The first is a whole cell.
     pub moments: Vec<Moments>,
+    /// The same with more powers, for second order cells. Else empty.
+    pub rich: Vec<Rich>,
     pub skin: Vec<Patch>,
     /// How many neighbours are both solid without touching: a gap too
     /// narrow for the cells to keep open.
@@ -272,7 +294,13 @@ fn spots(cell: u32, corners: &[P], normal: P, out: &mut dyn FnMut(Patch)) {
 
 /// What the lines through one cell find: its moments, and which of its sides
 /// (bit 0 to 5: -x, +x, ...) have material against them.
-fn measure(grid: &Grid, l: usize, tris: &[[P; 3]], depth: i32) -> (Moments, u8) {
+fn measure<const SUB: usize>(
+    grid: &Grid,
+    l: usize,
+    tris: &[[P; 3]],
+    depth: i32,
+    rich: bool,
+) -> (Moments, Option<Box<Rich>>, u8) {
     let i = grid.index(l);
     let step = grid.h / SUB as f64;
     let mid: P = std::array::from_fn(|k| grid.line(k, i[k]));
@@ -280,7 +308,7 @@ fn measure(grid: &Grid, l: usize, tris: &[[P; 3]], depth: i32) -> (Moments, u8) 
     let spot = |k: usize, j: usize| mid[k] + (j as f64 - (SUB / 2) as f64) * step;
     // hits[axis][line]: a line along `axis`, numbered by its places along the
     // next axis and the one after.
-    let mut hits: [[Vec<(f64, i32)>; SUB * SUB]; 3] = Default::default();
+    let mut hits: [Vec<Vec<(f64, i32)>>; 3] = std::array::from_fn(|_| vec![Vec::new(); SUB * SUB]);
     for (axis, hits) in hits.iter_mut().enumerate() {
         let (next, last) = ((axis + 1) % 3, (axis + 2) % 3);
         for t in tris {
@@ -319,30 +347,28 @@ fn measure(grid: &Grid, l: usize, tris: &[[P; 3]], depth: i32) -> (Moments, u8) 
             }
         }
     }
-    // The mean of 1, p and p^2 over a stretch, as a share of the cell.
-    let stretch = |k: usize, from: f64, to: f64| -> P {
+    // The mean of 1, p, p^2, p^3 and p^4 over a stretch, as a share of the
+    // cell.
+    let stretch = |k: usize, from: f64, to: f64| -> [f64; 5] {
         let p = |v: f64| ((v - low[k]) * 2.0 / grid.h - 1.0).clamp(-1.0, 1.0);
         let (a, b) = (p(from), p(to));
-        [
-            (b - a) / 2.0,
-            (b * b - a * a) / 4.0,
-            (b * b * b - a * a * a) / 6.0,
-        ]
+        std::array::from_fn(|j| (b.powi(j as i32 + 1) - a.powi(j as i32 + 1)) / (2 * j + 2) as f64)
     };
     let mut moments = [0.0; 27];
+    let mut more = rich.then(|| Box::new([0.0; 125]));
     let mut sides = 0u8;
     for z in 0..SUB {
         for y in 0..SUB {
             for x in 0..SUB {
                 let at = [x, y, z];
                 let here = inside[z][y][x];
-                let whole: [P; 3] = std::array::from_fn(|k| {
+                let whole: [[f64; 5]; 3] = std::array::from_fn(|k| {
                     let from = low[k] + at[k] as f64 * step;
                     stretch(k, from, from + step)
                 });
                 // Along each axis that meets the surface in this sub-cell,
                 // the stretch of the line that is in the material.
-                let mut part: [Option<P>; 3] = [None; 3];
+                let mut part: [Option<[f64; 5]>; 3] = [None; 3];
                 for k in 0..3 {
                     let line = &hits[k][at[(k + 2) % 3] * SUB + at[(k + 1) % 3]];
                     let from = low[k] + at[k] as f64 * step;
@@ -351,11 +377,11 @@ fn measure(grid: &Grid, l: usize, tris: &[[P; 3]], depth: i32) -> (Moments, u8) 
                         continue;
                     }
                     let mut state = here - change(line, from, spot(k, at[k]));
-                    let (mut last, mut sum) = (from, [0.0; 3]);
+                    let (mut last, mut sum) = (from, [0.0; 5]);
                     for (x, w) in own().copied().chain([(from + step, 0)]) {
                         if state != 0 {
                             let s = stretch(k, last, x);
-                            (0..3).for_each(|j| sum[j] += s[j]);
+                            (0..5).for_each(|j| sum[j] += s[j]);
                         }
                         state += w;
                         last = x;
@@ -376,6 +402,13 @@ fn measure(grid: &Grid, l: usize, tris: &[[P; 3]], depth: i32) -> (Moments, u8) 
                 for (m, v) in moments.iter_mut().enumerate() {
                     *v += share * axes[0][m % 3] * axes[1][m / 3 % 3] * axes[2][m / 9];
                 }
+                if let Some(more) = &mut more
+                    && share != 0.0
+                {
+                    for (m, v) in more.iter_mut().enumerate() {
+                        *v += share * axes[0][m % 5] * axes[1][m / 5 % 5] * axes[2][m / 25];
+                    }
+                }
                 if here != 0 {
                     for k in 0..3 {
                         sides |= ((at[k] == 0) as u8) << (2 * k);
@@ -385,7 +418,7 @@ fn measure(grid: &Grid, l: usize, tris: &[[P; 3]], depth: i32) -> (Moments, u8) 
             }
         }
     }
-    (moments, sides)
+    (moments, more, sides)
 }
 
 /// The moments of a whole cell.
@@ -394,10 +427,22 @@ pub(crate) fn whole() -> Moments {
     std::array::from_fn(|m| ONE[m % 3] * ONE[m / 3 % 3] * ONE[m / 9])
 }
 
+/// The same up to the fourth powers.
+pub(crate) fn whole_rich() -> Rich {
+    const ONE: [f64; 5] = [1.0, 0.0, 1.0 / 3.0, 0.0, 0.2];
+    std::array::from_fn(|m| ONE[m % 5] * ONE[m / 5 % 5] * ONE[m / 25])
+}
+
 impl Cells {
     /// `n` cells of size `h` centred on `mid`. Gives nothing if there are too
     /// many cells or shapes; then by how much `h` should grow.
-    fn fill(tris: &[[P; 3]], mid: P, n: [usize; 3], h: f64) -> Result<(Cells, usize), f64> {
+    fn fill(
+        tris: &[[P; 3]],
+        mid: P,
+        n: [usize; 3],
+        h: f64,
+        room: Room,
+    ) -> Result<(Cells, usize), f64> {
         let grid = Grid {
             m: n.map(|n| n + 3),
             h,
@@ -465,22 +510,33 @@ impl Cells {
             .map(|d| if *d != 0 { FULL } else { NONE })
             .collect();
         let groups: Vec<&[(u32, u32, Patch)]> = bits.chunk_by(|a, b| a.0 == b.0).collect();
-        let found: Vec<(u32, Moments, u8)> = groups
+        type Found = (u32, Moments, Option<Box<Rich>>, u8);
+        let found: Vec<Found> = groups
             .par_iter()
             .map(|group| {
                 let mut own: Vec<u32> = group.iter().map(|b| b.1).collect();
                 own.dedup();
                 let near: Vec<[P; 3]> = own.iter().map(|t| tris[*t as usize]).collect();
                 let l = group[0].0 as usize;
-                let (moments, sides) = measure(&grid, l, &near, depth[l] as i32);
-                (l as u32, moments, sides)
+                let deep = depth[l] as i32;
+                let (moments, rich, sides) = if room.rich {
+                    measure::<FINE_SUB>(&grid, l, &near, deep, true)
+                } else {
+                    measure::<SUB>(&grid, l, &near, deep, false)
+                };
+                (l as u32, moments, rich, sides)
             })
             .collect();
         drop(depth);
         let mut moments = vec![whole()];
+        let mut rich = if room.rich {
+            vec![whole_rich()]
+        } else {
+            Vec::new()
+        };
         let mut known: HashMap<[i32; 27], u32> = HashMap::new();
         let mut sides: HashMap<u32, [u8; 2]> = HashMap::new();
-        for ((l, own, touch), group) in found.iter().zip(&groups) {
+        for ((l, own, more, touch), group) in found.iter().zip(&groups) {
             shape[*l as usize] = if own[0] < SLIVER {
                 NONE
             } else if own
@@ -503,23 +559,27 @@ impl Cells {
                 let key = own.map(|v| (v * 1e5).round() as i32);
                 *known.entry(key).or_insert_with(|| {
                     moments.push(*own);
+                    rich.extend(more.as_deref());
                     moments.len() as u32 - 1
                 })
             };
         }
-        if moments.len() > MAX_SHAPES {
-            return Err((moments.len() as f64 / MAX_SHAPES as f64).sqrt().max(1.002));
+        if moments.len() > room.shapes {
+            return Err((moments.len() as f64 / room.shapes as f64)
+                .sqrt()
+                .max(1.002));
         }
         // Nothing may touch the lattice's outermost layers.
         let filled = shape.par_iter().filter(|s| **s != NONE).count();
-        if filled > MAX_SOLID {
-            return Err((filled as f64 / MAX_SOLID as f64).cbrt().max(1.002));
+        if filled > room.solid {
+            return Err((filled as f64 / room.solid as f64).cbrt().max(1.002));
         }
         let mut cells = Cells {
             volume: 0.0,
             grid,
             shape,
             moments,
+            rich,
             skin: Vec::new(),
             glued: 0,
             tris: tris.to_vec(),
@@ -598,6 +658,24 @@ impl Cells {
             patch.cell = best.1?;
         }
         Some(patch)
+    }
+
+    /// The cell of material behind a spot on the surface.
+    pub fn behind(&self, on: P, normal: P) -> Option<u32> {
+        let g = &self.grid;
+        let i: [f64; 3] =
+            std::array::from_fn(|k| ((on[k] - 1e-4 * g.h * normal[k] - g.lo[k]) / g.h).floor());
+        if (0..3).any(|k| i[k] < 0.0 || i[k] >= (g.m[k] - 1) as f64) {
+            return None;
+        }
+        let i = i.map(|v| v as usize);
+        let patch = Patch {
+            cell: ((i[2] * g.m[1] + i[1]) * g.m[0] + i[0]) as u32,
+            at: on.map(|v| v as f32),
+            normal: normal.map(|v| v as f32),
+            area: 0.0,
+        };
+        self.back(patch).map(|p| p.cell)
     }
 
     /// The bits of surface near a place, in quarter-cell pieces. `reach` is
@@ -712,6 +790,16 @@ impl Cells {
     /// nudged until the part's thinnest side is a whole number of them. Then
     /// they are coarsened until they fit.
     pub fn new(mesh: &Mesh, asked: u32, notes: &mut Vec<String>) -> Result<Cells, String> {
+        Cells::within(mesh, asked, PLAIN, notes)
+    }
+
+    /// The same with room for only so many cells.
+    pub fn within(
+        mesh: &Mesh,
+        asked: u32,
+        room: Room,
+        notes: &mut Vec<String>,
+    ) -> Result<Cells, String> {
         if mesh.tris.is_empty() {
             return Err("There is no solid to check.".into());
         }
@@ -748,10 +836,10 @@ impl Cells {
             // A last hundredth of a cell on either side is not worth a cell.
             let n = size.map(|v| ((v / h - 0.018).ceil() as usize).max(1));
             let points = n.iter().map(|n| n + 3).product::<usize>();
-            if points > MAX_LATTICE {
-                h *= (points as f64 / MAX_LATTICE as f64).cbrt().max(1.002);
+            if points > room.lattice {
+                h *= (points as f64 / room.lattice as f64).cbrt().max(1.002);
             } else {
-                match Cells::fill(&tris, mid, n, h) {
+                match Cells::fill(&tris, mid, n, h, room) {
                     Ok(done) => break done,
                     Err(grow) => h *= grow,
                 }
@@ -762,12 +850,12 @@ impl Cells {
         };
         if h > finest * 1.001 {
             notes.push(format!(
-                "The cells were coarsened from {:.0} to {:.0} along the longest side: {} million cells of solid, {} million of solid and air together, or {} thousand cells cut differently by the surface, is the most this check takes on.",
+                "The cells were coarsened from {:.0} to {:.0} along the longest side: {} thousand cells of solid, {} million of solid and air together, or {} thousand cells cut differently by the surface, is the most this check takes on.",
                 longest / finest,
                 longest / h,
-                MAX_SOLID / 1_000_000,
-                MAX_LATTICE / 1_000_000,
-                MAX_SHAPES / 1000
+                room.solid / 1000,
+                room.lattice / 1_000_000,
+                room.shapes / 1000
             ));
         }
         if thinnest < 0.999 * h {

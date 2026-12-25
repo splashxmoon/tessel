@@ -205,10 +205,12 @@ fn curves_come_through(a: &Arc<App>) {
          part(\"stretched\", p.scale(1, 2, 1).move(-60, 0, 0));"
     );
     let m = build_simple(&src).unwrap();
-    let (d, exact) = step::model(&m, "mixed");
-    assert_eq!(exact, [true, false, false]);
+    let (d, whys) = step::model(&m, "mixed");
+    // Cut by a box it stays exact; stretched it can't.
+    assert_eq!((&whys[0], &whys[1]), (&None, &None));
+    assert!(whys[2].as_ref().unwrap().contains("stretched"));
     let text = String::from_utf8_lossy(&d);
-    assert!(text.contains("1 of 3 parts are exact") && text.contains("facets in: cut, stretched"));
+    assert!(text.contains("2 of 3 parts are exact") && text.contains("facets in: stretched ("));
     let read = cadrum::Solid::read_step(&mut &d[..], Default::default()).unwrap();
     assert_eq!(read.len(), 3);
     let want = std::f64::consts::PI * 25.0 * 20.0 * 8.0;
@@ -221,8 +223,8 @@ fn curves_come_through(a: &Arc<App>) {
         assert!((a[k] - lo[k] as f64).abs() < 0.2 && (b[k] - hi[k] as f64).abs() < 0.2);
     }
     let m = build_simple(&format!("import_part({file})")).unwrap();
-    let (d, exact) = step::model(&m, "one");
-    assert!(exact[0] && String::from_utf8_lossy(&d).contains("Faces are exact"));
+    let (d, whys) = step::model(&m, "one");
+    assert!(whys[0].is_none() && String::from_utf8_lossy(&d).contains("Faces are exact"));
 }
 
 fn base64(d: &[u8]) -> String {

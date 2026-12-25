@@ -8,15 +8,20 @@ import { Select } from "@/components/ui/select";
 import { Switch } from "@/components/ui/switch";
 import { TextField } from "@/components/ui/text-field";
 import { Tooltip } from "@/components/ui/tooltip";
-import { call, openUrl, type Fix, type Issue, type Machine, type Material, type Poll, type Prefs, type PrinterState, type PrinterStatus, type Vec3 } from "@/lib/api";
+import { call, openUrl, pickSave, type Fix, type Issue, type Machine, type Material, type Poll, type Prefs, type PrinterState, type Vec3 } from "@/lib/api";
 import { upright, UPRIGHT, type Bed } from "@/lib/plate";
 import type { Lit } from "@/lib/plateview";
 import { PATH_COLORS, PATH_NAMES } from "@/lib/viewport";
+import { cost, kindOf, sameStuff, unusual } from "@/lib/printing";
+import { Kit, Start, Tuning, type Lists } from "./PrintDialogs";
+import { Detail, Filaments, Painting, Pauses, Sheets, Ways } from "./PrintMore";
 import { Icons } from "./icons";
 import { Section } from "./Section";
 import { Slider } from "./Slider";
 
 type Props = {
+  /** The switch between printing and other ways to make it. */
+  head?: React.ReactNode;
   bed: Bed;
   prefs: Prefs;
   setPrefs: (p: Partial<Prefs>) => void;
@@ -26,6 +31,10 @@ type Props = {
   printer: PrinterState | null;
   slicer: string | null;
   layers: number;
+  /** The layer on show, and where it ends above the bed. */
+  layer: number;
+  height: number;
+  unit: "mm" | "in";
   /** The agent is changing the model. */
   locked: boolean;
   light: (l: Lit) => void;
@@ -57,12 +66,32 @@ const USUAL: Record<string, number> = { INR: 1500, JPY: 3000, KRW: 30000, CNY: 8
 const money = (v: number) => new Intl.NumberFormat(undefined, { style: "currency", currency: coin }).format(v);
 
 export function PrintPanel(p: Props) {
-  const { bed, prefs, setPrefs, machines, materials, poll, layers } = p;
+  const { bed, prefs, setPrefs, poll, layers, say } = p;
+  const lists: Lists = bed.lists ?? { machines: p.machines, materials: p.materials, recipes: [], patterns: [["lines", "Lines", "Quick, for most things."]], purge: 0 };
+  const { machines, materials } = lists;
+  const [kit, setKit] = useState(false);
+  // One that was removed, or comes from another computer, gives way to one there is.
+  useEffect(() => {
+    if (!bed.lists) return;
+    const has = (l: { name: string }[], n: string) => (l.some((x) => x.name === n) ? n : l[0].name);
+    const machine = has(machines, prefs.machine), material = has(materials, prefs.material);
+    if (machine !== prefs.machine || material !== prefs.material) setPrefs({ machine, material });
+  }, [bed.lists, prefs.machine, prefs.material]); // eslint-disable-line
   const s = prefs.slice, plate = bed.plate;
   const set = (v: Partial<typeof s>) => setPrefs({ slice: { ...s, ...v } });
   const machine = machines.find((m) => m.name === prefs.machine) ?? machines[0];
   const recipe = RECIPES.find((r) => Object.entries(r.set).every(([k, x]) => s[k as "layer"] === x));
   const done = layers > 0 && !!poll?.slice.summary;
+  const mine = lists.recipes.find((r) => JSON.stringify(Object.entries(r.set).sort()) === JSON.stringify(Object.entries(s).sort()));
+  /** A 3MF with the settings in it, the way the other program wants them. */
+  const saveFor = async (whom: "bambu" | "prusa") => {
+    try {
+      const to = await pickSave(`${bed.tune ? `${bed.tune} test` : bed.sheet ? `plate ${bed.sheet + 1}` : "model"}.3mf`);
+      if (!to) return;
+      await call("print_save", { ...bed.job, path: to, for: whom });
+      say(`Saved ${to.split("/").pop()}`);
+    } catch (e) { say((e as Error).message, true); }
+  };
   const result = useRef<HTMLDivElement>(null);
   useEffect(() => { if (layers) result.current?.scrollIntoView({ block: "nearest", behavior: "smooth" }); }, [layers]);
   const issues = plate?.check.issues ?? [];
@@ -107,15 +136,18 @@ export function PrintPanel(p: Props) {
 
   return (
     <section className="panel side print" aria-label="Print">
+      {p.head}
+      {bed.tune ? <Tuning bed={bed} prefs={prefs} setPrefs={setPrefs} machine={machine} lists={lists} setLists={bed.setLists} poll={poll} done={done} say={say} onSlice={p.onSlice} onStop={p.onStop} onGcode={() => p.onExport("gcode")} onSave={(w) => void saveFor(w)} onAsk={p.onAsk} /> : <>
       <div className="panel-body">
-        <Section id="setup" title="Printer and material" summary={`${prefs.machine}, ${prefs.material}`}>
+        <Section id="setup" title="Printer and material" summary={[prefs.machine, prefs.material, ...bed.extras.more].join(", ")} extra={<Tooltip content="Your own printers, filaments and settings"><IconButton icon={Icons.gear} size="sm" label="Your own printers, filaments and settings" onClick={() => setKit(true)} /></Tooltip>}>
           <div className="print-setup">
             <Select aria-label="Printer" value={prefs.machine} onChange={(v) => setPrefs({ machine: v })}
-              options={machines.map((m) => ({ value: m.name, label: m.name, description: m.bed.join(" × ") + " mm" }))} />
+              options={machines.map((m) => ({ value: m.name, label: m.name, description: `${m.bed.join(" × ")} mm${m.nozzle !== 0.4 ? `, ${m.nozzle} mm nozzle` : ""}` }))} />
             <Select aria-label="Material" value={prefs.material} onChange={(v) => setPrefs({ material: v })}
               options={materials.map((m) => ({ value: m.name, label: m.name, description: ABOUT[m.name] ?? `Nozzle ${m.nozzle}°, bed ${m.bed}°` }))} />
           </div>
-          {machine.bambu && <Bambu {...p} />}
+          <Filaments bed={bed} first={prefs.material} machine={machine} materials={materials} />
+          {machine.bambu && <Bambu {...p} machines={machines} materials={materials} />}
         </Section>
 
         {plate && (
@@ -129,28 +161,28 @@ export function PrintPanel(p: Props) {
         )}
 
         <Section id="bed" title="On the bed">
-          {bed.error ? <p className="note bad" role="alert">{bed.error}</p> : plate ? <OnBed bed={bed} /> : <p className="note">Laying the parts out…</p>}
+          {bed.error ? <p className="note bad" role="alert">{bed.error}</p> : plate ? <><OnBed bed={bed} unit={p.unit} say={say} /><Painting bed={bed} s={s} bambu={machine.bambu} patterns={lists.patterns} /></> : <p className="note">Laying the parts out…</p>}
         </Section>
 
-        <Section id="quality" title="Quality" summary={[recipe?.name ?? "Your own settings", s.supports && "supports", s.brim && "brim"].filter(Boolean).join(", ")}>
+        <Section id="quality" title="Quality" summary={[mine?.name ?? recipe?.name ?? "Your own settings", ...unusual(s, Object.fromEntries(lists.patterns))].join(", ")}>
           <div className="recipes" role="group" aria-label="Quality">{RECIPES.map((r) => <button key={r.name} aria-pressed={r === recipe} onClick={() => set(r.set)}>{r.name}</button>)}</div>
-          <p className="note">{recipe?.about ?? "Your own settings. Pick one above to go back to a known mix."}</p>
+          {lists.recipes.length > 0 && <Select size="sm" aria-label="Your own settings" placeholder="Your own settings" value={mine?.name ?? null} onChange={(v) => setPrefs({ slice: { ...s, ...lists.recipes.find((r) => r.name === v)!.set } })} options={lists.recipes.map((r) => ({ value: r.name, label: r.name }))} />}
+          <p className="note">{mine ? "Settings of your own." : recipe?.about ?? "Your own settings. Pick one above to go back to a known mix."}</p>
           <Switch label="Supports" description="Snap-off props under steep overhangs." placement="end" size="sm" checked={s.supports} onChange={(e) => set({ supports: e.target.checked })} />
+          {s.supports && <div className="recipes two" role="group" aria-label="Kind of supports">{([["normal", "Normal"], ["tree", "Tree"]] as const).map(([v, l]) => <button key={v} aria-pressed={s.support_style === v} onClick={() => set({ support_style: v })}>{l}</button>)}</div>}
           <Switch label="Brim" description="A peel-off rim that holds it down." placement="end" size="sm" checked={s.brim} onChange={(e) => set({ brim: e.target.checked })} />
           <Section id="settings" title="All settings" closed>
-            <div className="group settings">
-              <Setting about="Thin layers look smoother, thick ones print faster."><Slider label="Layer height" unit="mm" value={s.layer} min={0.08} max={0.28} step={0.02} onCommit={(v) => set({ layer: v })} /></Setting>
-              <Setting about="Lines around the outside. More walls add more strength than more infill."><Slider label="Walls" value={s.walls} min={1} max={8} step={1} onCommit={(v) => set({ walls: v })} /></Setting>
-              <Setting about="How full the inside is. 15% is plenty for most things, 100% is solid."><Slider label="Infill" unit="%" value={s.infill} min={0} max={100} step={5} onCommit={(v) => set({ infill: v })} /></Setting>
-              <Setting about="Solid layers on top and underneath. Too few and the infill shows through."><Slider label="Top and bottom layers" value={s.shells} min={1} max={10} step={1} onCommit={(v) => set({ shells: v })} /></Setting>
-              {!machine.bambu && <Setting about="Slower is safer. Outer walls go at half this speed."><Slider label="Speed" unit="mm/s" value={s.speed} min={20} max={200} step={10} onCommit={(v) => set({ speed: v })} /></Setting>}
-            </div>
+            <Detail s={s} set={set} machine={machine} patterns={lists.patterns} />
           </Section>
+          <Pauses bed={bed} bambu={machine.bambu} layer={p.layer} layers={layers} height={p.height} />
+          <button className="link quiet add-link" onClick={() => bed.setTune("flow")}>{Icons.test}Make a tuning print</button>
         </Section>
 
-        {done && <div className="outcome" ref={result}><Result {...p} bambu={machine.bambu} /></div>}
+        {done && <div className="outcome" ref={result}><Result {...p} machines={machines} materials={materials} bambu={machine.bambu} /></div>}
       </div>
-      <Next {...p} machine={machine} done={done} fix={fix} />
+      <Next {...p} materials={materials} machine={machine} done={done} fix={fix} saveFor={saveFor} />
+      </>}
+      <Kit open={kit} close={() => setKit(false)} lists={lists} setLists={bed.setLists} prefs={prefs} setPrefs={setPrefs} say={say} />
     </section>
   );
 }
@@ -182,7 +214,6 @@ const ABOUT: Record<string, string> = {
   ABS: "Heat proof. Needs a closed printer.",
   TPU: "Bends like rubber. Print it slowly.",
 };
-const Setting = ({ about, children }: { about: string; children: React.ReactNode }) => <div>{children}<p className="note small">{about}</p></div>;
 
 // ---- What lies on the bed ----
 
@@ -207,7 +238,8 @@ function Count({ name, value, set }: { name: string; value: number; set: (n: num
   );
 }
 
-function OnBed({ bed }: { bed: Bed }) {
+const sized = (v: number, unit: "mm" | "in") => (unit === "in" ? (v / 25.4).toFixed(2) : v.toFixed(v < 10 ? 1 : 0));
+function OnBed({ bed, unit, say }: { bed: Bed; unit: "mm" | "in"; say: Props["say"] }) {
   const { plate, plan, chosen, setChosen } = bed, several = (plate?.bodies.length ?? 0) > 1;
   // A piece chosen on the bed brings its turning buttons into view.
   const turns = useRef<HTMLDivElement>(null);
@@ -218,6 +250,7 @@ function OnBed({ bed }: { bed: Bed }) {
   const b = plate.bodies[chosen];
   return (
     <>
+      <Sheets bed={bed} />
       <ul className="pieces">
         {plate.bodies.map((x, i) => {
           const n = bed.choice(x.key).copies;
@@ -226,7 +259,7 @@ function OnBed({ bed }: { bed: Bed }) {
               {several && <label title={n ? "Leave it out" : "Print it"}><input type="checkbox" aria-label={`Print ${x.name}`} checked={n > 0} onChange={() => bed.put(x.key, { copies: n ? 0 : 1 })} /></label>}
               <button className="piece" disabled={!several} aria-pressed={several ? i === chosen : undefined} onClick={() => setChosen(i === chosen ? -1 : i)}>
                 <span>{x.colors.slice(0, 3).map((c, k) => <i key={k} className="swatch" style={{ background: rgb(c) }} />)}<b>{x.name}</b></span>
-                <small>{x.size ? x.size.map((v) => v.toFixed(v < 10 ? 1 : 0)).join(" × ") + " mm" : "Left out"}</small>
+                <small>{x.size ? x.size.map((v) => sized(v, unit)).join(" × ") + ` ${unit}` : "Left out"}</small>
               </button>
               {n > 0 && <Count name={x.name} value={n} set={(v) => bed.put(x.key, { copies: v })} />}
             </li>
@@ -235,8 +268,7 @@ function OnBed({ bed }: { bed: Bed }) {
       </ul>
       {b?.size ? (
         <div className="lay" ref={turns}>
-          <Button size="sm" variant="secondary" onClick={() => void bed.lay(chosen, "best")}>Best side down</Button>
-          <Button size="sm" variant={bed.picking ? "primary" : "secondary"} aria-pressed={bed.picking} onClick={() => bed.setPicking(!bed.picking)}>{bed.picking ? "Click the face" : "Pick a face"}</Button>
+          <Ways key={b.key} bed={bed} piece={chosen} say={say} />
           <div className="turn-row">
             <span>Turn 90°</span>
             <span className="turns" role="group" aria-label="Turn by 90 degrees">
@@ -258,8 +290,9 @@ function OnBed({ bed }: { bed: Bed }) {
 
 // ---- What the slice came to ----
 
-function Result({ bed, poll, prefs, setPrefs, bambu }: Props & { bambu: boolean }) {
-  const sum = poll!.slice.summary!, price = prefs.price[prefs.material] ?? USUAL[coin] ?? 20;
+function Result({ bed, poll, prefs, setPrefs, materials, bambu }: Props & { bambu: boolean }) {
+  const sum = poll!.slice.summary!, names = [prefs.material, ...bed.extras.more];
+  const priceOf = (m: string) => prefs.price[m] ?? USUAL[coin] ?? 20, price = priceOf(prefs.material);
   const idle = sum.minutes - sum.kinds.reduce((n, k) => n + k[0], 0);
   const [text, setText] = useState<string | null>(null);
   return (
@@ -267,7 +300,7 @@ function Result({ bed, poll, prefs, setPrefs, bambu }: Props & { bambu: boolean 
       <div className="takes">
         <div><b>{time(sum.minutes)}</b><span>Time</span></div>
         <div><b>{sum.grams.toFixed(sum.grams < 10 ? 1 : 0)} g</b><span>{sum.metres.toFixed(1)} m</span></div>
-        <div><b>{money((sum.grams / 1000) * price)}</b><span>Plastic</span></div>
+        <div><b>{money(cost(sum, (i) => priceOf(names[i] ?? prefs.material)))}</b><span>Plastic</span></div>
       </div>
       <table className="lines">
         <thead><tr><th>Line</th><th>Time</th><th>Plastic</th></tr></thead>
@@ -277,6 +310,11 @@ function Result({ bed, poll, prefs, setPrefs, bambu }: Props & { bambu: boolean 
           {idle >= 1 && <tr><td><i />Moving and cooling</td><td>{time(idle)}</td><td /></tr>}
         </tbody>
       </table>
+      {sum.changes > 0 && <div className="wasted">
+        <p><b>{sum.waste.toFixed(1)} g thrown away</b> on {sum.changes} {sum.changes === 1 ? "change" : "changes"} of filament, {Math.round((sum.waste / Math.max(0.01, sum.grams)) * 100)}% of the plastic.</p>
+        <ul>{sum.tools.map((g, i) => g > 0 && <li key={i}>{i + 1}  {names[i] ?? prefs.material}<span>{g.toFixed(1)} g</span></li>)}</ul>
+      </div>}
+      {sum.notes.map((n) => <p key={n} className="note small">{n}</p>)}
       <label className="price">Price of 1 kg of {prefs.material}
         <span>{coin}<input inputMode="decimal" value={text ?? price} onFocus={(e) => e.target.select()} onChange={(e) => setText(e.target.value)}
           onKeyDown={(e) => { if (e.key === "Enter") e.currentTarget.blur(); }}
@@ -291,18 +329,14 @@ function Result({ bed, poll, prefs, setPrefs, bambu }: Props & { bambu: boolean 
 
 // ---- The one thing to do next ----
 
-function Next({ bed, poll, printer: st, slicer, layers, done, machine, prefs, locked, fix, say, onSlice, onStop, onExport, onOpenInSlicer }: Props & { machine: Machine; done: boolean; fix: (g: Group, act: Fix["act"]) => void }) {
+function Next({ bed, poll, printer: st, slicer, layers, done, machine, prefs, locked, fix, say, materials, saveFor, onSlice, onStop, onExport, onOpenInSlicer }: Props & { machine: Machine; done: boolean; fix: (g: Group, act: Fix["act"]) => void; saveFor: (whom: "bambu" | "prusa") => Promise<void> }) {
   const [asking, setAsking] = useState(false);
-  const [slot, setSlot] = useState<string | null>(null);
   const groups = grouped(bed.plate?.check.issues ?? []), worries = groups.filter((g) => g.level === "warn" || g.level === "stop").length;
   const c = bed.plate?.check, sum = poll?.slice.summary, s = st?.status, own = st?.printer;
   const stop = c?.blocked ? groups.find((g) => g.level === "stop") : undefined;
   const live = !!s?.online, printing = ["preparing", "printing", "paused"].includes(s?.state ?? "");
-  const colours = [...new Map((bed.plate?.bodies ?? []).filter((b) => b.size).flatMap((b) => b.colors).map((k) => [k.join(), k])).values()];
-  const best = match(s, prefs.material, colours[0]), pick = slot ?? best;
-  const tray = s?.ams.find((t) => String(t.slot) === pick);
-  const wrong = tray ? !sameStuff(tray.material, prefs.material) : false;
-  const send = (start: boolean) => call("printer_send", { ...bed.ask, start, slot: pick === "none" ? null : +pick, name: "tessel" }).catch((e) => say(e.message, true));
+  const names = [prefs.material, ...bed.extras.more], sheets = bed.plate?.sheets.length ?? 1;
+  const send = () => call("printer_send", { ...bed.ask, start: false, name: "tessel" }).catch((e) => say(e.message, true));
 
   let main = <Button size="lg" disabled={!bed.plate || locked} onClick={onSlice}>{layers ? "Slice again" : "Slice"}</Button>;
   let line: React.ReactNode = locked ? "The agent is changing the model." : layers ? "Something changed since the last slice." : "Layers, time and plastic. Nothing prints yet.";
@@ -319,7 +353,7 @@ function Next({ bed, poll, printer: st, slicer, layers, done, machine, prefs, lo
     main = <Button size="lg" loading>Slicing</Button>;
     other = <Button size="lg" variant="secondary" onClick={onStop}>Stop</Button>;
   } else if (done && !bed.stale && sum) {
-    const facts = `About ${time(sum.minutes)} and ${sum.grams.toFixed(0)} g.`;
+    const facts = `${sheets > 1 ? `Plate ${bed.sheet + 1} of ${sheets}. ` : ""}About ${time(sum.minutes)} and ${sum.grams.toFixed(0)} g.`;
     if (!machine.bambu) {
       first = "gcode";
       line = `${facts} Copy the file to your printer's card, or open it in your printer's app.`;
@@ -327,7 +361,7 @@ function Next({ bed, poll, printer: st, slicer, layers, done, machine, prefs, lo
     } else if (!slicer) {
       first = "3mf";
       line = <>{facts} Open the file in Bambu Studio to print it. <button className="link" onClick={() => openUrl("https://bambulab.com/en/download/studio")}>Get Bambu Studio</button></>;
-      main = <Button size="lg" icon={Icons.save} onClick={() => onExport("3mf")}>Save for Bambu Studio</Button>;
+      main = <Button size="lg" icon={Icons.save} onClick={() => void saveFor("bambu")}>Save for Bambu Studio</Button>;
     } else if (!live) {
       first = "studio";
       line = `${facts} Finish it in Bambu Studio, or connect your printer above to print from here.`;
@@ -337,7 +371,7 @@ function Next({ bed, poll, printer: st, slicer, layers, done, machine, prefs, lo
       main = <Button size="lg" loading>{st.busy}</Button>;
     } else if (printing) {
       line = `${own?.name || "The printer"} is busy with another print. Send the file now and start it later on the printer.`;
-      main = <Button size="lg" onClick={() => void send(false)}>Send to printer</Button>;
+      main = <Button size="lg" onClick={() => void send()}>Send to printer</Button>;
     } else {
       line = `${facts} Goes to ${own?.name || own?.model}.`;
       main = <Button size="lg" onClick={() => setAsking(true)}>Print</Button>;
@@ -346,8 +380,9 @@ function Next({ bed, poll, printer: st, slicer, layers, done, machine, prefs, lo
   }
   const more: DropdownMenuItem[] = [
     ...(slicer && first !== "studio" ? [{ label: "Open in Bambu Studio", icon: Icons.open, disabled: c?.blocked, onSelect: onOpenInSlicer }] : []),
-    ...(slicer && live && machine.bambu ? [{ label: "Send without printing", description: "Start it later on the printer's screen", icon: Icons.printer, disabled: c?.blocked || !!st?.busy, onSelect: () => void send(false) }] : []),
-    ...(first !== "3mf" ? [{ label: "Save 3MF", description: "Keeps pieces, colours and layout", icon: Icons.save, disabled: c?.blocked, onSelect: () => onExport("3mf") }] : []),
+    ...(slicer && live && machine.bambu ? [{ label: "Send without printing", description: "Start it later on the printer's screen", icon: Icons.printer, disabled: c?.blocked || !!st?.busy, onSelect: () => void send() }] : []),
+    ...(first !== "3mf" ? [{ label: "Save for Bambu Studio or OrcaSlicer", description: "3MF with layout, parts and settings", icon: Icons.save, disabled: c?.blocked, onSelect: () => void saveFor("bambu") }] : []),
+    ...(!machine.bambu ? [{ label: "Save for PrusaSlicer", description: "3MF with layout, parts and settings", icon: Icons.save, disabled: c?.blocked, onSelect: () => void saveFor("prusa") }] : []),
     { label: "Save STL", description: "Just the shape", icon: Icons.save, disabled: c?.blocked, onSelect: () => onExport("stl") },
     ...(!machine.bambu && first !== "gcode" ? [{ label: "Save G-code", description: "Slice it first", icon: Icons.save, disabled: true, onSelect: () => onExport("gcode") }] : []),
   ];
@@ -356,41 +391,19 @@ function Next({ bed, poll, printer: st, slicer, layers, done, machine, prefs, lo
       <p role="status">{line}</p>
       <div>
         {main}{other}
-        <DropdownMenu aria-label="Other ways to print" side="top" align="end" width={250} items={more}
+        <DropdownMenu aria-label="Other ways to print" side="top" align="end" width={280} items={more}
           trigger={({ toggle, triggerProps }) => <IconButton icon={Icons.more} label="Other ways to print" variant="secondary" {...triggerProps} onClick={toggle} />} />
       </div>
-      <AlertDialog open={asking} onOpenChange={setAsking} title="Start this print?" confirmLabel="Start printing"
-        description={`${own?.name || own?.model} will heat up and start by itself. Check that the bed is clear and clean.`}
-        onConfirm={() => { setAsking(false); void send(true); }}>
-        <div className="form">
-          {s?.ams.length ? <Select label="Filament" value={pick} onChange={setSlot}
-            options={[...s.ams.map((t) => ({ value: String(t.slot), label: `Slot ${t.slot + 1}, ${t.material || "empty"}${String(t.slot) === best ? ", closest match" : ""}`, disabled: !t.material, icon: <i className="swatch" style={{ background: t.color || "transparent" }} /> })), { value: "none", label: "External spool" }]} />
-            : <p className="note">Uses the spool that is loaded. Make sure it is {prefs.material}.</p>}
-          {wrong && <p className="note bad" role="alert">That slot holds {tray!.material}, but this is set up for {prefs.material}. Choose another slot, or change the material.</p>}
-          {!!s?.ams.length && !wrong && pick === "none" && <p className="note">No slot holds {prefs.material}, so this uses the spool on the holder. Make sure it is {prefs.material}.</p>}
-          {colours.length > 1 && <p className="note">Your parts have {colours.length} colours. From here they all print in one. For several colours, use Open in Bambu Studio.</p>}
-        </div>
-      </AlertDialog>
+      <Start open={asking} close={() => setAsking(false)} bed={bed} status={s} names={names} materials={materials} printer={own?.name || own?.model || "the printer"} say={say} />
     </footer>
   );
-}
-
-const sameStuff = (a: string, b: string) => a.trim().toLowerCase() === b.trim().toLowerCase();
-/** The AMS slot with the right material and the nearest colour, else the holder. */
-function match(s: PrinterStatus | null | undefined, material: string, colour?: Vec3): string {
-  const far = (hex: string) => {
-    const n = parseInt(hex.slice(1), 16);
-    return colour && Number.isFinite(n) ? Math.hypot(((n >> 16) & 255) - colour[0], ((n >> 8) & 255) - colour[1], (n & 255) - colour[2]) : 0;
-  };
-  const fit = (s?.ams ?? []).filter((t) => sameStuff(t.material, material)).sort((a, b) => far(a.color) - far(b.color));
-  return fit.length ? String(fit[0].slot) : "none";
 }
 
 // ---- The printer itself ----
 
 const BLANK = { name: "", ip: "", serial: "", model: "A1", access_code: "" };
 
-function Bambu({ printer: st, prefs, setPrefs, machines, slicer, say }: Props) {
+function Bambu({ printer: st, prefs, setPrefs, machines, materials, slicer, say }: Props) {
   const [adding, setAdding] = useState(false);
   const [form, setForm] = useState(BLANK);
   const [found, setFound] = useState<(typeof BLANK)[] | null>(null);
@@ -451,8 +464,12 @@ function Bambu({ printer: st, prefs, setPrefs, machines, slicer, say }: Props) {
               <p className="note">{s.percent}%, {time(s.minutes_left)} left{s.layers > 0 && `, layer ${s.layer} of ${s.layers}`}{s.file && <><br />{s.file}</>}</p>
               <div className="row"><Button size="sm" variant="secondary" onClick={() => act(paused ? "resume" : "pause")}>{paused ? "Resume" : "Pause"}</Button><Button size="sm" variant="ghost" onClick={() => setStopping(true)}>Stop print</Button></div>
             </>}
+            {s.nozzle_size > 0 && Math.abs(s.nozzle_size - 0.4) > 0.01 && <p className="note bad" role="alert">It has a {s.nozzle_size} mm nozzle. From here a Bambu printer is set up for 0.4 mm: fit that one, or finish the print in Bambu Studio.</p>}
+            {s.heard > 20 && <p className="note bad" role="status">Not heard from for {s.heard} seconds. What you see here may be old.</p>}
             {s.error && <p className="note bad" role="alert">{s.error}</p>}
             {!!s.ams.length && <ul className="ams" aria-label="Loaded filament">{s.ams.map((t) => <li key={t.slot} data-off={!t.material || undefined}><i className="swatch" style={{ background: t.color || "transparent" }} />{t.slot + 1} {t.material || "Empty"}</li>)}</ul>}
+            {s.spool && <p className="note small">On the spool holder: {s.spool}</p>}
+            {!active && !!s.ams.length && ![...s.ams.map((t) => t.material), s.spool].some((m) => m && sameStuff(m, kindOf(materials, prefs.material))) && <p className="note bad" role="status">No {prefs.material} is loaded. Load it, or choose what is loaded as the material.</p>}
             {st?.busy && <p className="note" role="status">{st.busy}…</p>}
             {st?.error && <p className="note bad" role="alert">{st.error}</p>}
             {st?.made && <p className="note">Bambu's own estimate for what was sent: {time(st.made[0])}, {st.made[1].toFixed(0)} g.</p>}

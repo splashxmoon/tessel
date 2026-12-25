@@ -65,6 +65,10 @@ pub struct File<'a> {
 const DEEPEST: usize = 200;
 
 impl<'a> File<'a> {
+    pub fn size(&self) -> usize {
+        self.data.len()
+    }
+
     pub fn parse(data: &'a [u8], cancel: &AtomicBool) -> Result<File<'a>, String> {
         let mut s = Scan { d: data, i: 0 };
         let mut f = File {

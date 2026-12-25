@@ -4,11 +4,11 @@ import { COMMANDS } from "./commands.ts";
 export const SHOWN: [title: string, groups: string[], buttons: string[]][] = [
   ["Draw", ["Draw"], ["LINE", "PLINE", "CIRCLE", "ARC", "RECTANG", "POLYGON", "ELLIPSE", "SPLINE", "XLINE", "HATCH"]],
   ["Modify", ["Modify"], ["MOVE", "COPY", "ROTATE", "SCALE", "MIRROR", "STRETCH", "TRIM", "EXTEND", "OFFSET", "FILLET", "CHAMFER", "ARRAY", "JOIN", "BREAK", "EXPLODE", "ERASE"]],
-  ["Annotate", ["Annotate", "Tolerances", "Tables"], ["TEXT", "MTEXT", "LEADER", "DIM", "DIMLINEAR", "DIMRADIUS", "DIMTOL", "TOLERANCE"]],
+  ["Annotate", ["Annotate", "Tolerances", "Tables"], ["TEXT", "MTEXT", "LEADER", "DIM", "DIMLINEAR", "DIMRADIUS", "DIMTOL", "TOLERANCE", "AUTODIM"]],
   ["Layers", ["Layers"], ["LAYISO", "LAYOFF", "LAYMCUR", "MATCHPROP"]],
   ["Block", ["Block"], ["BLOCK", "INSERT"]],
   ["Tools", ["Inquiry", "Edit"], ["DIST", "AREA", "QSELECT", "SELECTSIMILAR"]],
-  ["Sheet", ["Sheet", "File", "View", "Settings"], ["LAYOUT", "PLOT"]],
+  ["Sheet", ["Sheet", "File", "View", "Settings"], ["MAKEDRAWING", "LAYOUT", "PLOT"]],
   ["3D", ["Model views", "3D"], ["VIEWBASE", "VIEWSECTION", "EXTRUDE", "REVOLVE"]],
 ];
 /** Commands behind a panel's More button, by group. */

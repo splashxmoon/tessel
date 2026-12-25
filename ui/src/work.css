@@ -1,0 +1,65 @@
+/* Projects: versions, two of them side by side, unsaved work, and what went wrong. */
+.versions-head { display: flex; align-items: center; justify-content: space-between; gap: var(--s-4); margin: var(--s-4) 0; }
+.versions li { display: flex; align-items: center; border-radius: var(--r-3); position: relative; }
+.versions li:hover { background: var(--hover); }
+.versions li:has([aria-current]) { background: var(--soft); }
+.versions li > button:first-child { flex: 1; min-width: 0; }
+.versions li > button:first-child:is(:hover, [aria-current]) { background: none; }
+.versions li > button:first-child:disabled { opacity: 0.6; }
+.versions i { display: block; overflow: hidden; }
+.versions i img { width: 100%; height: 100%; display: block; object-fit: cover; }
+.versions li[data-aside] i { opacity: 0.55; }
+.versions li[data-aside] b { color: var(--aui-muted); }
+.versions small { overflow-wrap: anywhere; }
+.version-note { white-space: pre-wrap; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; color: var(--aui-ink) !important; }
+
+.versus { display: grid; grid-template-columns: 1fr 1fr; gap: var(--s-4) var(--s-5); }
+.versus > * { min-width: 0; }
+.versus > i { display: block; position: relative; aspect-ratio: 4 / 3; max-height: 250px; width: 100%; border-radius: var(--r-3); background: #fff; overflow: hidden; }
+.versus > i img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; }
+.dark .versus > i { background: #f1f1f4; }
+.versus-said { margin: var(--s-6) 0 var(--s-4); padding: 0; list-style: none; display: grid; gap: var(--s-3); max-height: 190px; overflow: auto; }
+.versus-said li { padding-left: 14px; position: relative; overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
+.versus-said li::before { content: ""; position: absolute; left: 0; top: 8px; width: 5px; height: 5px; border-radius: 50%; background: var(--accent); }
+.versus-lines { margin: var(--s-4) 0 0; padding: var(--s-4) var(--s-5); max-height: 220px; overflow: auto; border-radius: var(--r-2); background: var(--soft); font: var(--t-2)/1.5 var(--mono); user-select: text; }
+.versus-lines :is(del, ins) { display: block; text-decoration: none; white-space: pre-wrap; overflow-wrap: anywhere; }
+.versus-lines del { color: var(--bad); }
+.versus-lines ins { color: var(--good); }
+.versus-lines del::before { content: "- "; }
+.versus-lines ins::before { content: "+ "; }
+.versus-key { display: flex; align-items: center; gap: var(--s-6); padding: var(--s-3) var(--s-3) var(--s-3) var(--s-5); font-size: var(--t-2); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.versus-key > span { display: flex; align-items: center; gap: var(--s-3); }
+.versus-key > span::before { content: ""; width: 10px; height: 10px; border-radius: 3px; background: rgb(150 154 164); }
+.versus-key > [data-c="new"]::before { background: rgb(64 178 110); }
+.versus-key > [data-c="gone"]::before { background: rgb(222 88 66); }
+
+.kept { list-style: none; margin: 0; padding: 0; display: grid; gap: var(--s-4); }
+.kept li { display: flex; align-items: center; gap: var(--s-4); }
+.kept i { flex: none; width: 72px; height: 48px; border-radius: var(--r-2); overflow: hidden; background: linear-gradient(var(--page-a), var(--page-b)); }
+.kept img { width: 100%; height: 100%; object-fit: cover; }
+.kept span { flex: 1; min-width: 0; display: grid; }
+.kept b { font-weight: 550; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.kept small { color: var(--aui-muted); font-size: var(--t-2); }
+.kept [data-gone] :is(i, b) { opacity: 0.5; }
+
+.work-bar { max-width: 620px; }
+.work-bar p { min-width: 0; overflow-wrap: anywhere; }
+
+.report { display: block; width: 100%; box-sizing: border-box; height: 300px; resize: vertical; border: 0; border-radius: var(--r-2); padding: var(--s-5); background: var(--soft); color: var(--aui-ink); font: var(--t-2)/1.5 var(--mono); user-select: text; }
+.report:focus-visible { outline: 2px solid var(--aui-focus); outline-offset: -1px; }
+.report-said { margin-right: auto; align-self: center; color: var(--aui-muted); }
+.broken { position: fixed; inset: 0; display: grid; place-items: center; background: linear-gradient(var(--page-a), var(--page-b)); color: var(--aui-ink); }
+
+.cad-mended { padding: var(--s-5); border-radius: var(--r-2); background: var(--soft); overflow-wrap: anywhere; }
+.cad-mended strong { font-weight: 600; }
+.cad-mended ul { margin: var(--s-3) 0 0; padding: 0; list-style: none; display: grid; gap: var(--s-2); }
+.cad-torn .ui-btn, .cad-torn button { margin-top: var(--s-4); }
+.cad-flat { display: grid; grid-template-columns: 1fr 1fr; gap: var(--s-5); }
+.report-note { margin-top: var(--s-4) !important; }
+/* The dot for unsaved changes stays in sight when the name has to give way. */
+:has(> .file-name) { display: flex; align-items: center; min-width: 0; }
+.file-name { flex: 0 1 auto; min-width: 0; }
+.unsaved { flex: none; }
+.work-bar > button, .work-bar > .ui-button { flex: none; }
+.work-bar > * { flex-shrink: 0; }
+.work-bar > p { flex: 1 1 auto; }

@@ -300,3 +300,15 @@ test("dragging joins what it is let go on", real, async () => {
   E.undo(); await E.ready;
   assert.deepEqual(where(E.doc, "line2.start"), [50, 20]);
 });
+
+test("several lines of the part at once each get a name of their own", async () => {
+  const side = (a: P, b: P) => ({ pts: [a, b], shut: false, on: true }), box = [side([0, 0], [9, 0]), side([9, 0], [9, 5]), side([9, 5], [0, 5]), side([0, 5], [0, 0])];
+  const E = new Sketcher(still);
+  E.cuts = [...box, box[0]];
+  await run(E, "INTERSECT");
+  assert.deepEqual(E.doc.geos.map((g) => g.id), ["line1", "line2", "line3", "line4"]);
+  assert.equal(E.doc.rules.length, 4);
+  // Once more brings nothing twice.
+  await run(E, "INTERSECT");
+  assert.equal(E.doc.geos.length, 4);
+});

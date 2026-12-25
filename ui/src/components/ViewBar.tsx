@@ -105,7 +105,7 @@ export function LayerBar({ layers, layer, height, each, setLayer, pieces, setPie
       {!pieces && <>
       <IconButton icon={on ? Icons.pause : Icons.play} label={on ? "Pause" : "Play the print"} size="sm" onClick={() => { if (!on && layer >= layers) setLayer(1); setOn(!on); }} />
       <input type="range" className="range" aria-label="Layer" min={1} max={layers} value={layer} style={{ "--at": `${((layer - 1) / Math.max(1, layers - 1)) * 100}%` } as React.CSSProperties} onChange={(e) => { setOn(false); setLayer(+e.target.value); }} />
-      <span>Layer <b>{layer}</b> of {layers}<i>{(layer * height).toFixed(2)} mm</i>{each && <i title="About how long this layer takes, and its plastic">{each[0] >= 90 ? `${(each[0] / 60).toFixed(1)} min` : `${Math.round(each[0])} s`}, {each[1].toFixed(2)} g</i>}</span>
+      <span>Layer <b>{layer}</b> of {layers}<i>{height.toFixed(2)} mm</i>{each && <i title="About how long this layer takes, and its plastic">{each[0] >= 90 ? `${(each[0] / 60).toFixed(1)} min` : `${Math.round(each[0])} s`}, {each[1].toFixed(2)} g</i>}</span>
       </>}
     </div>
   );
@@ -113,7 +113,7 @@ export function LayerBar({ layers, layer, height, each, setLayer, pieces, setPie
 
 const clock = (s: number) => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, "0")}`;
 /** What the agent is doing this moment, over the model it is doing it to. */
-export function LiveBar({ poll, name, items, onStop }: { poll: Poll; name: string; items: ChatItem[]; onStop: () => void }) {
+export function LiveBar({ poll, name, items, onStop, watching, onWatch }: { /** The agent's model grows in place of the person's. */ watching: boolean; onWatch: ((on: boolean) => void) | null; poll: Poll; name: string; items: ChatItem[]; onStop: () => void }) {
   const [began] = useState(Date.now), [, tick] = useState(0);
   useEffect(() => { const t = setInterval(() => tick((n) => n + 1), 1000); return () => clearInterval(t); }, []);
   const c = poll.chat, step = items.findLast((i) => i.kind === "step" && i.state === "running");
@@ -127,6 +127,7 @@ export function LiveBar({ poll, name, items, onStop }: { poll: Poll; name: strin
       <div><b>{name} · {what}</b>{line && (test ? <div className="bar"><i style={{ width: line }} /></div> : <code key={line}>{line}</code>)}</div>
       {c.live && c.live.row > 0 && <small>line {c.live.row}</small>}
       <time>{clock((Date.now() - began) / 1000)}</time>
+      {onWatch && <button className="link live-watch" onClick={() => onWatch(!watching)}>{watching ? "Back to my model" : "Watch it build"}</button>}
       <IconButton icon={Icons.stop} label="Stop the agent" size="sm" onClick={onStop} />
     </div>
   );

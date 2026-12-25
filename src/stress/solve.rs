@@ -155,7 +155,7 @@ pub(crate) struct Net<'a> {
 }
 
 /// The inverse of a small symmetric matrix, or nothing if it has none.
-fn invert(k: [[f64; 3]; 3]) -> [f64; 9] {
+pub(crate) fn invert(k: [[f64; 3]; 3]) -> [f64; 9] {
     let c = |i: usize, j: usize| {
         let (a, b) = ((i + 1) % 3, (i + 2) % 3);
         let (d, e) = ((j + 1) % 3, (j + 2) % 3);
@@ -660,7 +660,7 @@ impl Blocks {
 
 /// Turn a symmetric matrix into its inverse, in place. A direction it does
 /// nothing in (a block of one corner cannot turn) is left at nothing.
-fn flip(m: &mut [f64], size: usize) {
+pub(crate) fn flip(m: &mut [f64], size: usize) {
     let own: Vec<f64> = (0..size).map(|i| m[i * size + i]).collect();
     let mut row = vec![0.0; size];
     for p in 0..size {

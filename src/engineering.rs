@@ -23,6 +23,19 @@
 //! - The rest at room temperature: suppliers' data sheets (Quickparts,
 //!   Protolabs, AZoM, TIMET, Ensinger, Piedmont Plastics, Matmatch). Cast
 //!   iron, POM and PEEK conductivity and heat capacity were only seen quoted.
+//! - 2024-T3: Aluminum Association typicals. Copper: Aurubis and National
+//!   Bronze, C11000 half hard, yield at 0.5 % stretch. AZ31B-H24: MIL-HDBK-5J,
+//!   sheet, the least it must have. A36: AZoM and SSAB. S355: Ovako, up to
+//!   16 mm. 17-4PH: MIL-HDBK-5J and Ulbrich. Zamak 3: a die caster's table.
+//! - PA66 Zytel 101L, dry. PP, HDPE and PVC: Roechling. PMMA: Plexiglas GS.
+//!   PTFE: Chemours' Teflon handbook, stiffness in bending.
+//! - Filaments added with a make: Bambu Lab's sheets, printed solid, dried and
+//!   annealed. Wood: USDA Wood Handbook, table 5-3a, at 12 % moisture; what it
+//!   takes before it gives is crushing along the grain, and what it tears at
+//!   is bending. Birch plywood: Riga Wood, 18 mm, along the face. MDF: Wood
+//!   Handbook, table 12-1, in bending. G10: Acculam and Isola. Carbon fibre:
+//!   Performance Composites, pressed before pulled.
+//! - The spread of each figure, and its source, is in `materials/sheets.rs`.
 //! - Fatigue strengths are for smooth, polished bars. For a real part divide
 //!   by its surface, size and notches.
 
@@ -46,6 +59,16 @@ pub struct Material {
     /// How it changes as it gets hot, coolest first. Empty if not known.
     pub hot: &'static [Hot],
     pub fatigue: Option<Fatigue>,
+    /// "metal", "plastic", "filament", "wood" or "composite".
+    pub kind: &'static str,
+    /// How much it thins sideways when stretched (Poisson's ratio).
+    pub poisson: Option<f64>,
+    /// The share of its strength it keeps when pulled across its layers; 1
+    /// for anything not built up in layers.
+    pub across: f64,
+    /// Why the strength tests cannot take it, when they cannot: they reckon
+    /// with one stiffness and one strength, the same every way.
+    pub unfit: Option<&'static str>,
 }
 
 /// How a material takes heat, at room temperature.
@@ -194,6 +217,42 @@ impl Material {
         self
     }
 
+    const fn thins(mut self, poisson: f64) -> Material {
+        self.poisson = Some(poisson);
+        self
+    }
+
+    const fn plastic(mut self) -> Material {
+        self.kind = "plastic";
+        self
+    }
+
+    /// Laid down layer by layer. Makers' sheets and tests put the strength
+    /// across the layers anywhere from a third to most of that along them;
+    /// six tenths is taken.
+    const fn filament(mut self) -> Material {
+        self.kind = "filament";
+        self.across = 0.6;
+        self
+    }
+
+    const fn weaker_across(mut self, across: f64) -> Material {
+        self.across = across;
+        self
+    }
+
+    /// Moulded as well as printed: taken as a print, the weaker of the two.
+    const fn layered(mut self) -> Material {
+        self.across = 0.6;
+        self
+    }
+
+    const fn unlike(mut self, kind: &'static str, why: &'static str) -> Material {
+        self.kind = kind;
+        self.unfit = Some(why);
+        self
+    }
+
     const fn tires(mut self, mpa: f64, cycles: f64) -> Material {
         self.fatigue = Some(Fatigue { mpa, cycles });
         self
@@ -223,8 +282,16 @@ const fn m(
         },
         hot: &[],
         fatigue: None,
+        kind: "metal",
+        poisson: None,
+        across: 1.0,
+        unfit: None,
     }
 }
+
+pub(crate) const WOOD: &str = "wood is many times stronger and stiffer along the grain than across it, and the tests take a part as the same every way";
+pub(crate) const PLIES: &str = "it is made of layers and far weaker through them than along them, and the tests take a part as the same every way";
+const RUBBER: &str = "it stretches like rubber, to many times its length, and the tests are for parts that hardly change shape";
 
 pub const MATERIALS: &[Material] = &[
     m(
@@ -238,7 +305,8 @@ pub const MATERIALS: &[Material] = &[
     .heats(167.0, 896.0, 23.6)
     .tears(310.0)
     .hot(ALUMINIUM_6061)
-    .tires(96.5, 5e8),
+    .tires(96.5, 5e8)
+    .thins(0.33),
     m(
         "7075-T6 aluminium",
         &["7075", "7075-t6"],
@@ -250,7 +318,8 @@ pub const MATERIALS: &[Material] = &[
     .heats(130.0, 960.0, 23.6)
     .tears(572.0)
     .hot(ALUMINIUM_7075)
-    .tires(159.0, 5e8),
+    .tires(159.0, 5e8)
+    .thins(0.33),
     m(
         "5052-H32 aluminium",
         &["5052", "5052-h32"],
@@ -261,7 +330,8 @@ pub const MATERIALS: &[Material] = &[
     )
     .heats(138.0, 880.0, 23.8)
     .tears(228.0)
-    .tires(117.0, 5e8),
+    .tires(117.0, 5e8)
+    .thins(0.33),
     m(
         "304 stainless steel",
         &["304", "stainless", "ss304", "a2"],
@@ -272,7 +342,8 @@ pub const MATERIALS: &[Material] = &[
     )
     .heats(16.2, 500.0, 17.3)
     .tears(505.0)
-    .hot(STAINLESS_304),
+    .hot(STAINLESS_304)
+    .thins(0.29),
     m(
         "316 stainless steel",
         &["316", "ss316", "a4"],
@@ -283,7 +354,8 @@ pub const MATERIALS: &[Material] = &[
     )
     .heats(16.3, 500.0, 16.0)
     .tears(550.0)
-    .hot(STAINLESS_316),
+    .hot(STAINLESS_316)
+    .thins(0.29),
     m(
         "1018 steel",
         &["1018", "mild steel", "steel", "s235"],
@@ -294,7 +366,8 @@ pub const MATERIALS: &[Material] = &[
     )
     .heats(51.9, 486.0, 0.0)
     .tears(440.0)
-    .hot(STEEL),
+    .hot(STEEL)
+    .thins(0.29),
     m(
         "4140 steel",
         &["4140", "42crmo4"],
@@ -304,7 +377,8 @@ pub const MATERIALS: &[Material] = &[
         "CNC machining, heat treated",
     )
     .heats(42.6, 473.0, 12.2)
-    .tears(850.0),
+    .tears(850.0)
+    .thins(0.29),
     m(
         "Grey cast iron",
         &["cast iron", "gg25"],
@@ -314,7 +388,8 @@ pub const MATERIALS: &[Material] = &[
         "casting",
     )
     .heats(50.0, 460.0, 10.5)
-    .tears(250.0),
+    .tears(250.0)
+    .thins(0.26),
     m(
         "C360 brass",
         &["brass", "c360"],
@@ -324,7 +399,8 @@ pub const MATERIALS: &[Material] = &[
         "CNC turning",
     )
     .heats(115.0, 380.0, 20.5)
-    .tears(386.0),
+    .tears(386.0)
+    .thins(0.31),
     m(
         "Ti-6Al-4V titanium",
         &["titanium", "ti64", "ti-6al-4v"],
@@ -336,7 +412,8 @@ pub const MATERIALS: &[Material] = &[
     .heats(6.6, 580.0, 9.0)
     .tears(895.0)
     .hot(TITANIUM)
-    .tires(430.0, 1e7),
+    .tires(430.0, 1e7)
+    .thins(0.34),
     m(
         "Inconel 718 nickel alloy",
         &[
@@ -354,7 +431,8 @@ pub const MATERIALS: &[Material] = &[
     .heats(11.4, 435.0, 13.2)
     .tears(1276.0)
     .hot(INCONEL)
-    .tires(621.0, 1e8),
+    .tires(621.0, 1e8)
+    .thins(0.29),
     m(
         "POM (Delrin)",
         &["pom", "delrin", "acetal"],
@@ -364,17 +442,21 @@ pub const MATERIALS: &[Material] = &[
         "CNC machining, injection moulding",
     )
     .heats(0.39, 1400.0, 122.0)
-    .tears(65.0),
+    .tears(65.0)
+    .thins(0.35)
+    .plastic(),
     m(
         "Nylon PA6",
-        &["pa6", "nylon"],
+        &["pa6", "pa", "nylon"],
         1.14,
         2.8,
         70.0,
         "injection moulding, CNC machining",
     )
     .heats(0.0, 0.0, 81.0)
-    .tears(70.0),
+    .tears(70.0)
+    .thins(0.39)
+    .plastic(),
     m(
         "Nylon PA12",
         &["pa12", "sls nylon"],
@@ -383,7 +465,9 @@ pub const MATERIALS: &[Material] = &[
         48.0,
         "SLS / MJF printing",
     )
-    .tears(48.0),
+    .tears(48.0)
+    .thins(0.39)
+    .plastic(),
     m(
         "Polycarbonate",
         &["pc"],
@@ -393,7 +477,9 @@ pub const MATERIALS: &[Material] = &[
         "injection moulding",
     )
     .heats(0.0, 1120.0, 65.0)
-    .tears(62.0),
+    .tears(62.0)
+    .thins(0.37)
+    .plastic(),
     m(
         "ABS",
         &["abs"],
@@ -403,7 +489,10 @@ pub const MATERIALS: &[Material] = &[
         "injection moulding, FDM printing",
     )
     .heats(0.17, 850.0, 90.0)
-    .tears(40.0),
+    .tears(40.0)
+    .thins(0.35)
+    .plastic()
+    .layered(),
     m(
         "PEEK",
         &["peek"],
@@ -413,22 +502,340 @@ pub const MATERIALS: &[Material] = &[
         "CNC machining, injection moulding",
     )
     .heats(0.27, 1100.0, 47.0)
-    .tears(95.0),
+    .tears(95.0)
+    .thins(0.38)
+    .plastic(),
     m("PLA", &["pla"], 1.24, 3.5, 50.0, "FDM printing")
         .heats(0.18, 0.0, 0.0)
-        .tears(50.0),
+        .tears(50.0)
+        .thins(0.36)
+        .filament(),
     m("PETG", &["petg"], 1.27, 2.1, 50.0, "FDM printing")
         .heats(0.20, 1070.0, 66.0)
-        .tears(50.0),
-    m("ASA", &["asa"], 1.07, 2.0, 40.0, "FDM printing").tears(40.0),
+        .tears(50.0)
+        .thins(0.38)
+        .filament(),
+    m("ASA", &["asa"], 1.07, 2.0, 40.0, "FDM printing")
+        .tears(40.0)
+        .thins(0.35)
+        .filament(),
+    m(
+        "2024-T3 aluminium",
+        &["2024", "2024-t3"],
+        2.78,
+        73.1,
+        345.0,
+        "CNC machining, sheet",
+    )
+    .heats(121.0, 875.0, 23.2)
+    .tears(483.0)
+    .tires(138.0, 5e8)
+    .thins(0.33),
+    m(
+        "A36 steel",
+        &["a36", "structural steel"],
+        7.85,
+        200.0,
+        250.0,
+        "plate, sections, welding",
+    )
+    .tears(400.0)
+    .thins(0.26),
+    m(
+        "S355 steel",
+        &["s355", "s355jr", "s355j2"],
+        7.8,
+        210.0,
+        355.0,
+        "plate, sections, welding",
+    )
+    .heats(42.0, 470.0, 12.0)
+    .tears(470.0)
+    .thins(0.30),
+    m(
+        "17-4PH H900 stainless steel",
+        &["17-4", "17-4ph", "17-4 ph", "1.4542"],
+        7.81,
+        196.5,
+        1170.0,
+        "CNC machining, metal printing; aged",
+    )
+    .heats(17.9, 460.0, 10.8)
+    .tears(1310.0)
+    .thins(0.27),
+    m(
+        "C110 copper",
+        &["copper", "c110", "etp copper"],
+        8.9,
+        117.0,
+        250.0,
+        "CNC machining, sheet; half hard",
+    )
+    .heats(391.0, 394.0, 17.6)
+    .tears(290.0)
+    .tires(90.0, 1e8),
+    m(
+        "AZ31B magnesium",
+        &["magnesium", "az31", "az31b"],
+        1.77,
+        44.8,
+        200.0,
+        "sheet, CNC machining",
+    )
+    .heats(76.0, 990.0, 25.0)
+    .tears(269.0)
+    .thins(0.35),
+    m(
+        "Zamak 3 zinc",
+        &["zinc", "zamak", "zamak 3"],
+        6.6,
+        85.5,
+        221.0,
+        "die casting",
+    )
+    .heats(113.0, 419.0, 27.4)
+    .tears(283.0)
+    .thins(0.27),
+    m(
+        "Nylon PA66",
+        &["pa66", "nylon 66"],
+        1.14,
+        3.1,
+        82.0,
+        "injection moulding, CNC machining",
+    )
+    .heats(0.24, 0.0, 100.0)
+    .tears(82.0)
+    .thins(0.37)
+    .plastic(),
+    m(
+        "Polypropylene (PP)",
+        &["pp", "polypropylene"],
+        0.9,
+        1.5,
+        30.0,
+        "injection moulding, sheet",
+    )
+    .heats(0.20, 1700.0, 150.0)
+    .tears(30.0)
+    .plastic(),
+    m(
+        "Polyethylene (HDPE)",
+        &["hdpe", "pe-hd", "polyethylene"],
+        0.95,
+        1.0,
+        25.0,
+        "sheet, injection moulding",
+    )
+    .heats(0.40, 1900.0, 190.0)
+    .tears(25.0)
+    .plastic(),
+    m(
+        "Acrylic (PMMA)",
+        &["pmma", "acrylic", "plexiglas", "perspex"],
+        1.19,
+        3.3,
+        75.0,
+        "laser cutting, sheet",
+    )
+    .heats(0.19, 1470.0, 70.0)
+    .tears(75.0)
+    .thins(0.37)
+    .plastic(),
+    m(
+        "Rigid PVC",
+        &["pvc", "pvc-u"],
+        1.45,
+        3.0,
+        45.0,
+        "sheet, pipe, CNC machining",
+    )
+    .heats(0.20, 0.0, 80.0)
+    .tears(45.0)
+    .plastic(),
+    m(
+        "PTFE (Teflon)",
+        &["ptfe", "teflon"],
+        2.16,
+        0.5,
+        9.0,
+        "CNC machining",
+    )
+    .heats(0.25, 1400.0, 100.0)
+    .tears(31.0)
+    .thins(0.46)
+    .plastic(),
+    m(
+        "PC filament",
+        &["printed pc"],
+        1.2,
+        2.11,
+        62.0,
+        "FDM printing",
+    )
+    .tears(62.0)
+    .filament(),
+    m(
+        "PLA-CF",
+        &["pla cf", "pla-carbon"],
+        1.22,
+        2.79,
+        38.0,
+        "FDM printing",
+    )
+    .tears(38.0)
+    .filament(),
+    m("PETG-CF", &["petg cf"], 1.25, 2.46, 59.0, "FDM printing")
+        .tears(59.0)
+        .filament(),
+    m(
+        "PA6-CF",
+        &["pa6 cf", "nylon-cf", "nylon cf"],
+        1.09,
+        4.43,
+        102.0,
+        "FDM printing",
+    )
+    .tears(102.0)
+    .filament()
+    .weaker_across(0.47),
+    m("TPU 95A", &["tpu"], 1.22, 0.0098, 27.3, "FDM printing")
+        .tears(27.3)
+        .filament()
+        .unlike("filament", RUBBER),
+    m(
+        "Eastern white pine",
+        &["pine", "white pine"],
+        0.39,
+        8.5,
+        33.1,
+        "sawing, CNC routing",
+    )
+    .tears(59.0)
+    .unlike("wood", WOOD),
+    m(
+        "Douglas fir",
+        &["fir"],
+        0.54,
+        13.4,
+        49.9,
+        "sawing, CNC routing",
+    )
+    .tears(85.0)
+    .unlike("wood", WOOD),
+    m("Red oak", &["oak"], 0.71, 12.5, 46.6, "sawing, CNC routing")
+        .tears(99.0)
+        .unlike("wood", WOOD),
+    m(
+        "Birch plywood",
+        &["plywood", "baltic birch"],
+        0.71,
+        8.99,
+        40.8,
+        "laser cutting, CNC routing",
+    )
+    .heats(0.17, 0.0, 0.0)
+    .tears(77.7)
+    .unlike("wood", PLIES),
+    m(
+        "MDF",
+        &["mdf"],
+        0.8,
+        3.59,
+        35.8,
+        "laser cutting, CNC routing",
+    )
+    .tears(35.8)
+    .unlike("wood", PLIES),
+    m(
+        "G10 / FR-4 glass epoxy",
+        &["g10", "fr4", "fr-4", "garolite"],
+        1.85,
+        25.4,
+        276.0,
+        "sheet, CNC routing",
+    )
+    .heats(0.29, 0.0, 13.0)
+    .tears(276.0)
+    .unlike("composite", PLIES),
+    m(
+        "Carbon fibre, 0/90 cloth",
+        &["carbon fibre", "carbon fiber", "cfrp"],
+        1.6,
+        70.0,
+        570.0,
+        "sheet, moulding",
+    )
+    .heats(0.0, 0.0, 2.1)
+    .tears(600.0)
+    .unlike("composite", PLIES),
+    m(
+        "Carbon fibre, all one way",
+        &["ud carbon"],
+        1.6,
+        135.0,
+        1200.0,
+        "sheet, moulding",
+    )
+    .tears(1500.0)
+    .unlike("composite", PLIES),
 ];
 
-/// The material asked for by any of its names.
+/// The material asked for by any of its names: one of those above, or one the
+/// person added (`materials`).
 pub fn material(name: &str) -> Option<&'static Material> {
-    let n = name.trim().to_lowercase();
-    MATERIALS
-        .iter()
-        .find(|m| m.name.to_lowercase() == n || m.also.contains(&n.as_str()))
+    let listed = |name: &str| {
+        let n = name.trim().to_lowercase();
+        MATERIALS
+            .iter()
+            .find(|m| m.name.to_lowercase() == n || m.also.contains(&n.as_str()))
+            .or_else(|| crate::materials::own(&n))
+    };
+    // A filament of the person's own is as strong as the plastic it is.
+    listed(name).or_else(|| {
+        let own = crate::print::materials();
+        listed(own.iter().find(|m| m.own && m.name == name.trim())?.kind)
+    })
+}
+
+/// The names of all of them, the person's own last.
+pub fn names() -> Vec<&'static str> {
+    let own = crate::materials::all_own();
+    MATERIALS.iter().chain(own).map(|m| m.name).collect()
+}
+
+/// Where to look when a name is not in the list: the few most like it, by the
+/// share of letter pairs they have in common, since all of them are too many
+/// to read in an error.
+pub fn meant(name: &str) -> String {
+    let pairs = |s: &str| -> Vec<(char, char)> {
+        let l: Vec<char> = s.to_lowercase().chars().collect();
+        let l = l
+            .windows(2)
+            .filter(|w| w.iter().all(|c| c.is_alphanumeric()));
+        l.map(|w| (w[0], w[1])).collect()
+    };
+    let asked = pairs(name);
+    let like = |s: &str| {
+        let p = pairs(s);
+        let both = p.iter().filter(|x| asked.contains(x)).count();
+        2.0 * both as f64 / (p.len() + asked.len()).max(1) as f64
+    };
+    let own = crate::materials::all_own();
+    let mut near: Vec<(f64, &str)> = (MATERIALS.iter().chain(own))
+        .map(|m| {
+            let names = std::iter::once(&m.name).chain(m.also);
+            (names.map(|n| like(n)).fold(0.0, f64::max), m.name)
+        })
+        .filter(|(l, _)| *l >= 0.4)
+        .collect();
+    near.sort_by(|a, b| b.0.total_cmp(&a.0));
+    let near: Vec<&str> = near.iter().take(3).map(|n| n.1).collect();
+    match &near[..] {
+        [] => "The materials panel lists all there are.".into(),
+        [one] => format!("Did you mean {one}?"),
+        [rest @ .., last] => format!("Did you mean {} or {last}?", rest.join(", ")),
+    }
 }
 
 // ---------------------------------------------------------------- ISO 286
@@ -640,6 +1047,9 @@ mod tests {
         assert_eq!(material("Aluminum").unwrap().density, 2.70);
         assert_eq!(material("delrin").unwrap().name, "POM (Delrin)");
         assert!(material("unobtainium").is_none());
+        assert!(meant("My S355 steel").starts_with("Did you mean S355 steel, "));
+        assert!(meant("6061 T6").starts_with("Did you mean 6061-T6 aluminium"));
+        assert!(meant("zzz").contains("materials panel"));
     }
 
     #[test]

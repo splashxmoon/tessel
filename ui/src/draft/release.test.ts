@@ -55,6 +55,6 @@ test("a stack-up against a worked example", () => {
   assert.throws(() => stack([]), /at least one/);
 });
 test("symbols are drawn and words keep their place", () => {
-  const r = rich({ at: [0, 0], h: 3, rot: 0, text: "4X ⌀6Ⓜ ↧10" }); assert.ok(r.lines.length >= 4 && r.fills.length === 1); assert.deepEqual(r.texts.map((t) => t.text.trim()), ["4X", "6", "M", "10"]);
+  const r = rich({ at: [0, 0], h: 3, rot: 0, text: "4X ⌀6Ⓜ ↧10" }); assert.ok(r.lines.length >= 3 && r.fills.length === 1); assert.deepEqual(r.texts.map((t) => t.text.trim()), ["4X ⌀6", "M", "10"]);
   const right = rich({ at: [0, 0], h: 3, rot: 0, text: "AB", align: 1 }).texts[0]; assert.ok(Math.abs(right.at[0] + richWidth("AB", 3)) < 1e-9);
 });

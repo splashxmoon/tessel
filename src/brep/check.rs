@@ -5,6 +5,7 @@ use crate::import::faults;
 use crate::mesh::Mesh;
 use cadrum::{DVec3, Solid};
 use rayon::prelude::*;
+use std::collections::HashMap;
 
 fn bounds(t: &Triangles) -> (DVec3, DVec3) {
     let start = (DVec3::MAX, DVec3::MIN);
@@ -20,11 +21,16 @@ fn tolerance(s: &Solid) -> f64 {
 }
 
 pub(super) fn check(s: &Solid) -> Result<(), String> {
+    looked(s, tolerance(s)).map(|_| ())
+}
+
+/// Checks it with triangles at least this fine, and hands those on.
+pub(super) fn looked(s: &Solid, fine: f64) -> Result<Triangles, String> {
     let volume = s.volume();
     if !(volume.is_finite() && volume > 1e-12) {
         return Err("it has no volume".into());
     }
-    let tol = tolerance(s);
+    let tol = tolerance(s).min(fine);
     let t = triangles(s, tol)?;
     let f = faults(&Mesh {
         verts: t.verts.iter().map(|p| p.map(|x| x as f32)).collect(),
@@ -35,21 +41,36 @@ pub(super) fn check(s: &Solid) -> Result<(), String> {
     }
     // The triangles stay within `tol` of the surface, so this is all the two
     // volumes can differ by.
-    let of_mesh: f64 = t
-        .tris
-        .iter()
-        .map(|t3| {
-            let [a, b, c] = t3.map(|i| v(t.verts[i as usize]));
-            a.dot(b.cross(c)) / 6.0
-        })
-        .sum();
+    let of_mesh = filled(&t);
     if (of_mesh - volume).abs() > s.area() * tol + volume * 1e-6 {
-        return Err("its volume does not match its surface".into());
+        // Along a curve through very many points it is the engine's sum that
+        // is wrong. Then the triangles, bulged out to the surface, stand.
+        let long = s
+            .iter_edge()
+            .any(|e| e.approximation_segments(COARSE).len() > 24);
+        if !long || (of_mesh - bulged(&t).0).abs() > s.area() * tol * 1.2 {
+            return Err("its volume does not match its surface".into());
+        }
     }
     if crosses_itself(&t, 2.0 * tol) {
         return Err("its surface runs through itself".into());
     }
-    Ok(())
+    Ok(t)
+}
+
+const COARSE: cadrum::Tessellation = cadrum::Tessellation {
+    deflection_linear: 0.05,
+    deflection_angular: 0.1,
+    relative_linear: false,
+};
+
+/// What closed triangles hold.
+pub(super) fn filled(t: &Triangles) -> f64 {
+    let one = |t3: &[u32; 3]| {
+        let [a, b, c] = t3.map(|i| v(t.verts[i as usize]));
+        a.dot(b.cross(c)) / 6.0
+    };
+    t.tris.iter().map(one).sum()
 }
 
 /// Whether `new` stays inside the bounds of the shape it was made from.
@@ -58,6 +79,59 @@ pub(super) fn fits(new: &Solid, old: &Solid) -> Result<bool, String> {
     let ((a, b), (c, d)) = (bounds(&triangles(new, tol)?), bounds(&triangles(old, tol)?));
     let give = DVec3::splat(2.0 * tol);
     Ok(a.cmpge(c - give).all() && b.cmple(d + give).all())
+}
+
+/// What the shape holds, and the area by each triangle, with the triangles
+/// curved the way the true surface looks at their corners. A side of a triangle
+/// that runs along a circle of radius r misses it by l²/8r in its middle, and
+/// the two ends' directions differ by l/r: together that gives the bulge. What
+/// is left out is of the fourth order, a hundredth or less of the flat error.
+pub(super) fn bulged(t: &Triangles) -> (f64, Vec<f64>) {
+    let at = |i: u32| v(t.verts[i as usize]);
+    let sides = |i: usize| {
+        let (c, n) = (t.tris[i], t.looks[i]);
+        [0, 1, 2].map(|k| {
+            let (a, b) = (c[k], c[(k + 1) % 3]);
+            let (m, l) = (n[k], n[(k + 1) % 3]);
+            let high = (at(b) - at(a)).dot(l - m) / 8.0;
+            ((a.min(b), a.max(b)), (m + l).normalize_or_zero(), high)
+        })
+    };
+    // Where two faces meet, the side has to bulge out of both alike.
+    let mut met: HashMap<(u32, u32), Vec<(DVec3, f64)>> = HashMap::new();
+    for i in 0..t.tris.len() {
+        for (key, n, high) in sides(i) {
+            met.entry(key).or_default().push((n, high));
+        }
+    }
+    let bulge = |key: &(u32, u32)| match met[key].as_slice() {
+        [(n, h), (m, k)] => {
+            let c = n.dot(*m);
+            if c.abs() > 0.99 {
+                return *n * ((h + k * c.signum()) / 2.0);
+            }
+            let d = 1.0 - c * c;
+            *n * ((h - k * c) / d) + *m * ((k - h * c) / d)
+        }
+        l => l.first().map_or(DVec3::ZERO, |(n, h)| *n * *h),
+    };
+    let mut volume = 0.0;
+    let mut areas = Vec::with_capacity(t.tris.len());
+    for i in 0..t.tris.len() {
+        let [a, b, c] = t.tris[i].map(at);
+        let n = (b - a).cross(c - a);
+        let all = sides(i);
+        // Below a curved patch: a third of the bulge of its three sides.
+        let deep: f64 = all.iter().map(|(k, ..)| bulge(k).dot(n)).sum();
+        volume += a.dot(b.cross(c)) / 6.0 + deep / 6.0;
+        let [p, q, r] =
+            [(0, a, b), (1, b, c), (2, c, a)].map(|(k, x, y)| (x + y) / 2.0 + bulge(&all[k].0));
+        let size = |a: DVec3, b: DVec3, c: DVec3| (b - a).cross(c - a).length() / 2.0;
+        let one = n.length() / 2.0;
+        let four = size(a, p, r) + size(p, b, q) + size(r, q, c) + size(p, q, r);
+        areas.push(four + (four - one) / 3.0);
+    }
+    (volume, areas)
 }
 
 struct Node {
@@ -177,7 +251,38 @@ mod tests {
             .iter()
             .flat_map(|q| [[q[0], q[1], q[2]], [q[0], q[2], q[3]]])
             .collect();
-        Triangles { verts, tris }
+        Triangles {
+            verts,
+            of: vec![0; 12],
+            looks: vec![[DVec3::ZERO; 3]; 12],
+            tris,
+        }
+    }
+
+    #[test]
+    fn bulged_triangles_give_the_formulas_for_round_shapes() {
+        let pi = std::f64::consts::PI;
+        // Volume and area of a sphere, a cylinder and a torus (Pappus).
+        for (s, volume, area) in [
+            (Solid::sphere(10.0), 4000.0 * pi / 3.0, 400.0 * pi),
+            (
+                Solid::cylinder(5.0, DVec3::Z * 20.0),
+                500.0 * pi,
+                250.0 * pi,
+            ),
+            (
+                Solid::torus(10.0, 3.0, DVec3::Z),
+                180.0 * pi * pi,
+                120.0 * pi * pi,
+            ),
+        ] {
+            let t = triangles(&s, 0.05).unwrap();
+            let (v, a) = bulged(&t);
+            let a: f64 = a.iter().sum();
+            assert!((v / volume - 1.0).abs() < 5e-4, "{v} for {volume}");
+            assert!((a / area - 1.0).abs() < 5e-4, "{a} for {area}");
+            assert!((filled(&t) / volume - 1.0).abs() > 2e-3, "flat is worse");
+        }
     }
 
     #[test]

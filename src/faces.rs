@@ -9,6 +9,8 @@ use manifold_rust::types::{Error, MeshGL64, OpType};
 use std::collections::HashMap;
 use std::f64::consts::PI;
 
+#[path = "heal.rs"]
+pub mod heal;
 #[path = "reshape.rs"]
 pub mod reshape;
 
@@ -161,11 +163,24 @@ impl Skin {
                 flat.join(l, r);
             }
         }
-        let (patch, n) = flat.numbered();
-        let mut sum = vec![Vec3::new(0.0, 0.0, 0.0); n];
-        for (i, p) in patch.iter().enumerate() {
-            sum[*p as usize] += raw[i];
+        let sums = |flat: &mut Groups| {
+            let (patch, n) = flat.numbered();
+            let mut sum = vec![Vec3::new(0.0, 0.0, 0.0); n];
+            for (i, p) in patch.iter().enumerate() {
+                sum[*p as usize] += raw[i];
+            }
+            (patch, n, sum)
+        };
+        let (patch, _, sum) = sums(&mut flat);
+        // Two needles side by side can cut a flat face in two; as wholes the
+        // halves show that they lie in one plane.
+        for &(_, _, l, r) in &pairs {
+            let (p, q) = (patch[l] as usize, patch[r] as usize);
+            if p != q && dot(unit(sum[p]), unit(sum[q])) > 0.999_999 {
+                flat.join(l, r);
+            }
         }
+        let (patch, n, sum) = sums(&mut flat);
         let area: Vec<f64> = sum.iter().map(|v| size(*v)).collect();
         let dir: Vec<Vec3> = sum.iter().map(|v| unit(*v)).collect();
         // Patches that only bend gently into their neighbours make up a curve,
@@ -258,7 +273,7 @@ impl Skin {
     }
 
     /// The face nearest a point, looking the way it was seen when picked.
-    fn face_at(&self, p: Vec3, n: Vec3) -> Result<u32, String> {
+    pub fn face_at(&self, p: Vec3, n: Vec3) -> Result<u32, String> {
         let mut best = (f64::MAX, 0);
         for (i, t) in self.tris.iter().enumerate() {
             if dot(self.normal[i], n) < 0.7 {
@@ -467,16 +482,8 @@ fn drift(s: &Skin, face: u32, on: &[bool], d: f64) -> HashMap<usize, Vec3> {
         .collect()
 }
 
-/// Pull a face out by `d`, or press it in when `d` is below zero.
-pub fn push_face(m: &Manifold, p: Vec3, n: Vec3, d: f64) -> Result<Manifold, String> {
-    if d == 0.0 {
-        return Ok(m.clone());
-    }
-    let s = Skin::of(m);
-    let face = s.face_at(p, unit(n))?;
-    let on = s.moving(face);
-    let go = drift(&s, face, &on, d);
-    // The slab between the face and where it goes, joined on or cut away.
+/// The slab between some faces and where they go.
+fn slab(s: &Skin, on: &[bool], go: &HashMap<usize, Vec3>, d: f64) -> Result<Manifold, String> {
     let mut index: HashMap<usize, usize> = HashMap::new();
     let (mut from, mut to) = (Vec::new(), Vec::new());
     let mut tris = Vec::new();
@@ -527,7 +534,40 @@ pub fn push_face(m: &Manifold, p: Vec3, n: Vec3, d: f64) -> Result<Manifold, Str
         all.iter_mut().for_each(|t| t.swap(0, 1));
     }
     from.append(&mut to);
-    let slab = made(&from, &all)?;
+    made(&from, &all)
+}
+
+/// Pull a face out by `d`, or press it in when `d` is below zero.
+pub fn push_face(m: &Manifold, p: Vec3, n: Vec3, d: f64) -> Result<Manifold, String> {
+    pushed(m, p, n, d).map_err(|e| {
+        if e.starts_with("there is no") {
+            return e;
+        }
+        let sign = d.signum();
+        instead(m, e, d.abs(), sign, |v| pushed(m, p, n, v * sign).is_ok())
+    })
+}
+/// An error with a value that would do, when the shape is small enough to look for one.
+fn instead(m: &Manifold, e: String, failed: f64, sign: f64, works: impl Fn(f64) -> bool) -> String {
+    let most = if m.num_tri() > 6000 {
+        None
+    } else {
+        heal::most(failed, works)
+    };
+    match most {
+        Some(v) => format!("{e}. {} mm works", short(v * sign)),
+        None => e,
+    }
+}
+fn pushed(m: &Manifold, p: Vec3, n: Vec3, d: f64) -> Result<Manifold, String> {
+    if d == 0.0 {
+        return Ok(m.clone());
+    }
+    let s = Skin::of(m);
+    let face = s.face_at(p, unit(n))?;
+    let on = s.moving(face);
+    let go = drift(&s, face, &on, d);
+    let slab = slab(&s, &on, &go, d)?;
     let op = if d > 0.0 {
         OpType::Add
     } else {
@@ -556,6 +596,14 @@ struct Step {
 
 /// Round (`round`) or bevel the edges that pass these points.
 pub fn soften(m: &Manifold, points: &[Vec3], r: f64, round: bool) -> Result<Manifold, String> {
+    softened(m, points, r, round).map_err(|e| {
+        if e.starts_with("there is no") || e.starts_with("choose") || e.starts_with("this shape") {
+            return e;
+        }
+        instead(m, e, r, 1.0, |v| softened(m, points, v, round).is_ok())
+    })
+}
+fn softened(m: &Manifold, points: &[Vec3], r: f64, round: bool) -> Result<Manifold, String> {
     let s = Skin::of(m);
     let mut picked: Vec<u32> = Vec::new();
     for p in points {
@@ -576,6 +624,7 @@ pub fn soften(m: &Manifold, points: &[Vec3], r: f64, round: bool) -> Result<Mani
             .filter(|e| picked.contains(&e.chain) && s.convex(e) == convex)
             .map(|e| step(&s, e))
             .collect();
+        let steps = aligned(steps);
         for run in runs(&steps) {
             let tube = tube(&s, &steps, &run, r, round, convex)?;
             if convex { &mut cut } else { &mut fill }.push(tube);
@@ -613,6 +662,47 @@ fn step(s: &Skin, e: &Edge) -> Step {
         faces: [s.face[e.left], s.face[e.right]],
         half: dot(along[0], along[1]).clamp(-1.0, 1.0).acos() / 2.0,
     }
+}
+
+/// Turns steps that meet the same way round, one's end at the next one's start.
+/// Otherwise a run breaks between them, and at an inside bend that leaves a
+/// thin spike standing.
+fn aligned(mut steps: Vec<Step>) -> Vec<Step> {
+    let mut at: HashMap<usize, Vec<usize>> = HashMap::new();
+    for (i, s) in steps.iter().enumerate() {
+        at.entry(s.from).or_default().push(i);
+        at.entry(s.to).or_default().push(i);
+    }
+    let mut seen = vec![false; steps.len()];
+    for i in 0..steps.len() {
+        if seen[i] {
+            continue;
+        }
+        seen[i] = true;
+        let mut todo = vec![i];
+        while let Some(i) = todo.pop() {
+            for v in [steps[i].from, steps[i].to] {
+                let here = &at[&v];
+                for &j in here {
+                    let straight = dot(steps[i].dir, steps[j].dir).abs() > 0.86;
+                    if seen[j] || !(here.len() == 2 || straight) {
+                        continue;
+                    }
+                    seen[j] = true;
+                    if (steps[i].to == v) == (steps[j].to == v) {
+                        let s = &mut steps[j];
+                        std::mem::swap(&mut s.from, &mut s.to);
+                        s.dir *= -1.0;
+                        s.out.swap(0, 1);
+                        s.along.swap(0, 1);
+                        s.faces.swap(0, 1);
+                    }
+                    todo.push(j);
+                }
+            }
+        }
+    }
+    steps
 }
 
 /// Orders the picked steps into runs: through a corner when just two of them
@@ -928,6 +1018,10 @@ pub struct Drill {
     pub sink: Option<f64>,
 }
 pub fn drill(m: &Manifold, p: Vec3, n: Vec3, k: &Drill) -> Result<Manifold, String> {
+    drilled(m, p, n, k).map(|d| d.0)
+}
+/// Also tells how far above the face the drill started.
+pub fn drilled(m: &Manifold, p: Vec3, n: Vec3, k: &Drill) -> Result<(Manifold, f64), String> {
     let s = Skin::of(m);
     let face = s.face_at(p, unit(n))?;
     let wide = k.bore.map_or(k.d, |b| b.0).max(k.sink.unwrap_or(k.d));
@@ -965,5 +1059,5 @@ pub fn drill(m: &Manifold, p: Vec3, n: Vec3, k: &Drill) -> Result<Manifold, Stri
     if m.volume() - out.volume() < 1e-3 {
         note(format!("the hole at {} takes nothing away", place(p)));
     }
-    Ok(out)
+    Ok((out, up))
 }

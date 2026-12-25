@@ -7,6 +7,7 @@ import * as G from "./geom.ts";
 import type { Ent, P, Shape } from "./geom.ts";
 import { helvetica } from "./glyphs.ts";
 import { NO_DASH } from "./paint.ts";
+import type { Logo } from "./template.ts";
 
 const deg = (r: number) => (r * 180) / Math.PI, rad = (d: number) => (d * Math.PI) / 180;
 const n6 = (n: number) => (Math.abs(n) < 1e-9 ? "0.0" : Number(n.toFixed(6)).toString()).replace(/^(-?\d+)$/, "$1.0");
@@ -60,7 +61,9 @@ export function writeDxf(whole: Doc): string {
   // Names must differ whatever their capitals.
   const names = (l: string[], as = (n: string) => n) => { const used = new Set<string>(), m = new Map<string, string>(); for (const n of l) { let s = safe(as(n)), i = 1; while (used.has(s.toUpperCase())) s = `${safe(as(n))}_${i++}`; used.add(s.toUpperCase()); m.set(n, s); } return (n: string) => m.get(n) ?? safe(n); };
   const L = names(doc.layers.map((l) => l.name)), B = names(Object.keys(doc.blocks), (n) => doc.blocks[n].view?.title ?? n), D = names(Object.keys(doc.dims)), used = new Set(Object.values(doc.dims).map((d) => HEADS[d.head]).filter(Boolean));
-  const rec: Record<string, string> = {}; for (const n of [MODEL, PAPER, ...used, ...Object.keys(doc.blocks)]) rec[n] = next();
+  const rec: Record<string, string> = {}; const sheets = doc.sheets ?? [], papers = sheets.length > 1 ? [PAPER, ...sheets.slice(1).map((_, i) => `${PAPER}${i}`)] : [PAPER], layouts: Record<string, string> = {}; for (const n of [MODEL, ...papers, ...used, ...Object.keys(doc.blocks)]) rec[n] = next(); for (const n of [MODEL, ...papers]) layouts[n] = next();
+  // The frames of views stay off the paper, as AutoCAD users have them.
+  let vports = "Viewports"; while (doc.layers.some((l) => l.name.toLowerCase() === vports.toLowerCase())) vports += "_";
   const dims: { name: string; rec: string; e: Extract<Ent, { t: "dim" }> }[] = [], signs: { name: string; rec: string; e: Ent }[] = [], handles = new Map<number, string>(), bunch = new Map<number, string>();
 
   // Entities first, into their own lists, since dimensions add blocks as they go.
@@ -125,11 +128,11 @@ export function writeDxf(whole: Doc): string {
   };
   const main = into(() => ents.forEach((e) => put(e, rec[MODEL])));
   const inner = Object.entries(doc.blocks).map(([n, k]) => ({ n, base: k.base, out: into(() => real(k.ents).forEach((e) => put(e, rec[n]))) }));
-  const paper = into(() => {
-    const s = doc.sheets?.[0]; if (!s) return; const f = frame(s, doc), sheet: Ent = { id: -1, layer: "0", color: null, ltype: null, lw: null, t: "point", at: [0, 0] }, [W, H] = size(s);
-    [{ x: 0, y: 0, w: W, h: H, at: [W / 2, H / 2] as P, k: 1 }, ...s.ports].forEach((v, i) => { g(0, "VIEWPORT", 5, next(), 330, rec[PAPER], 100, "AcDbEntity", 67, 1, 8, "0", 100, "AcDbViewport"); pt([v.x + v.w / 2, v.y + v.h / 2]); g(40, n6(v.w), 41, n6(v.h), 68, i + 1, 69, i + 1, 12, n6(v.at[0]), 22, n6(v.at[1]), 13, "0.0", 23, "0.0", 14, "10.0", 24, "10.0", 15, "10.0", 25, "10.0", 16, "0.0", 26, "0.0", 36, "1.0", 17, "0.0", 27, "0.0", 37, "0.0", 42, "50.0", 43, "0.0", 44, "0.0", 45, n6(v.h / v.k), 50, "0.0", 51, "0.0", 72, 1000, 90, 32864, 281, 0); });
-    const at = (x: Shape, lw: number | null) => put({ ...sheet, ...x, lw } as Ent, rec[PAPER], true); f.thick.forEach((l) => at({ t: "pline", pts: l.slice(0, -1), bulge: [], closed: true }, 0.5)); f.thin.forEach((l) => at({ t: "line", a: l[0], b: l[1] }, null)); f.words.forEach((w) => at({ t: "text", at: w.at, h: w.h, rot: 0, text: w.text }, null));
-  });
+  const onPaper = sheets.map((s, n) => into(() => {
+    const own = rec[papers[n]], f = frame(s, doc), sheet: Ent = { id: -1, layer: "0", color: null, ltype: null, lw: null, t: "point", at: [0, 0] }, [W, H] = size(s);
+    [{ x: 0, y: 0, w: W, h: H, at: [W / 2, H / 2] as P, k: 1 }, ...s.ports].forEach((v, i) => { g(0, "VIEWPORT", 5, next(), 330, own, 100, "AcDbEntity", 67, 1, 8, i ? vports : "0", 100, "AcDbViewport"); pt([v.x + v.w / 2, v.y + v.h / 2]); g(40, n6(v.w), 41, n6(v.h), 68, i + 1, 69, i + 1, 12, n6(v.at[0]), 22, n6(v.at[1]), 13, "0.0", 23, "0.0", 14, "10.0", 24, "10.0", 15, "10.0", 25, "10.0", 16, "0.0", 26, "0.0", 36, "1.0", 17, "0.0", 27, "0.0", 37, "0.0", 42, "50.0", 43, "0.0", 44, "0.0", 45, n6(v.h / v.k), 50, "0.0", 51, "0.0", 72, 1000, 90, 32864, 281, 0); });
+    const at = (x: Shape, lw: number | null) => put({ ...sheet, ...x, lw } as Ent, own, true); f.thick.forEach((l) => at({ t: "pline", pts: l, bulge: [], closed: false }, 0.5)); f.thin.forEach((l) => at(l.length > 2 ? { t: "pline", pts: l, bulge: [], closed: false } : { t: "line", a: l[0], b: l[1] }, null)); f.words.forEach((w) => at({ t: "text", at: w.at, h: w.h, rot: w.rot, text: w.text, just: w.align === 0.5 ? "C" : w.align === 1 ? "R" : "L" }, null));
+  }));
   const marks = signs.map((d) => ({ ...d, out: into(() => { const like = { ...d.e, t: "point", at: [0, 0] } as unknown as Ent; for (const x of G.draw(d.e, doc.blocks, 0.01, doc)) { for (const l of x.lines) if (l.length > 1) put({ ...like, t: "pline", pts: l, bulge: [], closed: false } as unknown as Ent, d.rec); for (const f of x.fills) put({ ...like, t: "hatch", loops: [f], pattern: "SOLID", scale: 1, angle: 0 } as unknown as Ent, d.rec); for (const w of G.wordsOf(x)) put({ ...like, t: "text", at: w.at, h: w.h, rot: w.rot, text: w.text, just: w.align === 0.5 ? "C" : w.align === 1 ? "R" : "L" } as unknown as Ent, d.rec); } }) }));
   const drawn = dims.map((d) => ({ ...d, out: into(() => { const x = G.drawDim(d.e, doc.dims[d.e.style ?? "Standard"]), like = { ...d.e, t: "point" } as unknown as Ent; for (const l of x.lines) for (let i = 1; i < l.length; i++) put({ ...like, t: "line", a: l[i - 1], b: l[i] } as Ent, d.rec); for (const f of x.fills) if (f.length === 3) { g(0, "SOLID", 5, next(), 330, d.rec, 100, "AcDbEntity", 8, L(d.e.layer), 100, "AcDbTrace"); [f[0], f[1], f[2], f[2]].forEach((p, i) => pt(p, 10 + i)); } for (const w of G.wordsOf(x)) put({ ...like, t: "text", at: w.at, h: w.h, rot: w.rot, text: w.text, just: w.align === 0.5 ? "C" : w.align === 1 ? "R" : "L" } as Ent, d.rec); }) }));
   const groups = new Map<number, string[]>(); for (const e of ents) if (e.grp && handles.has(e.id)) { const l = groups.get(e.grp); if (l) l.push(handles.get(e.id)!); else groups.set(e.grp, [handles.get(e.id)!]); }
@@ -139,22 +142,29 @@ export function writeDxf(whole: Doc): string {
     const w = b[2] - b[0], h = b[3] - b[1];
     table("VPORT", 1, (t) => { row("VPORT", t, "AcDbViewportTableRecord", "*Active"); g(10, "0.0", 20, "0.0", 11, "1.0", 21, "1.0", 12, n6((b[0] + b[2]) / 2), 22, n6((b[1] + b[3]) / 2), 13, "0.0", 23, "0.0", 14, "10.0", 24, "10.0", 15, "10.0", 25, "10.0", 16, "0.0", 26, "0.0", 36, "1.0", 17, "0.0", 27, "0.0", 37, "0.0", 40, n6(Math.max(h, w / 1.6, 1e-3) * 1.1), 41, "1.6", 42, "50.0", 43, "0.0", 44, "0.0", 50, "0.0", 51, "0.0", 71, 0, 72, 1000, 73, 1, 74, 3, 75, 0, 76, 0, 77, 0, 78, 0); });
     const lts = Object.entries(LTYPES).filter(([n]) => n !== "Continuous"); table("LTYPE", lts.length + 3, (t) => { for (const n of ["ByBlock", "ByLayer", "Continuous"]) { row("LTYPE", t, "AcDbLinetypeTableRecord", n); g(3, "", 72, 65, 73, 0, 40, "0.0"); } for (const [n, d] of lts) { row("LTYPE", t, "AcDbLinetypeTableRecord", n.toUpperCase()); g(3, n, 72, 65, 73, d.length, 40, n6(d.reduce((x, y) => x + y, 0))); d.forEach((x, i) => g(49, n6(i % 2 ? -x : x), 74, 0)); } });
-    const names0 = doc.layers.some((l) => l.name === "0") ? doc.layers : [blank().layers[0], ...doc.layers]; table("LAYER", names0.length, (t) => { for (const l of names0) { row("LAYER", t, "AcDbLayerTableRecord", L(l.name), (l.frozen ? 1 : 0) + (l.locked ? 4 : 0)); g(62, (l.on ? 1 : -1) * toAci(l.color), 420, ld(l.color), 6, l.ltype === "Continuous" ? "Continuous" : l.ltype.toUpperCase()); if (l.noplot) g(290, 0); g(370, weight(l.lw)); } });
+    const names0 = doc.layers.some((l) => l.name === "0") ? doc.layers : [blank().layers[0], ...doc.layers]; table("LAYER", names0.length + (sheets.length ? 1 : 0), (t) => { if (sheets.length) { row("LAYER", t, "AcDbLayerTableRecord", vports); g(62, 8, 6, "Continuous", 290, 0, 370, 13); } for (const l of names0) { row("LAYER", t, "AcDbLayerTableRecord", L(l.name), (l.frozen ? 1 : 0) + (l.locked ? 4 : 0)); g(62, (l.on ? 1 : -1) * toAci(l.color), 420, ld(l.color), 6, l.ltype === "Continuous" ? "Continuous" : l.ltype.toUpperCase()); if (l.noplot) g(290, 0); g(370, weight(l.lw)); } });
     table("STYLE", 1, (t) => { row("STYLE", t, "AcDbTextStyleTableRecord", "Standard"); g(40, "0.0", 41, "1.0", 50, "0.0", 71, 0, 42, "2.5", 3, "arial.ttf", 4, ""); });
     table("VIEW", 0, () => {}); table("UCS", 0, () => {}); table("APPID", 1, (t) => { row("APPID", t, "AcDbRegAppTableRecord", "ACAD"); });
     table("DIMSTYLE", Object.keys(doc.dims).length, (t) => { for (const [n, d] of Object.entries(doc.dims)) { row("DIMSTYLE", t, "AcDbDimStyleTableRecord", D(n)); g(3, plain(d.pre || d.post ? `${d.pre}<>${d.post}` : ""), 40, n6(d.all), 41, n6(d.arrow), 42, n6(d.gap), 44, n6(d.past), 140, n6(d.h), 141, "2.5", 144, n6(d.times), 147, n6(d.h * 0.45), 47, n6(d.up), 48, n6(d.low), 71, d.tol === "equal" || d.tol === "apart" ? 1 : 0, 72, d.tol === "limits" ? 1 : 0, 73, 0, 74, 0, 77, d.over ? 1 : 0, 78, d.zeros ? 0 : 8, 79, d.zeros ? 0 : 2, 179, d.aprec, 271, d.prec, 272, Math.max(d.prec, 2), 277, { decimal: 2, fraction: 5, feet: 4 }[d.kind], 278, 46); if (HEADS[d.head]) g(342, rec[HEADS[d.head]]); } });
-    const records = [MODEL, PAPER, ...used, ...Object.keys(doc.blocks)]; table("BLOCK_RECORD", records.length + dims.length + signs.length, (t) => { for (const n of records) g(0, "BLOCK_RECORD", 5, rec[n], 330, t, 100, "AcDbSymbolTableRecord", 100, "AcDbBlockTableRecord", 2, doc.blocks[n] ? B(n) : n); for (const d of [...dims, ...signs]) g(0, "BLOCK_RECORD", 5, d.rec, 330, t, 100, "AcDbSymbolTableRecord", 100, "AcDbBlockTableRecord", 2, d.name); });
+    const records = [MODEL, ...papers, ...used, ...Object.keys(doc.blocks)]; table("BLOCK_RECORD", records.length + dims.length + signs.length, (t) => { for (const n of records) g(0, "BLOCK_RECORD", 5, rec[n], 330, t, 100, "AcDbSymbolTableRecord", 100, "AcDbBlockTableRecord", 2, doc.blocks[n] ? B(n) : n, ...(layouts[n] ? [340, layouts[n]] : [])); for (const d of [...dims, ...signs]) g(0, "BLOCK_RECORD", 5, d.rec, 330, t, 100, "AcDbSymbolTableRecord", 100, "AcDbBlockTableRecord", 2, d.name); });
   });
   const blocks = into(() => {
-    const block = (name: string, owner: string, base: P, out: string[], flags = 0) => { g(0, "BLOCK", 5, next(), 330, owner, 100, "AcDbEntity"); if (name === PAPER) g(67, 1); g(8, "0", 100, "AcDbBlockBegin", 2, name, 70, flags); pt(base); g(3, name, 1, ""); for (const x of out) o.push(x); g(0, "ENDBLK", 5, next(), 330, owner, 100, "AcDbEntity"); if (name === PAPER) g(67, 1); g(8, "0", 100, "AcDbBlockEnd"); };
-    block(MODEL, rec[MODEL], [0, 0], []); block(PAPER, rec[PAPER], [0, 0], []);
+    const block = (name: string, owner: string, base: P, out: string[], flags = 0) => { g(0, "BLOCK", 5, next(), 330, owner, 100, "AcDbEntity"); if (papers.includes(name)) g(67, 1); g(8, "0", 100, "AcDbBlockBegin", 2, name, 70, flags); pt(base); g(3, name, 1, ""); for (const x of out) o.push(x); g(0, "ENDBLK", 5, next(), 330, owner, 100, "AcDbEntity"); if (papers.includes(name)) g(67, 1); g(8, "0", 100, "AcDbBlockEnd"); };
+    block(MODEL, rec[MODEL], [0, 0], []); papers.forEach((n, i) => block(n, rec[n], [0, 0], i ? onPaper[i] : []));
     for (const n of used) block(n, rec[n], [0, 0], into(() => { const like = { id: -1, layer: "0", color: null, ltype: null, lw: null }, line = (a: P, c: P) => put({ ...like, t: "line", a, b: c } as Ent, rec[n]); if (n === "_OPEN30") { line([-1, 0.268], [0, 0]); line([0, 0], [-1, -0.268]); line([0, 0], [-1, 0]); } if (n === "_ARCHTICK") line([-0.5, -0.5], [0.5, 0.5]); if (n === "_DOT") put({ ...like, t: "circle", c: [0, 0], r: 0.25 } as Ent, rec[n]); }));
     for (const x of inner) block(B(x.n), rec[x.n], x.base, x.out, doc.blocks[x.n].ents.some((e) => e.t === "text" && e.tag) ? 2 : 0); for (const d of [...drawn, ...marks]) block(d.name, d.rec, [0, 0], d.out, 1);
   });
-  const objects = into(() => { const root = next(), gs = next(), l = [...groups].map(([k, ids], i) => ({ h: bunch.get(k)!, name: `*A${i + 1}`, ids })); g(0, "DICTIONARY", 5, root, 330, 0, 100, "AcDbDictionary", 281, 1, 3, "ACAD_GROUP", 350, gs, 0, "DICTIONARY", 5, gs, 330, root, 100, "AcDbDictionary", 281, 1); for (const x of l) g(3, x.name, 350, x.h); for (const x of l) { g(0, "GROUP", 5, x.h, 330, gs, 100, "AcDbGroup", 300, "", 70, 1, 71, 1); x.ids.forEach((i) => g(340, i)); } });
+  const objects = into(() => { const root = next(), gs = next(), ls = next(), l = [...groups].map(([k, ids], i) => ({ h: bunch.get(k)!, name: `*A${i + 1}`, ids })); g(0, "DICTIONARY", 5, root, 330, 0, 100, "AcDbDictionary", 281, 1, 3, "ACAD_GROUP", 350, gs, 3, "ACAD_LAYOUT", 350, ls, 0, "DICTIONARY", 5, gs, 330, root, 100, "AcDbDictionary", 281, 1); for (const x of l) g(3, x.name, 350, x.h); for (const x of l) { g(0, "GROUP", 5, x.h, 330, gs, 100, "AcDbGroup", 300, "", 70, 1, 71, 1); x.ids.forEach((i) => g(340, i)); }
+    // One layout for the drawing and one for each sheet, on paper of its true size, printed 1:1.
+    const said = names(["Model", ...(sheets.length ? sheets.map((_, i) => String(i)) : ["Layout1"])], (n) => sheets[+n]?.name ?? n), tabs = [["Model", MODEL] as const, ...(sheets.length ? sheets.map((_, i) => [String(i), papers[i]] as const) : [["Layout1", PAPER] as const])]; g(0, "DICTIONARY", 5, ls, 330, root, 100, "AcDbDictionary", 281, 1); for (const [n, p] of tabs) g(3, said(n), 350, layouts[p]);
+    tabs.forEach(([n, p], i) => {
+      const s = i ? sheets[i - 1] : undefined, [W, H] = s ? size(s) : [297, 210], inch = !!s && /^(Letter|Legal|Tabloid|AN|AR)/.test(s.paper), iso = !!s && /^A\d$/.test(s.paper), z = (v: number) => (inch ? v / 25.4 : v).toFixed(2), name = s ? `${iso ? "ISO_full_bleed_" : ""}${s.paper.replace(/ /g, "_")}_(${z(W)}_x_${z(H)}_${inch ? "Inches" : "MM"})` : "";
+      g(0, "LAYOUT", 5, layouts[p], 330, ls, 100, "AcDbPlotSettings", 1, "", 2, "none_device", 4, name, 6, "", 40, "0.0", 41, "0.0", 42, "0.0", 43, "0.0", 44, n6(W), 45, n6(H), 46, "0.0", 47, "0.0", 48, "0.0", 49, "0.0", 140, "0.0", 141, "0.0", 142, "1.0", 143, "1.0", 70, i ? 688 : 1712, 72, inch ? 0 : 1, 73, 0, 74, i ? 5 : 0, 7, "", 75, 16, 147, "1.0", 148, "0.0", 149, "0.0");
+      g(100, "AcDbLayout", 1, said(n), 70, 1, 71, i, 10, "0.0", 20, "0.0", 11, n6(W), 21, n6(H), 12, "0.0", 22, "0.0", 32, "0.0", 14, "0.0", 24, "0.0", 34, "0.0", 15, n6(W), 25, n6(H), 35, "0.0", 146, "0.0", 13, "0.0", 23, "0.0", 33, "0.0", 16, "1.0", 26, "0.0", 36, "0.0", 17, "0.0", 27, "1.0", 37, "0.0", 76, 0, 330, rec[p]);
+    }); });
 
-  g(999, "Drawn in Tessel", 0, "SECTION", 2, "HEADER", 9, "$ACADVER", 1, "AC1018", 9, "$DWGCODEPAGE", 3, "ANSI_1252", 9, "$HANDSEED", 5, (hand + 1).toString(16).toUpperCase(), 9, "$INSUNITS", 70, UNIT_NO[doc.units.unit], 9, "$MEASUREMENT", 70, UNIT_NO[doc.units.unit] < 3 ? 0 : 1, 9, "$LTSCALE", 40, n6(doc.ltscale), 9, "$PDMODE", 70, doc.ptype, 9, "$PDSIZE", 40, n6(doc.psize), 9, "$CLAYER", 8, L(doc.layer), 9, "$DIMSTYLE", 2, D(doc.dim), 9, "$LUNITS", 70, { decimal: 2, fraction: 5, feet: 4 }[doc.units.kind], 9, "$LUPREC", 70, doc.units.prec);
-  g(9, "$EXTMIN"); pt([b[0], b[1]]); g(9, "$EXTMAX"); pt([b[2], b[3]]); g(0, "ENDSEC", 0, "SECTION", 2, "CLASSES", 0, "ENDSEC", 0, "SECTION", 2, "TABLES"); const add = (l: string[]) => { for (const x of l) o.push(x); }; add(tables); g(0, "ENDSEC", 0, "SECTION", 2, "BLOCKS"); add(blocks); g(0, "ENDSEC", 0, "SECTION", 2, "ENTITIES"); add(main); add(paper); g(0, "ENDSEC", 0, "SECTION", 2, "OBJECTS"); add(objects); g(0, "ENDSEC");
+  g(999, "Drawn in Tessel", 0, "SECTION", 2, "HEADER", 9, "$ACADVER", 1, "AC1018", 9, "$DWGCODEPAGE", 3, "ANSI_1252", 9, "$HANDSEED", 5, (hand + 1).toString(16).toUpperCase(), 9, "$INSUNITS", 70, UNIT_NO[doc.units.unit], 9, "$MEASUREMENT", 70, UNIT_NO[doc.units.unit] < 3 ? 0 : 1, 9, "$LTSCALE", 40, n6(doc.ltscale), 9, "$PSLTSCALE", 70, 0, 9, "$PDMODE", 70, doc.ptype, 9, "$PDSIZE", 40, n6(doc.psize), 9, "$CLAYER", 8, L(doc.layer), 9, "$DIMSTYLE", 2, D(doc.dim), 9, "$LUNITS", 70, { decimal: 2, fraction: 5, feet: 4 }[doc.units.kind], 9, "$LUPREC", 70, doc.units.prec);
+  g(9, "$EXTMIN"); pt([b[0], b[1]]); g(9, "$EXTMAX"); pt([b[2], b[3]]); g(0, "ENDSEC", 0, "SECTION", 2, "CLASSES", 0, "ENDSEC", 0, "SECTION", 2, "TABLES"); const add = (l: string[]) => { for (const x of l) o.push(x); }; add(tables); g(0, "ENDSEC", 0, "SECTION", 2, "BLOCKS"); add(blocks); g(0, "ENDSEC", 0, "SECTION", 2, "ENTITIES"); add(main); if (onPaper[0]) add(onPaper[0]); g(0, "ENDSEC", 0, "SECTION", 2, "OBJECTS"); add(objects); g(0, "ENDSEC");
   for (let i = 0; i < own.length; i += 240) g(999, `TESSEL:${own.slice(i, i + 240)}`);
   g(0, "EOF");
   return o.join("\n") + "\n";
@@ -301,13 +311,32 @@ export function readDxf(src: string): { doc: Doc; skipped: string[] } {
 
 // ---- PDF ----
 
-export type PlotAs = { paper: string; portrait: boolean; scale: number; mono: boolean; title: string; /** Only this part of the drawing. */ window?: G.Box; /** These sheets instead, a page each. */ sheets?: number[] };
+export type PlotAs = { paper: string; portrait: boolean; scale: number; mono: boolean; title: string; /** Only this part of the drawing. */ window?: G.Box; /** These sheets instead, a page each. */ sheets?: number[]; /** Outlines for what Helvetica does not have. */ letters?: Letters };
+/** Letters of size 1: how far each moves the next one, and its outline. */
+export type Letters = Record<string, { w: number; lines: P[][] }>;
+/** What a PDF's Helvetica has beyond Latin-1, and the byte for each. */
+const WIN: Record<string, number> = { "€": 128, "‚": 130, "ƒ": 131, "„": 132, "…": 133, "†": 134, "‡": 135, "‰": 137, "Š": 138, "‹": 139, "Œ": 140, "Ž": 142, "‘": 145, "’": 146, "“": 147, "”": 148, "•": 149, "–": 150, "—": 151, "™": 153, "š": 154, "›": 155, "œ": 156, "ž": 158, "Ÿ": 159 };
+const inWin = (c: string) => { const n = c.codePointAt(0)!; return (n >= 32 && n < 127) || (n >= 160 && n < 256) || !!WIN[c]; }, tidy = (t: string) => t.replace(/⌀/g, "Ø").replace(/[⌒\x00-\x1f]/g, "").replace(/\u2212/g, "-").replace(/[\u2002-\u200a\u202f]/g, " ").normalize("NFC");
+/** The letters a printout needs from a font: none for western European words. */
+export function strangers(doc: Doc, o: PlotAs): string { const odd = new Set<string>(); plot(doc, o, odd); return [...odd].join(""); }
 /** A vector PDF, each character one byte. `scale` is paper over real size; 0 fits the page. */
 export function writePdf(doc: Doc, o: PlotAs): { pdf: string; scale: number; pages: number } {
+  const odd = new Set<string>(), r = plot(doc, o, odd); if (odd.size) throw new Error(`"${[...odd].join("")}" cannot be printed without a font that has it.`); return r;
+}
+function plot(doc: Doc, o: PlotAs, odd: Set<string>): { pdf: string; scale: number; pages: number } {
   const mm = 72 / 25.4, f = (n: number) => n.toFixed(3), layers = new Map(doc.layers.map((l) => [l.name, l])), base = doc.layers[0], real = UNIT_MM[doc.units?.unit ?? "mm"];
   const shown = doc.ents.filter((e) => { const l = layers.get(e.layer); return !l || (l.on && !l.frozen && !l.noplot); }), pages: { W: number; H: number; body: string }[] = [], sheets = (o.sheets ?? []).map((i) => doc.sheets[i]).filter(Boolean); if (!shown.length && !sheets.length) throw new Error("There is nothing to print.");
-  const ansi = (t: string) => [...t.replace(/⌀/g, "Ø").replace(/⌒/g, "")].map((c) => { const n = c.charCodeAt(0); return n > 255 ? "?" : "()\\".includes(c) ? `\\${c}` : c; }).join(""), ink = (c: string, fill: boolean) => { const v = rgb(c), dark = o.mono || Math.min(...v) > 200 ? [0, 0, 0] : v; return `${dark.map((n) => (n / 255).toFixed(3)).join(" ")} ${fill ? "rg" : "RG"}`; };
-  const words = (s: string[], t: string, p: P, size: number, rot: number) => s.push(`BT /F1 ${f(size)} Tf ${f(Math.cos(rot))} ${f(Math.sin(rot))} ${f(-Math.sin(rot))} ${f(Math.cos(rot))} ${f(p[0])} ${f(p[1])} Tm (${ansi(t)}) Tj ET`);
+  const ansi = (t: string) => [...t].map((c) => { const n = WIN[c] ?? c.charCodeAt(0); return n > 126 ? String.fromCharCode(n) : "()\\".includes(c) ? `\\${c}` : c; }).join(""), images: Logo[] = [], ink = (c: string, fill: boolean) => { const v = rgb(c), dark = o.mono || Math.min(...v) > 200 ? [0, 0, 0] : v; return `${dark.map((n) => (n / 255).toFixed(3)).join(" ")} ${fill ? "rg" : "RG"}`; };
+  /** Words cut where they pass from Helvetica to outlines and back. */
+  const runs = (t: string) => tidy(t).match(/[\s\S]/gu)?.reduce<{ own: boolean; t: string }[]>((l, c) => { const own = !inWin(c), last = l.at(-1); if (own && !o.letters?.[c]) odd.add(c); if (last?.own === own) last.t += c; else l.push({ own, t: c }); return l; }, []) ?? [];
+  const wide1 = (r: { own: boolean; t: string }) => (r.own ? [...r.t].reduce((n, c) => n + (o.letters?.[c]?.w ?? 1), 0) : helvetica(r.t)), span = (t: string) => runs(t).reduce((n, r) => n + wide1(r), 0);
+  const words = (s: string[], t: string, p: P, size: number, rot: number) => {
+    let x = 0; const c = Math.cos(rot), d = Math.sin(rot), at = (x: number, y: number): P => [p[0] + (x * c - y * d) * size, p[1] + (x * d + y * c) * size];
+    for (const r of runs(t)) {
+      if (!r.own) { const q = at(x, 0); s.push(`BT /F1 ${f(size)} Tf ${f(c)} ${f(d)} ${f(-d)} ${f(c)} ${f(q[0])} ${f(q[1])} Tm (${ansi(r.t)}) Tj ET`); x += wide1(r); continue; }
+      for (const k of r.t) { const g = o.letters?.[k]; if (g?.lines.length) s.push(`${g.lines.map((l) => `${line(l, (q) => at(x + q[0], q[1]))} h`).join(" ")} f`); x += g?.w ?? 1; }
+    }
+  };
   const line = (l: P[], X: (p: P) => P) => l.map((p, i) => { const q = X(p); return `${f(q[0])} ${f(q[1])} ${i ? "l" : "m"}`; }).join(" ");
   /** The drawing through X, with k paper mm for each unit; `see` is the part in view. */
   const paint = (s: string[], X: (p: P) => P, k: number, see: G.Box) => {
@@ -320,7 +349,7 @@ export function writePdf(doc: Doc, o: PlotAs): { pdf: string; scale: number; pag
         s.push(ink(c, false), ink(c, true), `${f((d.ent.lw ?? l.lw) * mm)} w [${dash.map((n) => f(Math.max(0.1, n * size))).join(" ")}] 0 d`);
         for (const x of d.lines) if (x.length > 1) s.push(`${line(x, X)} S`);
         if (d.fills.length) s.push(`${d.fills.map((x) => `${line(x, X)} h`).join(" ")} f*`);
-        for (const t of G.wordsOf(d)) { const z = (t.h * k * mm) / 0.72; t.text.split("\n").forEach((row, i) => { const w = helvetica(ansi(row).replace(/\\(.)/g, "$1")) * z, p = G.add(X(t.at), G.go(G.spin([0, 0], t.rot), [-w * (t.align ?? 0), -i * t.h * 1.5 * k * mm])); words(s, row, p, z, t.rot); }); }
+        for (const t of G.wordsOf(d)) { const z = (t.h * k * mm) / 0.72; t.text.split("\n").forEach((row, i) => { const w = span(row) * z, p = G.add(X(t.at), G.go(G.spin([0, 0], t.rot), [-w * (t.align ?? 0), -i * t.h * 1.5 * k * mm])); words(s, row, p, z, t.rot); }); }
       }
     }
   };
@@ -328,7 +357,8 @@ export function writePdf(doc: Doc, o: PlotAs): { pdf: string; scale: number; pag
   for (const sheet of sheets) {
     const [W, H] = size(sheet), s = ["1 J 1 j"], fr = frame(sheet, doc), X = (p: P): P => G.mul(p, mm);
     for (const v of sheet.ports) { const b = portBox(v), a = v.w / 2 / v.k, c = v.h / 2 / v.k; s.push(`q ${f(b[0] * mm)} ${f(b[1] * mm)} ${f(v.w * mm)} ${f(v.h * mm)} re W n`); paint(s, (p) => G.mul(toPaper(v, p), mm), v.k, [v.at[0] - a, v.at[1] - c, v.at[0] + a, v.at[1] + c]); s.push("Q"); }
-    s.push("0 0 0 rg 0 0 0 RG [] 0 d", `${f(0.5 * mm)} w`, ...fr.thick.map((l) => `${line(l, X)} S`), `${f(0.25 * mm)} w`, ...fr.thin.map((l) => `${line(l, X)} S`)); fr.words.forEach((t) => words(s, t.text, X(t.at), (t.h * mm) / 0.72, 0));
+    s.push("0 0 0 rg 0 0 0 RG [] 0 d", `${f(0.5 * mm)} w`, ...fr.thick.map((l) => `${line(l, X)} S`), `${f(0.25 * mm)} w`, ...fr.thin.map((l) => `${line(l, X)} S`)); fr.words.forEach((t) => words(s, t.text, X(t.at), (t.h * mm) / 0.72, t.rot));
+    for (const q of fr.images) { let n = images.findIndex((l) => l.jpeg === q.logo.jpeg); if (n < 0) n = images.push(q.logo) - 1; s.push(`q ${f(q.w * mm)} 0 0 ${f(q.h * mm)} ${f(q.at[0] * mm)} ${f(q.at[1] * mm)} cm /Im${n + 1} Do Q`); }
     pages.push({ W, H, body: s.join("\n") }); used = (sheet.ports[0]?.k ?? real) / real;
   }
   if (!sheets.length) {
@@ -337,7 +367,7 @@ export function writePdf(doc: Doc, o: PlotAs): { pdf: string; scale: number; pag
     const s = ["1 J 1 j"], X = (p: P): P => [(W / 2 + (p[0] - (b[0] + b[2]) / 2) * k) * mm, ((H + foot) / 2 + (p[1] - (b[1] + b[3]) / 2) * k) * mm]; if (o.window) { const [p, q] = [X([b[0], b[1]]), X([b[2], b[3]])]; s.push(`q ${f(p[0])} ${f(p[1])} ${f(q[0] - p[0])} ${f(q[1] - p[1])} re W n`); } paint(s, X, k, b); if (o.window) s.push("Q");
     used = k / real; s.push("0 0 0 rg"); words(s, `${o.title}   Scale ${sayScale(used)}   ${o.paper}   ${doc.units?.unit ?? "mm"}`, [m * mm, 5 * mm], 8, 0); pages.push({ W, H, body: s.join("\n") });
   }
-  const objs = ["<< /Type /Catalog /Pages 2 0 R >>", `<< /Type /Pages /Kids [${pages.map((_, i) => `${4 + i * 2} 0 R`).join(" ")}] /Count ${pages.length} >>`, "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>", ...pages.flatMap((p, i) => [`<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ${f(p.W * mm)} ${f(p.H * mm)}] /Resources << /Font << /F1 3 0 R >> >> /Contents ${5 + i * 2} 0 R >>`, `<< /Length ${p.body.length} >>\nstream\n${p.body}\nendstream`])];
+  const objs = ["<< /Type /Catalog /Pages 2 0 R >>", `<< /Type /Pages /Kids [${pages.map((_, i) => `${4 + i * 2} 0 R`).join(" ")}] /Count ${pages.length} >>`, "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>", ...pages.flatMap((p, i) => [`<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ${f(p.W * mm)} ${f(p.H * mm)}] /Resources << /Font << /F1 3 0 R >>${images.length ? ` /XObject << ${images.map((_, n) => `/Im${n + 1} ${4 + pages.length * 2 + n} 0 R`).join(" ")} >>` : ""} >> /Contents ${5 + i * 2} 0 R >>`, `<< /Length ${p.body.length} >>\nstream\n${p.body}\nendstream`]), ...images.map((l) => { const b = atob(l.jpeg); return `<< /Type /XObject /Subtype /Image /Width ${l.w} /Height ${l.h} /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode /Length ${b.length} >>\nstream\n${b}\nendstream`; })];
   let pdf = "%PDF-1.4\n"; const at = objs.map((x, i) => { const n = pdf.length; pdf += `${i + 1} 0 obj\n${x}\nendobj\n`; return n; }), end = pdf.length;
   pdf += `xref\n0 ${objs.length + 1}\n0000000000 65535 f \n${at.map((n) => `${String(n).padStart(10, "0")} 00000 n \n`).join("")}trailer\n<< /Size ${objs.length + 1} /Root 1 0 R >>\nstartxref\n${end}\n%%EOF\n`;
   return { pdf, scale: used, pages: pages.length };

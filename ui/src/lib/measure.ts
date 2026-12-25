@@ -5,6 +5,9 @@ export type Fact = { label: string; value: number; unit: "mm" | "mm²" | "°"; /
 /** A direction through a point: the axis of something round, or a straight edge. */
 export type Line = { p: V3; n: V3; r: number | null };
 
+/** What a pick is on the exact shape. `size` is its area or length, `other` a cone's half angle or the radius of a ring. */
+export type Truth = { kind: "flat" | "cylinder" | "cone" | "sphere" | "torus" | "line" | "circle" | "corner" | "free"; at: V3; axis: V3; r: number | null; other: number | null; size: number | null; /** The mesh runs several faces into one: this is the one clicked, and `size` is that of all. */ among?: boolean };
+
 export const sub = (a: V3, b: V3): V3 => [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
 export const add = (a: V3, b: V3, k = 1): V3 => [a[0] + b[0] * k, a[1] + b[1] * k, a[2] + b[2] * k];
 export const cross = (a: V3, b: V3): V3 => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
@@ -49,7 +52,8 @@ function fit(pts: Float32Array): Line | null {
   return { p, n: n1, r };
 }
 /** The line something stands for: a hole's axis, a circle's axis, or a straight edge. */
-export function lineOf(s: Spot): Line | null {
+export function lineOf(s: Spot, t?: Truth | null): Line | null {
+  if (t && s.kind !== "corner") return t.kind === "cylinder" || t.kind === "circle" ? { p: t.at, n: t.axis, r: t.r } : t.kind === "cone" || t.kind === "torus" ? { p: t.at, n: t.axis, r: 0 } : t.kind === "line" ? { p: t.at, n: t.axis, r: null } : null;
   if (s.kind === "corner") return null;
   if (s.kind === "face") return s.flat ? null : roundOf(s.pts);
   const c = circle(s.pts);
@@ -114,12 +118,63 @@ export function closest(a: Spot, b: Spot): { d: number; from: V3; to: V3; about:
   return best;
 }
 
-/** What to say about what is chosen. */
-export function facts(l: Spot[]): Fact[] {
+/** The place on a surface or curve nearest to `p`; null for one with no formula here. */
+function onto(p: V3, t: Truth): V3 | null {
+  const d = sub(p, t.at), h = dot(d, t.axis), foot = add(t.at, t.axis, h), out = sub(p, foot), l = len(out);
+  if (t.kind === "corner") return t.at;
+  if (t.kind === "flat") return add(p, t.axis, -h);
+  if (t.kind === "line") return foot;
+  if (t.kind === "sphere") return len(d) ? add(t.at, d, t.r! / len(d)) : null;
+  if (!l) return null;
+  if (t.kind === "cylinder") return add(foot, out, t.r! / l);
+  if (t.kind === "circle") return add(t.at, out, t.r! / l);
+  if (t.kind === "torus") { const m = add(t.at, out, t.other! / l), v = sub(p, m), k = len(v); return k ? add(m, v, t.r! / k) : null; }
+  return null;
+}
+/** How far the middles of a pick's facets lie from its true surface. */
+function sag(s: Spot, t: Truth): number {
+  const n = size(s), c = s.pts.length / 3 / n, step = Math.max(1, Math.floor(c / 500));
+  let most = 0;
+  for (let i = 0; i < c; i += step) {
+    const l = Array.from({ length: n }, (_, k) => at(s.pts, i * n + k)), mids = n === 3 ? [...l.map((p, k) => add(p, sub(l[(k + 1) % 3], p), 0.5)), l.reduce((x, y) => add(x, y, 1 / 3), [0, 0, 0] as V3)] : [add(l[0], sub(l[1] ?? l[0], l[0]), 0.5)];
+    for (const m of mids) { const p = onto(m, t); if (p) most = Math.max(most, len(sub(p, m))); }
+  }
+  return most;
+}
+/** The closest points found on two meshes, moved onto the true surfaces. Null when that leads off what was picked. */
+export function settle(from: V3, to: V3, a: Spot, b: Spot, ta: Truth, tb: Truth): { d: number; from: V3; to: V3 } | null {
+  // Flat and straight things are true on the mesh already, up to their very ends.
+  const plain = (t: Truth) => t.kind === "flat" || t.kind === "line" || t.kind === "corner", found = len(sub(from, to));
+  if (plain(ta) && plain(tb)) return { d: found, from, to };
+  if (ta.among || tb.among) return null;
+  let p: V3 | null = from, q: V3 | null = to;
+  for (let i = 0; i < 200; i++) {
+    const was: V3 = p;
+    p = onto(q, ta);
+    q = p && onto(p, tb);
+    if (!p || !q) return null;
+    if (len(sub(p, was)) > 1e-9) continue;
+    // A true surface goes on past the end of a face, and a closest place there is not on the pick.
+    const sa = sag(a, ta) * 1.5 + 1e-3, sb = sag(b, tb) * 1.5 + 1e-3, d = len(sub(p, q)), here = (p: V3): Spot => ({ key: "", kind: "corner", part: 0, p, n: [0, 0, 1], pts: new Float32Array(p), flat: false });
+    return Math.abs(d - found) <= sa + sb && closest(here(p), a).d <= sa && closest(here(q), b).d <= sb ? { d, from: p, to: q } : null;
+  }
+  return null;
+}
+
+/** What to say about what is chosen: from the exact shape for each one it is known of, else from the mesh. */
+export function facts(l: Spot[], truth: (Truth | null)[] = []): Fact[] {
   const out: Fact[] = [], put = (label: string, value: number, unit: Fact["unit"], about = false) => out.push({ label, value, unit, ...(about && { about }) });
   if (l.length === 1) {
-    const s = l[0];
+    const s = l[0], t = truth[0];
     if (s.kind === "corner") return [];
+    if (t) {
+      put(s.kind === "face" ? "Area" : "Length", t.size ?? (s.kind === "face" ? area(s.pts) : run(s.pts)), s.kind === "face" ? "mm²" : "mm", t.size === null);
+      const here = t.among ? " here" : "";
+      if (t.r !== null) { put(`Radius${here}`, t.r, "mm"); if (t.kind !== "torus") put("Diameter", t.r * 2, "mm"); }
+      if (t.kind === "torus") put("Ring radius", t.other!, "mm");
+      if (t.kind === "cone") put("Cone angle", t.other! * 2, "°");
+      return out;
+    }
     if (s.kind === "face") {
       put("Area", area(s.pts), "mm²");
       const r = s.flat ? null : roundOf(s.pts);
@@ -131,12 +186,15 @@ export function facts(l: Spot[]): Fact[] {
     if (c) { put("Radius", c.r, "mm"); put("Diameter", c.r * 2, "mm"); }
     return out;
   }
-  if (l.every((s) => s.kind === "edge")) put("Length", l.reduce((n, s) => n + run(s.pts), 0), "mm");
-  else if (l.every((s) => s.kind === "face")) put("Area", l.reduce((n, s) => n + area(s.pts), 0), "mm²");
+  const unsure = truth.some((t) => t && t.size === null);
+  if (l.every((s) => s.kind === "edge")) put("Length", l.reduce((n, s, i) => n + (truth[i]?.size ?? run(s.pts)), 0), "mm", unsure);
+  else if (l.every((s) => s.kind === "face")) put("Area", l.reduce((n, s, i) => n + (truth[i]?.size ?? area(s.pts)), 0), "mm²", unsure);
   if (l.length !== 2) return out;
-  const c = closest(l[0], l[1]);
-  if (c.d > 0.005) put("Closest", c.d, "mm", c.about);
-  const [a, b] = l, flat = (s: Spot) => s.kind === "face" && s.flat, A = lineOf(a), B = lineOf(b), DEG = 180 / Math.PI;
+  const [ta, tb] = truth, c = closest(l[0], l[1]), true2 = ta && tb ? settle(c.from, c.to, l[0], l[1], ta, tb) : null;
+  // Two curved things are measured between their facets when no better is known.
+  if (c.d > 0.005) put("Closest", true2?.d ?? c.d, "mm", !true2 && (c.about || [ta, tb].some((t) => t && !["flat", "line", "corner"].includes(t.kind))));
+  const mend = (s: Spot, t?: Truth | null): Spot => (t && (t.kind === "corner" || t.kind === "flat") ? { ...s, p: t.at, n: t.kind === "flat" ? t.axis : s.n } : s);
+  const a = mend(l[0], ta), b = mend(l[1], tb), flat = (s: Spot) => s.kind === "face" && s.flat, A = lineOf(a, ta), B = lineOf(b, tb), DEG = 180 / Math.PI;
   if (flat(a) && flat(b)) {
     const c = Math.max(-1, Math.min(1, dot(a.n, b.n)));
     if (Math.abs(c) > 0.9999) { put("Apart", Math.abs(dot(sub(b.p, a.p), a.n)), "mm"); return out; }
@@ -150,7 +208,7 @@ export function facts(l: Spot[]): Fact[] {
     if (angle < 0.05) put(L.r !== null ? "Axis to face" : "Edge to face", Math.abs(dot(sub(L.p, f.p), f.n)), "mm"); else put("Angle", angle, "°");
   } else if (a.kind === "corner" && b.kind === "corner") { sub(b.p, a.p).forEach((v, k) => put("XYZ"[k], Math.abs(v), "mm")); }
   else if (a.kind === "corner" || b.kind === "corner") {
-    const c = a.kind === "corner" ? a : b, o = c === a ? b : a, L = lineOf(o);
+    const c = a.kind === "corner" ? a : b, o = c === a ? b : a, L = c === a ? B : A;
     if (flat(o)) put("Corner to face", Math.abs(dot(sub(c.p, o.p), o.n)), "mm"); else if (L && L.r !== null) put("Corner to axis", len(cross(sub(c.p, L.p), L.n)), "mm");
   }
   return out;

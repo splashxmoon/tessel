@@ -11,7 +11,7 @@ export const SIGNS: Record<string, string> = {
 const D = DRAFT as Record<string, ReactNode>;
 export const ART: Record<string, ReactNode> = {
   LINE: D.LINE, RECTANGLE: D.RECTANG, CIRCLE: D.CIRCLE, ARC: D.ARC, POLYGON: D.POLYGON, ELLIPSE: D.ELLIPSE, SPLINE: D.SPLINE, POINT: D.POINT, TRIM: D.TRIM, EXTEND: D.EXTEND, OFFSET: D.OFFSET, FILLET: D.FILLET, MIRROR: D.MIRROR, ROW: D.ARRAYRECT, AROUND: D.ARRAYPOLAR, ERASE: D.ERASE, DIMENSION: D.DIMALIGNED,
-  SLOT: svg("M8 7h8a5 5 0 0 1 0 10H8A5 5 0 0 1 8 7z"), PROJECT: svg("m12 3 7 4v7l-7 4-7-4V7zM5 21h14"), GUIDE: svg("M3 21l3.500-3.500M9 15l1.500-1.500M13 11l3.500-3.500M19 5l2-2"),
+  SLOT: svg("M8 7h8a5 5 0 0 1 0 10H8A5 5 0 0 1 8 7z"), PROJECT: svg("m12 3 7 4v7l-7 4-7-4V7zM5 21h14"), INTERSECT: svg("M3 15 9 8h12l-6 7zM12 3v5M12 15v6"), IMPORT: svg("M13 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V9zM13 3v6h6M12 11v6M9.500 14.500 12 17l2.500-2.500"), GUIDE: svg("M3 21l3.500-3.500M9 15l1.500-1.500M13 11l3.500-3.500M19 5l2-2"),
   ...Object.fromEntries(Object.entries(RULES).map(([id, r]) => [id, svg(SIGNS[r.ask])])),
 };
 export const sign = (ask: string) => svg(SIGNS[ask] ?? "M4 6v12M20 6v12M4 12h16M7 9.500 4 12l3 2.500M17 9.500l3 2.500-3 2.500");

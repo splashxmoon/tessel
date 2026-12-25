@@ -5,6 +5,10 @@ import type { Spot } from "./plate";
 type Shape = { body: number; faces: Uint32Array; mesh: THREE.BufferGeometry; edges: THREE.BufferGeometry; color: THREE.Color };
 type Lying = { body: number; shape: number; quarter: boolean; mesh: THREE.Mesh<THREE.BufferGeometry, THREE.MeshStandardMaterial>; line: THREE.LineSegments<THREE.BufferGeometry, THREE.LineBasicMaterial> };
 export type PlateHit = { p: THREE.Vector3; i: number; x: number; y: number; line: THREE.LineSegments; normal: Vec3; at: Lying; face: number };
+/** A painted place as the core shows it: which one, on which piece, where on it, and its size. */
+export type Ball = { dab: number; piece: number; at: Vec3; r: number; what: Paint };
+export type Paint = "prop" | "noprop" | "seam" | "inside";
+export const INKS: Record<Paint | "erase", string> = { prop: "#8f6bff", noprop: "#e5484d", seam: "#0fa3b1", inside: "#e0a100", erase: "#8a8f98" };
 const ACCENT = new THREE.Color("#ff7a50");
 /** What an issue is about, lit up on the pieces. */
 export type Lit = { kind: "overhang" | "thin"; bodies: number[] } | null;
@@ -26,10 +30,17 @@ export class PlateView {
   private over = "";
   /** Shown instead of the layers, once there are any. */
   front = false;
+  private balls: Ball[] = [];
+  private dots = new THREE.Group();
+  private ghost: THREE.Mesh<THREE.SphereGeometry, THREE.MeshBasicMaterial> | null = null;
+  /** Painting: what a click leaves, and how large. */
+  private brush: { what: Paint | "erase"; r: number } | null = null;
+  onPaint: (body: number, at: Vec3) => void = () => {};
+  onErase: (dab: number) => void = () => {};
   onPick: (body: number) => void = () => {};
   onFace: (body: number, normal: Vec3) => void = () => {};
 
-  constructor(private clip: THREE.Plane, private changed: () => void) { this.group.add(this.glow); }
+  constructor(private clip: THREE.Plane, private changed: () => void) { this.group.add(this.glow, this.dots); }
   get shown() { return this.lying.length > 0; }
 
   /** The shapes as the "plate" data gives them, and where their copies lie. */
@@ -71,8 +82,28 @@ export class PlateView {
       this.hi.max(b.max);
       this.lying.push({ body: s.body, shape: i, quarter: s.quarter, mesh, line });
     });
+    this.dot();
     this.dress();
   }
+  /** The painted places, on every copy of their piece. */
+  setBalls(balls: Ball[]) { this.balls = balls; this.dot(); this.changed(); }
+  paint(brush: { what: Paint | "erase"; r: number } | null) { this.brush = brush; this.unghost(); this.changed(); }
+  private dot() {
+    for (const o of [...this.dots.children] as THREE.Mesh[]) { o.geometry.dispose(); (o.material as THREE.Material).dispose(); this.dots.remove(o); }
+    for (const b of this.balls) for (const s of this.spots) if (s.body === b.piece) {
+      const o = this.ball(b.r, INKS[b.what]);
+      o.geometry.translate(...b.at);
+      o.userData.dab = b.dab;
+      this.lay(o, s);
+      this.dots.add(o);
+    }
+  }
+  private ball(r: number, color: string) {
+    const o = new THREE.Mesh(new THREE.SphereGeometry(r, 24, 16), new THREE.MeshBasicMaterial({ color, transparent: true, opacity: 0.42, depthWrite: false, clippingPlanes: [this.clip] }));
+    o.renderOrder = 4;
+    return o;
+  }
+  private unghost() { if (this.ghost) { this.group.remove(this.ghost); this.ghost.geometry.dispose(); this.ghost.material.dispose(); this.ghost = null; } }
   private lay(o: THREE.Object3D, s: Spot) {
     o.position.set(s.x, s.y, 0);
     o.rotation.z = s.quarter ? Math.PI / 2 : 0;
@@ -129,8 +160,11 @@ export class PlateView {
   light(l: Lit) { this.lit = l; this.dress(); }
   pick(on: boolean) { this.picking = on; this.over = ""; this.dress(); }
 
+  /** The painted place under the pointer, while they are being erased. */
+  private under = -1;
   hit(ray: THREE.Raycaster, x: number, y: number): PlateHit | null {
     if (!this.group.visible) return null;
+    this.under = this.brush?.what === "erase" ? (ray.intersectObjects(this.dots.children, false)[0]?.object.userData.dab ?? -1) : -1;
     const h = ray.intersectObjects(this.lying.map((l) => l.mesh), false).find((q) => this.clip.distanceToPoint(q.point) >= 0);
     const at = h && this.lying.find((l) => l.mesh === h.object);
     if (!h || !at) return null;
@@ -140,6 +174,14 @@ export class PlateView {
   }
   /** Lights the face under the pointer while one is being picked. Returns the cursor. */
   hover(h: PlateHit | null) {
+    if (this.brush) {
+      const b = this.brush;
+      if (b.what === "erase") return this.under >= 0 ? "pointer" : "";
+      if (!h) this.unghost();
+      else { this.ghost ??= this.ball(b.r, INKS[b.what]); this.ghost.position.copy(h.p); if (!this.ghost.parent) this.group.add(this.ghost); }
+      this.changed();
+      return h ? "crosshair" : "";
+    }
     if (!this.picking) return h ? "pointer" : "";
     const key = h ? `${h.at.shape}:${h.face}` : "";
     if (key !== this.over) {
@@ -154,7 +196,10 @@ export class PlateView {
     return h ? "crosshair" : "";
   }
   click(h: PlateHit | null) {
-    if (this.picking && h) this.onFace(h.i, h.normal);
+    if (this.brush) {
+      if (this.brush.what === "erase") { if (this.under >= 0) this.onErase(this.under); }
+      else if (h) this.onPaint(h.i, h.at.mesh.worldToLocal(h.p.clone()).toArray() as Vec3);
+    } else if (this.picking && h) this.onFace(h.i, h.normal);
     else if (!this.picking) this.onPick(h ? h.i : -1);
   }
 }

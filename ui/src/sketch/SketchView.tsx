@@ -18,7 +18,7 @@ import "./sketch.css";
 
 const STATUS: [keyof Modes, string, string, string][] = [["grid", "Grid", "F7", "Show the grid"], ["snap", "Snap", "F9", "Jump to grid points"], ["ortho", "Ortho", "F8", "Level and upright only"], ["osnap", "Osnap", "F3", "Catch ends, middles, centres and crossings"], ["auto", "Suggest", "F10", "Suggest rules while drawing"], ["marks", "Signs", "F11", "Show the rules on the sketch"]];
 const RIBBON: { title: string; buttons: string[] }[] = [
-  { title: "Draw", buttons: ["LINE", "RECTANGLE", "CIRCLE", "ARC", "SLOT", "POLYGON", "ELLIPSE", "SPLINE", "POINT", "PROJECT"] },
+  { title: "Draw", buttons: ["LINE", "RECTANGLE", "CIRCLE", "ARC", "SLOT", "POLYGON", "ELLIPSE", "SPLINE", "POINT", "PROJECT", "INTERSECT", "IMPORT"] },
   { title: "Change", buttons: ["TRIM", "EXTEND", "OFFSET", "FILLET", "MIRROR", "ROW", "AROUND", "GUIDE", "ERASE"] },
   { title: "Rules", buttons: ["COINCIDENT", "HORIZONTAL", "VERTICAL", "PARALLEL", "PERPENDICULAR", "TANGENT", "EQUAL", "CONCENTRIC", "MIDPOINT", "SYMMETRIC", "COLLINEAR", "FIXED"] },
   { title: "Size", buttons: ["DIMENSION"] },

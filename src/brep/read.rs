@@ -25,8 +25,11 @@ use std::time::{Duration, Instant};
 const HELPER: &str = "--tessel-import-worker";
 /// Put before every answer, in case the engine prints something of its own.
 const MARK: &[u8; 8] = b"\0TESSEL\x01";
-/// How long one solid may take.
-const SLOWEST: Duration = Duration::from_secs(300);
+/// How long one solid may take: a small file's 45 s, and a large one's more, up
+/// to 5 minutes. A damaged solid can keep the engine busy for ever.
+fn slowest(bytes: usize) -> Duration {
+    Duration::from_secs((45 + bytes as u64 / 50_000).min(300))
+}
 
 /// The program to start as a helper. Unset, the engine runs in this process.
 static PROGRAM: OnceLock<PathBuf> = OnceLock::new();
@@ -41,6 +44,8 @@ struct Piece {
     exact: Arc<Vec<u8>>,
 }
 type Answer = Result<Vec<Piece>, String>;
+/// An answer as it came, or why the helper did not start.
+type Raw = Result<Vec<u8>, String>;
 
 /// Must be the first thing `main` does. Started as a helper, the program does
 /// that work and ends here; otherwise it learns that it can be started so.
@@ -54,7 +59,7 @@ pub fn worker() {
     let (mut from, mut to) = (std::io::stdin().lock(), std::io::stdout().lock());
     // It ends with the program that started it, whose end closes the pipe.
     while let Some((tolerance, text)) = question(&mut from) {
-        let a = packed(&solids(&text, tolerance));
+        let a = answered(tolerance, &text);
         let sent = to
             .write_all(MARK)
             .and_then(|_| to.write_all(&(a.len() as u64).to_le_bytes()))
@@ -73,6 +78,22 @@ pub fn use_program(p: PathBuf) {
     let _ = PROGRAM.set(p);
 }
 
+/// In place of a tolerance: the question is a recipe to build.
+const BUILD: f64 = -1.0;
+
+fn answered(tolerance: f64, d: &[u8]) -> Vec<u8> {
+    if tolerance != BUILD {
+        return packed(&solids(d, tolerance));
+    }
+    match super::build::answer(d) {
+        Ok(mut a) => {
+            a.insert(0, 1);
+            a
+        }
+        Err(e) => [&[0], e.as_bytes()].concat(),
+    }
+}
+
 fn question(from: &mut impl Read) -> Option<(f64, Vec<u8>)> {
     let mut b = [0; 8];
     from.read_exact(&mut b).ok()?;
@@ -81,7 +102,7 @@ fn question(from: &mut impl Read) -> Option<(f64, Vec<u8>)> {
 }
 
 /// A length and as many bytes.
-fn block(from: &mut impl Read) -> Option<Vec<u8>> {
+pub(super) fn block(from: &mut impl Read) -> Option<Vec<u8>> {
     let mut b = [0; 8];
     from.read_exact(&mut b).ok()?;
     let n = u64::from_le_bytes(b);
@@ -203,7 +224,7 @@ impl Desk {
     }
 
     /// None when the helper died, whether by itself or because it was stopped.
-    fn ask(&self, program: &PathBuf, tolerance: f64, text: &[u8]) -> Option<Answer> {
+    fn ask(&self, program: &PathBuf, tolerance: f64, text: &[u8]) -> Option<Raw> {
         let (mut to, mut from) = {
             let mut seat = self.child.lock().unwrap();
             if seat.is_none() {
@@ -234,7 +255,7 @@ impl Desk {
                     last.rotate_left(1);
                     from.read_exact(&mut last[7..]).ok()?;
                 }
-                unpacked(&block(&mut from)?)
+                block(&mut from).map(Ok)
             });
         *self.since.lock().unwrap() = None;
         if got.is_some()
@@ -255,38 +276,78 @@ fn all(
     cancel: &AtomicBool,
     progress: &(dyn Fn(f32) + Sync),
 ) -> Result<Vec<Answer>, String> {
-    let share = |n: usize| 0.1 + 0.8 * n as f32 / jobs.len().max(1) as f32;
+    let ask = |i: usize| {
+        let (solid, rep) = jobs[i];
+        Ok((tolerance, tree.alone(solid, rep)?))
+    };
+    let share = |n: usize| progress(0.1 + 0.8 * n as f32 / jobs.len().max(1) as f32);
+    let raw = work(jobs.len(), &ask, slowest(tree.size()), cancel, &share)?;
+    let broken = || Err("its helper sent something odd".into());
+    Ok(raw
+        .into_iter()
+        .map(|r| r.and_then(|d| unpacked(&d).unwrap_or_else(broken)))
+        .collect())
+}
+
+/// Recipes built, each to the bytes `build::answer` gives. Those still going
+/// when `cancel` is set are stopped at once.
+pub(crate) fn built(
+    tasks: &[Vec<u8>],
+    most: Duration,
+    cancel: &AtomicBool,
+    progress: &(dyn Fn(usize) + Sync),
+) -> Result<Vec<Raw>, String> {
+    let ask = |i: usize| Ok((BUILD, tasks[i].clone()));
+    let raw = work(tasks.len(), &ask, most, cancel, progress)?;
+    let told = |mut d: Vec<u8>| match d.first() {
+        Some(1) => {
+            d.remove(0);
+            Ok(d)
+        }
+        _ => Err(String::from_utf8_lossy(d.get(1..).unwrap_or(&[])).into_owned()),
+    };
+    Ok(raw.into_iter().map(|r| r.and_then(told)).collect())
+}
+
+/// Puts questions to helpers, several at a time.
+fn work(
+    n: usize,
+    ask: &(dyn Fn(usize) -> Result<(f64, Vec<u8>), String> + Sync),
+    most: Duration,
+    cancel: &AtomicBool,
+    progress: &(dyn Fn(usize) + Sync),
+) -> Result<Vec<Raw>, String> {
     let Some(program) = PROGRAM.get() else {
         let mut out = Vec::new();
-        for (i, (solid, rep)) in jobs.iter().enumerate() {
+        for i in 0..n {
             go_on(cancel)?;
-            out.push(tree.alone(*solid, *rep).and_then(|t| solids(&t, tolerance)));
-            progress(share(i + 1));
+            out.push(ask(i).map(|(t, d)| answered(t, &d)));
+            progress(i + 1);
         }
         return Ok(out);
     };
     let cores = std::thread::available_parallelism().map_or(2, |n| n.get());
-    let desks: Vec<Desk> = (0..jobs.len().min(cores.div_ceil(2)).min(6))
+    let desks: Vec<Desk> = (0..n.min(cores.div_ceil(2)).min(6))
         .map(|_| Desk::default())
         .collect();
     let (next, done) = (AtomicUsize::new(0), AtomicUsize::new(0));
     let working = AtomicUsize::new(desks.len());
-    let answers: Vec<OnceLock<Answer>> = jobs.iter().map(|_| OnceLock::new()).collect();
+    let answers: Vec<OnceLock<Raw>> = (0..n).map(|_| OnceLock::new()).collect();
     std::thread::scope(|s| {
         for d in &desks {
             let (next, done, working, answers) = (&next, &done, &working, &answers);
             s.spawn(move || {
                 while !cancel.load(Relaxed) {
                     let i = next.fetch_add(1, Relaxed);
-                    let Some((solid, rep)) = jobs.get(i) else {
+                    if i >= n {
                         break;
-                    };
+                    }
                     let started = Instant::now();
-                    let a = tree.alone(*solid, *rep).and_then(|t| {
+                    let a = ask(i).and_then(|(tolerance, t)| {
                         d.ask(program, tolerance, &t).unwrap_or_else(|| {
                             d.stop();
-                            Err(if started.elapsed() >= SLOWEST {
-                                format!("it took more than {} s", SLOWEST.as_secs())
+                            Err(if started.elapsed() >= most {
+                                format!("it took more than {} s", most.as_secs())
                             } else {
                                 "the engine crashed on it".into()
                             })
@@ -299,7 +360,7 @@ fn all(
             });
         }
         let mut said = 0;
-        while done.load(Relaxed) < jobs.len() {
+        while done.load(Relaxed) < n {
             if cancel.load(Relaxed) {
                 // Until each has gone: one may be starting at this moment.
                 desks.iter().for_each(Desk::stop);
@@ -308,19 +369,15 @@ fn all(
                 }
             }
             for d in &desks {
-                let late = d
-                    .since
-                    .lock()
-                    .unwrap()
-                    .is_some_and(|t| t.elapsed() >= SLOWEST);
+                let late = d.since.lock().unwrap().is_some_and(|t| t.elapsed() >= most);
                 if late {
                     d.stop();
                 }
             }
-            let n = done.load(Relaxed);
-            if n != said {
-                said = n;
-                progress(share(n));
+            let now = done.load(Relaxed);
+            if now != said {
+                said = now;
+                progress(now);
             }
             std::thread::sleep(Duration::from_millis(10));
         }

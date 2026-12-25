@@ -27,9 +27,11 @@ export type Done = { src: string; also: string[] } | { why: string };
 const ID = /[A-Za-z_]\w*/y;
 const WORDS = new Set("let const fn if else for in while loop do until return break continue switch true false import export as private this throw try catch".split(" "));
 const JOINTS = new Set("fix hinge slider cylindrical ball weld planar joint_limits joint_friction joint_spring drive motor servo push push_on twist_on contact start_speed launch gravity mass_of loose no_contact gears belt rack".split(" "));
-const CHECKS = new Set(["check", "print", "not_printed", "made_of", "turns", "redo", "drop_part", "rename_part"]);
+const CHECKS = new Set(["check", "goal", "print", "not_printed", "made_of", "turns", "redo", "drop_part", "rename_part"]);
+/** What is said about parts for building the assembly, not for their shape. */
+const KEPT: Record<string, string> = { rests_at: "Rests at", bought: "Bought", remark: "Note", assembly: "Subassembly", build_step: "Assembly step" };
 /** Calls whose first word is a part's name, or whose words are only words. */
-const PLAIN = new Set(["import_part", "param", "count", "text", "svg", "print", "check", "ref_plane", "ref_axis", "bearing", "screw_hole", "configurations"]);
+const PLAIN = new Set(["import_part", "import_sketch", "param", "count", "text", "svg", "print", "check", "ref_plane", "ref_axis", "bearing", "screw_hole", "configurations"]);
 /** What changes a list or a solid where it stands. */
 const TOUCH = new Set(["push", "insert", "append", "remove", "pop", "shift", "truncate", "clear", "retain", "drain", "sort", "reverse"]);
 
@@ -141,6 +143,7 @@ function told(text: string, last: boolean): { kind: Kind; label: string; about: 
   if (call === "mate") return { kind: "mate", label: `${cap(word(0))}`, about: `${word(1)} and ${word(2)}` };
   if (call && JOINTS.has(call)) return { kind: "joint", label: `${cap(call)}${word(0) ? ` ${word(0)}` : ""}`, about: "movement" };
   if (call && CHECKS.has(call)) return { kind: "check", label: `${cap(call)}${word(0) ? ` ${word(0)}` : ""}`, about: "" };
+  if (call && KEPT[call]) return { kind: "check", label: KEPT[call], about: word(0) };
   if (call === "ref_plane" || call === "ref_axis") return { kind: "ref", label: word(0), about: call === "ref_plane" ? "plane" : "axis" };
   if (last && !/;\s*$/.test(text)) return { kind: "model", label: "Model", about: lastStep(t)?.toLowerCase() ?? "" };
   return { kind: "code", label: t.replace(/\s+/g, " ").slice(0, 40), about: "" };

@@ -4,12 +4,16 @@ import { SegmentedControl } from "@/components/ui/segmented-control";
 import { Select } from "@/components/ui/select";
 import { Switch } from "@/components/ui/switch";
 import { call, type ModelInfo } from "@/lib/api";
-import { figure, heatMeant, heldBack, lacking, LOOKS, moved, safetyText, safetyWords, SIMS, type SimId, type SimPoll, type StressState, type Way } from "@/lib/sim";
+import { figure, heatMeant, heldBack, lacking, LOOKS, moved, safetyText, safetyWords, SIMS, type SimId, type SimPoll, type StressState } from "@/lib/sim";
+import { PRINT } from "@/lib/strength";
+import { long, place, verdict, within } from "@/lib/strengthsays";
 import { stressStore } from "@/lib/stressview";
 import { Icons } from "./icons";
 import { Section } from "./Section";
-import { Field, Notice, Running, weight, Withheld } from "./SimParts";
+import { Field, Notice, Running, Withheld } from "./SimParts";
 import { Slider } from "./Slider";
+import { Beyond, Change, Closer, Together } from "./StressClose";
+import { AlsoAsk, Holds, Meeting, Pushes, Spin, Step, type Unit } from "./StressSetup";
 import { Folding, HeatInputs, HeatResult, TurnInputs, Vibration, type Folded, type HeatReport, type Shaken } from "./StressMore";
 
 type Props = {
@@ -18,6 +22,8 @@ type Props = {
   /** The material chosen for printing, used for parts that do not say theirs. */
   material: string;
   stress: StressState | null;
+  /** How the window shows lengths. */
+  unit: Unit;
   /** The model changed after the check. */
   stale: boolean;
   busy: boolean;
@@ -35,7 +41,7 @@ type Props = {
   onHalt: (kind: SimId) => void;
   onRun: () => void;
   onStop: () => void;
-  onStrengthen: (what: string) => void;
+  onStrengthen: (what: string, lighter: boolean) => void;
 };
 
 const ABOUT = {
@@ -46,11 +52,11 @@ const ABOUT = {
 };
 const GO = { heat: ["Work out the heat", "Work it out again"], shake: ["Find how it shakes", "Find it again"], buckle: ["Check if it folds", "Check again"] };
 const DETAIL: [string, string, string][] = [["quick", "Quick", "A second or two, for a first look."], ["normal", "Normal", "Up to half a minute. Good for most parts."], ["fine", "Fine", "A minute or more. For thin or curved walls, and small holes."]];
-const WAYS: [Way, string][] = [["in", "Straight into the face"], ["out", "Straight out of the face"], ["-z", "Down (−z)"], ["+z", "Up (+z)"], ["-x", "Left (−x)"], ["+x", "Right (+x)"], ["-y", "To the front (−y)"], ["+y", "To the back (+y)"]];
-const place = (p: number[]) => p.map((v) => +v.toFixed(1)).join(", ").replaceAll("-", "−");
 
-export function StressPanel({ head, model, material, stress, stale, busy, windy, moving, sims, sums, ring, onRing, onMore, onHalt, onRun, onStop, onStrengthen }: Props) {
-  const { setup: s, picking, look, times, test, heat, turns } = useSyncExternalStore(stressStore.subscribe, stressStore.get), set = stressStore.set;
+export function StressPanel({ head, model, material, stress: last, unit, stale, busy, windy, moving, sims, sums, ring, onRing, onMore, onHalt, onRun, onStop, onStrengthen }: Props) {
+  const { setup: s, picking, look, times, test, heat, turns, cases, showing } = useSyncExternalStore(stressStore.subscribe, stressStore.get), set = stressStore.set;
+  // A kept answer stands in for the last one while it is on show.
+  const kept = cases.find((c) => c.id === showing), stress = kept && !last?.running ? kept.state : last;
   const [stuff, setStuff] = useState<string[]>([]);
   useEffect(() => { void call<string[]>("stress_materials").then(setStuff, () => {}); }, []);
   const sim = test === "load" ? null : sims?.[test] ?? null, sum = test === "load" ? null : sums[test];
@@ -63,15 +69,15 @@ export function StressPanel({ head, model, material, stress, stale, busy, windy,
   if (run && !began.current) began.current = Date.now();
   if (!run) began.current = 0;
   const parts = model?.parts.filter((p) => !p.aid) ?? [], lacks = lacking(test, s, heat), size = model ? Math.hypot(...model.max.map((v, k) => v - model.min[k])) : 100;
-  const held = s.holds.length + +s.floor, pushed = s.pushes.length + +(s.weight && s.moment === null) + +(s.wind && test === "load") + +s.heat, count = (n: number, one: string) => `${n} ${one}${n === 1 ? "" : "s"}`;
+  const held = s.holds.length + +s.floor, pushed = s.pushes.length + +(s.weight && s.moment === null) + +(s.wind && test === "load") + +s.heat + +(!!s.extra.spin && test !== "shake"), load = test === "load", apart = load && parts.length > 1 && !s.part && s.extra.between !== "", alone = "Only for one part, or all of them as one piece", count = (n: number, one: string) => `${n} ${one}${n === 1 ? "" : "s"}`;
   return (
     <section className="panel side" aria-label="Stress">
       {head}
       <div className="panel-body">
         <Field label="Look at"><SegmentedControl aria-label="Look at" size="sm" value={test} onChange={stressStore.test} options={LOOKS} /></Field>
-        <Section id="stress-setup" title={test === "heat" ? "Heat in and out" : "Holds and pushes"} open={setup} onOpen={setSetup} summary={lacks ?? (test === "heat" ? `${[heat.watts ? `${heat.watts} W made in it` : "", heat.spots.length ? count(heat.spots.length, "face") : ""].filter(Boolean).join(", ")}, ${heat.around} °C round it.` : null) ?? (s.moment !== null ? `${s.part}, ${s.moment.toFixed(2)} s into the movement.` : null) ?? `${count(held, "hold")}, ${count(pushed, "push").replace("pushs", "pushes")}, in ${s.material || r && stress?.material?.name || "its own material"}.`}>
+        <Section id="stress-setup" title={test === "heat" ? "Heat in and out" : "Holds and pushes"} open={setup} onOpen={setSetup} summary={lacks ?? (test === "heat" ? `${[heat.watts ? `${heat.watts} W made in it` : "", heat.spots.length ? count(heat.spots.length, "face") : ""].filter(Boolean).join(", ")}, ${heat.around} °C round it.` : null) ?? (s.moment !== null ? `${s.part}, ${s.moment.toFixed(2)} s into the movement.` : null) ?? `${count(held, "hold")}, ${count(pushed, "push").replace("pushs", "pushes")}, ${apart && !s.material ? "each part in its own material" : `in ${s.material || r && stress?.material?.name || "its own material"}`}.`}>
           {!any && <p className="note">{ABOUT[test]}</p>}
-          {parts.length > 1 && <Select label="Check" value={s.part || "*"} onChange={(v) => set({ part: v === "*" ? "" : v })} options={[{ value: "*", label: "All parts as one piece" }, ...parts.map((p) => ({ value: p.name, label: p.name }))]} />}
+          {parts.length > 1 && <Select label="Check" value={s.part || "*"} onChange={(v) => set({ part: v === "*" ? "" : v })} options={[{ value: "*", label: test === "load" ? "All the parts" : "All parts as one piece" }, ...parts.map((p) => ({ value: p.name, label: p.name }))]} />}
 
           {test === "heat" ? <HeatInputs heat={heat} picking={picking} off={!model || run} /> : <>
           {test === "shake" && <TurnInputs turns={turns} />}
@@ -83,39 +89,25 @@ export function StressPanel({ head, model, material, stress, stale, busy, windy,
               {s.moment !== null && <p className="note small">These loads balance by themselves, so it needs no holds{test === "buckle" ? ", but to see if it folds, say where it is held" : ""}.</p>}
             </Field>
           )}
-          {(s.moment === null || held > 0 || test === "buckle") && <Field label="Held at" hint={s.holds.length ? "Everything inside a blue box is held still." : undefined}>
-            <Switch size="sm" placement="end" label="The bottom" description="It stands on something, or is glued down" checked={s.floor} onChange={(e) => set({ floor: e.target.checked })} />
-            {s.holds.map((h, i) => (
-              <div className="pick" key={h.id}><i data-kind="hold" /><span>Face {i + 1}<small>round {place(h.lo.map((v, k) => (v + h.hi[k]) / 2))} mm</small></span>
-                <button className="link quiet" aria-label={`Let go of face ${i + 1}`} onClick={() => set({ holds: s.holds.filter((x) => x !== h) })}>Remove</button></div>
-            ))}
-            <Button variant="secondary" size="sm" icon={Icons.face} aria-pressed={picking === "hold"} disabled={!model || run} onClick={() => stressStore.pick(picking === "hold" ? null : "hold")}>{picking === "hold" ? "Done choosing" : "Choose a held face"}</Button>
-            {picking === "hold" && <p className="note small" role="status">Click each face that is held still, such as the insides of the screw holes.</p>}
-          </Field>}
+          {load && parts.length > 1 && !s.part && s.moment === null && <Meeting model={model!} unit={unit} off={!model || run} />}
+          {(s.moment === null || held > 0 || test === "buckle") && <div className="field">
+            <Step n={1} done={held > 0}>What holds it</Step>
+            <Holds unit={unit} off={!model || run} rich={load} />
+          </div>}
 
-          <Field label="Pushed by">
-            {s.pushes.map((p, i) => {
-              const to = (v: Partial<typeof p>) => set({ pushes: s.pushes.map((x) => (x === p ? { ...p, ...v } : x)) });
-              return (
-                <div className="push" key={p.id}>
-                  <div className="pick"><i data-kind="push" /><span>Push {i + 1}<small>at {place(p.at)} mm</small></span><button className="link quiet" aria-label={`Remove push ${i + 1}`} onClick={() => set({ pushes: s.pushes.filter((x) => x !== p) })}>Remove</button></div>
-                  <Slider label="Force" unit="N" value={p.newtons} min={0.5} max={p.newtons > 200 ? 5000 : 500} step={0.5} onCommit={(v) => to({ newtons: v })} />
-                  <p className="note small">Like the weight of {weight(p.newtons)}.</p>
-                  <Select label="Which way" size="sm" value={p.way} onChange={(v) => to({ way: v as Way })} options={WAYS.map(([value, label]) => ({ value, label }))} />
-                  <Slider label="Spread to each side" unit="mm" value={p.spread} min={0.5} max={Math.max(5, Math.round(size / 4))} step={0.5} onCommit={(v) => to({ spread: v })} />
-                </div>
-              );
-            })}
-            <Button variant="secondary" size="sm" icon={Icons.pull} aria-pressed={picking === "push"} disabled={!model || run} onClick={() => stressStore.pick(picking === "push" ? null : "push")}>{picking === "push" ? "Never mind" : "Add a push"}</Button>
-            {picking === "push" && <p className="note small" role="status">Click the spot on the part where it is pushed.</p>}
+          <div className="field">
+            <Step n={s.moment === null ? 2 : 1} done={pushed > 0 || s.moment !== null}>What pushes on it</Step>
+            <Pushes unit={unit} off={!model || run} size={size} rich={load} />
             <Switch size="sm" placement="end" label="Its own weight" description={s.moment !== null ? "In the loads of the movement already" : undefined} checked={s.weight || s.moment !== null} disabled={s.moment !== null} onChange={(e) => set({ weight: e.target.checked })} />
-            {test === "load" && <Switch size="sm" placement="end" label="The wind" description={windy ? "The pressure from the last wind tunnel run" : "Run the wind tunnel on this model first"} checked={s.wind} disabled={!windy && !s.wind} onChange={(e) => set({ wind: e.target.checked })} />}
-            <Switch size="sm" placement="end" label="The heat" description={hot ? "It swells, softens and weakens as warm as the last heat run made it" : "Work out the heat of this very part first"} checked={s.heat} disabled={!hot && !s.heat} onChange={(e) => set({ heat: e.target.checked })} />
-          </Field>
+            {s.moment === null && test !== "shake" && <Spin model={model} unit={unit} />}
+            {load && <Switch size="sm" placement="end" label="The wind" description={apart ? alone : windy ? "The pressure from the last wind tunnel run" : "Run the wind tunnel on this model first"} checked={s.wind} disabled={(!windy || apart) && !s.wind} onChange={(e) => set({ wind: e.target.checked })} />}
+            <Switch size="sm" placement="end" label="The heat" description={apart ? alone : hot ? "It swells, softens and weakens as warm as the last heat run made it" : "Work out the heat of this very part first"} checked={s.heat} disabled={(!hot || apart) && !s.heat} onChange={(e) => set({ heat: e.target.checked })} />
+          </div>
           </>}
 
-          <Select label="Made of" value={s.material || "*"} onChange={(v) => set({ material: v === "*" ? "" : v })} options={[{ value: "*", label: `What the model says, or ${material}` }, ...stuff.map((m) => ({ value: m, label: m }))]} />
+          <Select label="Made of" hint={apart && s.material ? "Every part is taken as this." : undefined} value={s.material || "*"} onChange={(v) => set({ material: v === "*" ? "" : v })} options={[{ value: "*", label: `What the model says, or ${material}` }, ...stuff.map((m) => ({ value: m, label: m }))]} />
           <Field label="Detail" hint={`${DETAIL.find((d) => d[0] === s.detail)?.[2]}${test === "shake" || test === "buckle" ? " This sum takes several times longer than the stress." : ""}`}><SegmentedControl aria-label="Detail" size="sm" fullWidth value={s.detail} onChange={(v) => set({ detail: v })} options={DETAIL.map(([value, label]) => ({ value, label }))} /></Field>
+          {load && <AlsoAsk />}
         </Section>
 
         {run && <Running title={test === "load" ? "Working out the stress" : SIMS[test].what} progress={test === "load" ? stress!.progress : sim!.progress} since={began.current} />}
@@ -125,8 +117,12 @@ export function StressPanel({ head, model, material, stress, stale, busy, windy,
         {m && "max_c" in m && <HeatResult heat={m} asked={heatMeant(sim?.ask, heat)} />}
         {m && "modes" in m && <Vibration modes={m.modes} spin={m.spin} at={ring} onAt={onRing} />}
         {m && "buckling" in m && <Folding buckling={m.buckling} />}
+        {r && kept && <Notice level="warn" action={<button className="link" onClick={() => stressStore.showCase(null)}>Show the last check</button>}>This is the answer you kept as {kept.name}.</Notice>}
         {r && stress!.careful.map((c) => <Notice key={c} level="warn">{c}</Notice>)}
-        {r && <StressResult stress={stress!} busy={busy} onStrengthen={onStrengthen} />}
+        {r && <StressResult stress={stress!} unit={unit} busy={busy} onStrengthen={onStrengthen} />}
+        {r && <Change stress={stress!} unit={unit} onAct={(act) => { if ("up" in act) stressStore.more({ print: { ...(s.extra.print ?? PRINT), up: act.up } }); else set({ detail: act.detail }); onRun(); }} />}
+        {r && <Beyond stress={stress!} unit={unit} />}
+        {r && <Together stress={stress!} unit={unit} />}
         {r && (
           <Section id="stress-show" title="In the view">
             <Field label="Colour by"><SegmentedControl aria-label="Colour by" size="sm" fullWidth value={look.show} onChange={(v) => stressStore.look({ show: v as typeof look.show })} options={[{ value: "stress", label: "Stress" }, { value: "move", label: "Movement" }, { value: "off", label: "Off" }]} /></Field>
@@ -143,7 +139,8 @@ export function StressPanel({ head, model, material, stress, stale, busy, windy,
             )}
           </Section>
         )}
-        {r && <StressDetails stress={stress!} />}
+        {r && <Closer stress={stress!} unit={unit} off={run} />}
+        {r && <StressDetails stress={stress!} unit={unit} />}
       </div>
       <footer className="panel-foot">
         {error && !run && error !== "Stopped." && <Notice level="bad">{error}</Notice>}
@@ -157,37 +154,49 @@ export function StressPanel({ head, model, material, stress, stale, busy, windy,
 }
 
 /** Does it hold, how hard is it worked and how far does it bend. */
-export function StressResult({ stress, busy, onStrengthen }: { stress: StressState; busy: boolean; onStrengthen: (what: string) => void }) {
+export function StressResult({ stress, unit = "mm", busy, onStrengthen }: { stress: StressState; unit?: Unit; busy: boolean; onStrengthen: (what: string, lighter: boolean) => void }) {
   const r = stress.report!, w = stress.withheld, noSafety = heldBack(w, "safety"), noStress = heldBack(w, "max_stress_mpa"), noMove = heldBack(w, "max_move_mm");
-  const words = safetyWords(r.safety), m = stress.material, limit = m ? m.strength_mpa * m.across_layers : null;
+  const words = safetyWords(r.safety), m = stress.material, several = (r.more?.parts.length ?? 0) > 1, limit = m && !several && !r.more?.print ? m.strength_mpa * m.across_layers : null, inches = unit === "in";
+  // Held back by a sharp corner or a hold's edge: a little way off, it can still be told.
+  const clear = noSafety && !noMove && r.settled && !heldBack(w, "all") ? r.more?.clear ?? null : null, off = clear && safetyWords(clear.safety);
+  // What it says on top also counts repeats and screws; a kind word about a steady load would mislead under it.
+  const top = verdict(stress, clear ? clear.safety : r.safety, !!clear), about = (w: { level: string; about: string }) => (top.level === w.level ? w.about : "That is for a load that comes once and stays.");
+  const lighter = !noSafety && r.safety >= 3 && top.level === "good";
+  const give = (e: number | null | undefined) => within(e) && <small className="note"> ± {within(e)}</small>;
   return (
-    <Section id="stress-result" title="Result">
-      {noSafety ? <Withheld what="Safety factor" why={noSafety} /> : (
+    <Section id="stress-result" title="Does it hold?">
+      {clear && off && (
         <div className="pull">
-          <b data-level={words.level}>{words.title}</b>
-          <p>Safety factor <strong>{safetyText(r.safety)}</strong>: {r.safety >= 1 ? `it would take ${r.safety >= 100 ? "over 100" : safetyText(r.safety)} times this load to make it give way.` : `it gives way at ${Math.round(r.safety * 100)}% of this load.`} {words.about}</p>
+          <b data-level={top.level}>{top.title}</b>
+          <p>Safety factor <strong>{safetyText(clear.safety)}</strong>, read more than {long(clear.off_mm, inches)} away from sharp spots: {figure(clear.stress_mpa)} MPa at {place(clear.at, inches)}. {clear.error !== null && `Within ${within(clear.error)}. `}{about(off)}</p>
+        </div>
+      )}
+      {noSafety ? <Withheld what={clear ? "Safety factor right at the sharpest spot" : "Safety factor"} why={noSafety} /> : (
+        <div className="pull">
+          <b data-level={top.level}>{top.title}</b>
+          <p>Safety factor <strong>{safetyText(r.safety)}</strong>: {r.safety >= 1 ? `it would take ${r.safety >= 100 ? "over 100" : safetyText(r.safety)} times this load to make it give way.` : `it gives way at ${Math.round(r.safety * 100)}% of this load.`} {about(words)}</p>
         </div>
       )}
       <dl className="facts">
-        <div><dt>Highest stress</dt>{noStress ? <dd data-warn title={noStress}>Withheld</dd> : <dd>{figure(r.max_stress_mpa)} MPa</dd>}</div>
+        <div><dt>Highest stress</dt>{noStress ? <dd data-warn title={noStress}>Withheld</dd> : <dd>{figure(r.max_stress_mpa)} MPa{give(r.stress_error)}</dd>}</div>
         {limit && <div><dt title={m!.across_layers < 1 ? "Between its layers, where a print is weakest" : undefined}>Gives way at</dt><dd>{figure(limit)} MPa</dd></div>}
-        <div><dt>Moves at most</dt>{noMove ? <dd data-warn title={noMove}>Withheld</dd> : <dd>{moved(r.max_move_mm)}</dd>}</div>
+        <div><dt>Moves at most</dt>{noMove ? <dd data-warn title={noMove}>Withheld</dd> : <dd>{inches ? long(r.max_move_mm, true) : moved(r.max_move_mm)}{give(r.move_error)}</dd>}</div>
       </dl>
-      <p className="note small">Stress is how hard the material is pulled or pressed, for its area. {!noStress && <>The white dot marks the {stressStore.get().look.show === "move" ? "spot that moves most" : "most worked spot"}. </>}This is a calculation on a solid part. It is no proof: sparse infill and repeated loads are not in it, and folding sideways is a check of its own.</p>
-      <Button variant="secondary" icon={Icons.spark} disabled={busy} onClick={() => onStrengthen(noSafety ? "its figures were withheld" : `its safety factor is ${safetyText(r.safety)}`)}>{!noSafety && r.safety >= 3 ? "Ask the agent to make it lighter" : "Ask the agent to make it stronger"}</Button>
+      <p className="note small">Stress is how hard the material is pulled or pressed, for its area. {!noStress && <>The white dot marks the {stressStore.get().look.show === "move" ? "spot that moves most" : "most worked spot"}. </>}This is a calculation and no proof.{!r.more?.print && m && m.across_layers < 1 && " It takes the part as solid: set how it is printed under Also look at."} Folding sideways is a check of its own.</p>
+      <Button variant="secondary" icon={Icons.spark} disabled={busy} onClick={() => onStrengthen(noSafety && !clear ? "its figures were withheld" : `its safety factor is ${safetyText(clear ? clear.safety : r.safety)}${top.level === "good" ? "" : `, and the check says: ${top.title}`}`, lighter)}>{lighter ? "Ask the agent to make it lighter" : "Ask the agent to make it stronger"}</Button>
     </Section>
   );
 }
 
-function StressDetails({ stress }: { stress: StressState }) {
+function StressDetails({ stress, unit }: { stress: StressState; unit: Unit }) {
   const r = stress.report!, total = Math.hypot(...r.load_n);
   return (
     <Section id="stress-details" title="About this check" closed>
       <dl className="facts">
         <div><dt>Checked</dt><dd>{stress.what}</dd></div>
-        {stress.material && <div><dt>Material</dt><dd>{stress.material.name}</dd></div>}
+        {stress.material && !((r.more?.parts.length ?? 0) > 1) && <div><dt>Material</dt><dd>{stress.material.name}</dd></div>}
         <div><dt>All pushes together</dt><dd>{figure(total)} N</dd></div>
-        <div><dt>Grid</dt><dd>{r.grid.join(" × ")} cells of {r.cell_mm.toFixed(2)} mm</dd></div>
+        <div><dt>Grid</dt><dd>{r.grid.join(" × ")} cells of {long(r.cell_mm, unit === "in")}</dd></div>
         <div><dt>Took</dt><dd>{r.seconds < 1 ? "under 1 s" : `${r.seconds.toFixed(0)} s`}</dd></div>
       </dl>
       {stress.notes.map((n) => <p key={n} className="note small">{n}</p>)}

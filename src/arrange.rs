@@ -77,7 +77,7 @@ pub struct Body {
     sides: OnceLock<Vec<V3>>,
 }
 
-fn to_solid(m: &Mesh) -> Option<Manifold> {
+pub(crate) fn to_solid(m: &Mesh) -> Option<Manifold> {
     let s = Manifold::from_mesh_gl(&MeshGL {
         num_prop: 3,
         vert_properties: m.verts.iter().flatten().copied().collect(),
@@ -206,7 +206,7 @@ fn about(axis: usize, degrees: f64) -> Turn {
     tidy(t)
 }
 /// The shortest turn that points `d` straight down.
-fn downward(d: V3) -> Turn {
+pub(crate) fn downward(d: V3) -> Turn {
     let [x, y, z] = d.map(f64::from);
     if z > 1.0 - 1e-9 {
         return about(0, 180.0);
@@ -263,6 +263,11 @@ pub fn lay(b: &Body, now: &Turn, how: &Lay) -> Result<Turn, String> {
     }
 }
 
+/// Whether it stands by itself when turned like this.
+pub(crate) fn lay_down(b: &Body, t: &Turn) -> bool {
+    b.footing(t) >= 2.0
+}
+
 impl Body {
     /// The narrowest way across what touches the bed when turned like this.
     fn footing(&self, t: &Turn) -> f64 {
@@ -282,7 +287,7 @@ impl Body {
             .fold(f64::MAX, f64::min)
     }
     /// Every side it could stand on, the largest first.
-    fn sides(&self) -> &[V3] {
+    pub(crate) fn sides(&self) -> &[V3] {
         self.sides.get_or_init(|| {
             let pts: Vec<Vec3> = self
                 .mesh
@@ -370,7 +375,7 @@ pub fn best(b: &Body, now: &Turn) -> (Turn, f64, f64) {
 
 /// Spin about the upright axis so the piece lines up with the bed, when that
 /// makes it take noticeably less room.
-fn squared(b: &Body, t: Turn) -> Turn {
+pub(crate) fn squared(b: &Body, t: Turn) -> Turn {
     let flat: Vec<Vec2> = b
         .mesh
         .verts
@@ -718,7 +723,7 @@ impl Plate {
     }
 
     /// The turn, scale and move of one copy, from the model to the bed.
-    fn transform(&self, s: &Spot) -> (Turn, [f64; 3]) {
+    pub(crate) fn transform(&self, s: &Spot) -> (Turn, [f64; 3]) {
         let p = &self.pieces[s.piece];
         let q = if s.quarter { about(2, 90.0) } else { UPRIGHT };
         let t = times(&q, &p.choice.turn).map(|r| r.map(|v| v * self.plan.scale));
@@ -825,6 +830,18 @@ fn place(body: usize, b: &Body, choice: Choice, scale: f64) -> Placed {
 }
 
 impl Placed {
+    /// A place in the model, where it is on the piece as it lies.
+    pub(crate) fn placed(&self, p: [f64; 3], scale: f64) -> [f64; 3] {
+        let base = [self.mid[0], self.mid[1], self.mid[2] - self.size[2] / 2.0];
+        let t = &self.choice.turn;
+        [0, 1, 2].map(|i| (0..3).map(|j| t[i][j] * p[j]).sum::<f64>() * scale - base[i])
+    }
+    /// And the other way about.
+    pub(crate) fn unplaced(&self, p: [f64; 3], scale: f64) -> [f64; 3] {
+        let base = [self.mid[0], self.mid[1], self.mid[2] - self.size[2] / 2.0];
+        let q = [0, 1, 2].map(|i| (p[i] + base[i]) / scale);
+        [0, 1, 2].map(|j| (0..3).map(|i| self.choice.turn[i][j] * q[i]).sum())
+    }
     /// One of its parts, turned and centred like the whole.
     pub fn part(&self, m: &Mesh, scale: f64) -> Mesh {
         let t = self.choice.turn.map(|r| r.map(|v| v * scale));

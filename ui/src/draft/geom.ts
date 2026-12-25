@@ -20,7 +20,7 @@ export type Shape =
   | { t: "spline"; pts: P[]; closed: boolean }
   | { t: "point"; at: P }
   | { t: "text"; at: P; h: number; rot: number; text: string; just?: Just; /** Wraps at this width. */ w?: number; /** A blank to fill in when its symbol is placed. */ tag?: string; prompt?: string }
-  | { t: "leader"; pts: P[]; text: string; h?: number; style?: string; tie?: { a?: Tie }; /** The words are those of the hole it points at. */ hole?: boolean }
+  | { t: "leader"; pts: P[]; text: string; h?: number; style?: string; tie?: { a?: Tie }; /** The words are read off what it points at: a hole, or something round, slotted or bevelled. */ hole?: boolean | "arc" | "round" | "slot" | "chamfer"; /** The thread cut in that hole. */ thread?: string; /** And the tolerance on its size. */ tol?: DimTol }
   | { t: "dim"; kind: "linear" | "aligned" | "radius" | "diameter" | "angular" | "ordinate" | "arc"; a: P; b: P; c?: P; at: P; /** Own text height; else the style's. */ h?: number; text?: string; style?: string; /** Fixed direction of a linear one. */ rot?: number; /** Text moved here by hand. */ txt?: P; tie?: { a?: Tie; b?: Tie; c?: Tie }; /** A tolerance of its own. */ tol?: DimTol; /** In a view drawn larger or broken: the view, and where the two points truly lie. */ from?: number; real?: [P, P]; /** What it measured is gone from the model. */ lost?: boolean }
   | { t: "hatch"; loops: P[][]; pattern: string; scale: number; angle: number; tie?: { ids: number[]; seed?: P } }
   | { t: "insert"; name: string; at: P; scale: number; rot: number; flip: boolean; attrs?: Record<string, string> }
@@ -30,7 +30,7 @@ export type Shape =
   | { t: "table"; at: P; rows: string[][]; title?: string; h?: number; style?: string; of?: TableOf };
 /** Signed deviations from the size, or how it is shown. */
 export type DimTol = { k: "equal" | "apart" | "limits" | "basic" | "ref" | "fit"; up?: number; low?: number; fit?: string };
-export type TableOf = { k: "holes"; view: number; /** Zero of the X and Y columns: a pin, or a place in true millimetres. */ pin?: string; /** Zero is the lower left of the view. */ low?: boolean; zero: P } | { k: "parts" } | { k: "stack"; dims: [id: number, way: 1 | -1][] };
+export type TableOf = { k: "holes"; view: number; /** Zero of the X and Y columns: a pin, or a place in true millimetres. */ pin?: string; /** Zero is the lower left of the view. */ low?: boolean; zero: P } | { k: "parts" } | { k: "stack"; dims: [id: number, way: 1 | -1][]; /** Bought-in or agreed sizes that no drawing has. */ typed?: { name: string; way: 1 | -1; size: number; up: number; low: number }[]; /** What the gap has to stay within. */ need?: [low: number | null, high: number | null] };
 export type Ent = Base & Shape;
 export type Seg = { k: "l"; a: P; b: P } | { k: "a"; c: P; r: number; s: number; sweep: number };
 export type Box = [number, number, number, number];
@@ -613,14 +613,15 @@ export type DimStyle = {
   /** Measured sizes are multiplied by `times`; everything drawn, by `all`. */
   times: number; all: number;
   tol: "none" | "equal" | "apart" | "limits"; up: number; low: number;
+  /** No nought before the point: .500, as inch drawings have it. */ bare?: boolean;
 };
 export const STANDARD: DimStyle = { h: 3.5, arrow: 3.5, gap: 1.4, past: 1.75, head: "arrow", over: true, prec: 2, aprec: 1, kind: "decimal", zeros: false, pre: "", post: "", times: 1, all: 1, tol: "none", up: 0.1, low: 0.1 };
 /** What entities need to know about the drawing to be drawn. */
 export type Look = { std?: { rules: Rules }; dims?: Record<string, DimStyle>; ptype?: number; psize?: number };
 export const fmt = (n: number, d = 2) => (Math.round(n * 10 ** d) / 10 ** d).toString();
 /** A length as people write it. Fractions are of an inch, to the nearest 1 / 2^prec. */
-export function sayLength(n: number, prec = 2, kind: LengthKind = "decimal", zeros = false): string {
-  if (kind === "decimal") return zeros ? n.toFixed(prec) : fmt(n, prec);
+export function sayLength(n: number, prec = 2, kind: LengthKind = "decimal", zeros = false, bare = false): string {
+  if (kind === "decimal") { const s = zeros ? n.toFixed(prec) : fmt(n, prec); return bare ? s.replace(/^(-?)0\./, "$1.") : s; }
   const part = 2 ** Math.min(8, Math.max(0, prec)), all = Math.round(Math.abs(n) * part), sign = n < 0 && all ? "-" : "";
   let feet = 0, whole = Math.floor(all / part), top = all % part, low = part;
   while (top && top % 2 === 0) { top /= 2; low /= 2; }
@@ -634,13 +635,13 @@ export function measure(e: Dim): number {
     const [a, b] = e.real;
     if (e.kind === "aligned" || e.kind === "radius") return dist(a, b); if (e.kind === "diameter") return dist(a, b) * 2;
     if (e.kind === "arc") return (turn(angle(e.c!, e.a), angle(e.c!, e.b)) * dist(e.c!, e.a) * dist(a, b)) / Math.max(1e-12, dist(e.a, e.b));
-    if (e.kind === "ordinate") return ordinateX(e) ? a[0] - b[0] : a[1] - b[1];
+    if (e.kind === "ordinate") return Math.abs(ordinateX(e) ? a[0] - b[0] : a[1] - b[1]);
     if (e.kind === "linear") { const w = e.rot ?? (upright(e) ? Math.PI / 2 : 0); return Math.abs(dot(sub(b, a), [Math.cos(w), Math.sin(w)])); }
   }
   if (e.kind === "aligned" || e.kind === "radius") return dist(e.a, e.b);
   if (e.kind === "diameter") return dist(e.a, e.b) * 2;
   if (e.kind === "arc") return turn(angle(e.c!, e.a), angle(e.c!, e.b)) * dist(e.c!, e.a);
-  if (e.kind === "ordinate") { const o = e.c ?? [0, 0]; return ordinateX(e) ? e.a[0] - o[0] : e.a[1] - o[1]; }
+  if (e.kind === "ordinate") { const o = e.c ?? [0, 0]; return Math.abs(ordinateX(e) ? e.a[0] - o[0] : e.a[1] - o[1]); }
   if (e.kind === "angular") { const s = angle(e.c!, e.a), w = norm(angle(e.c!, e.b) - s), on = norm(angle(e.c!, e.at) - s) <= w; return ((on ? w : TAU - w) * 180) / Math.PI; }
   if (e.rot !== undefined) return Math.abs(dot(sub(e.b, e.a), [Math.cos(e.rot), Math.sin(e.rot)]));
   return upright(e) ? Math.abs(e.a[1] - e.b[1]) : Math.abs(e.a[0] - e.b[0]);
@@ -654,7 +655,7 @@ export function upright(e: { a: P; b: P; at: P }) {
 }
 /** The words of a dimension: its size as its style writes it, inside any text of its own. */
 export function dimLabel(e: Dim, st: DimStyle = STANDARD): string {
-  const v = measure(e), turned = e.kind === "angular", len = (n: number) => (turned ? `${zero(n, st.aprec)}°` : sayLength(n * st.times, st.prec, st.kind, st.zeros)), zero = (n: number, d: number) => (st.zeros ? n.toFixed(d) : fmt(n, d)), step = turned ? 1 : 1 / (st.times || 1);
+  const v = measure(e), turned = e.kind === "angular", len = (n: number) => (turned ? `${zero(n, st.aprec)}°` : sayLength(n * st.times, st.prec, st.kind, st.zeros, st.bare)), zero = (n: number, d: number) => (st.zeros ? n.toFixed(d) : fmt(n, d)), step = turned ? 1 : 1 / (st.times || 1);
   if (e.tol || e.lost) { const [a, up, low, z] = tolParts(e, st), all = up ? `${a}${a && " "}${up} / ${low}${z}` : `${a}${z}`; return (e.tol?.k === "basic" ? `[${all}]` : all) + (e.lost ? " (lost)" : ""); }
   const size = st.tol === "limits" ? `${len(v + st.up * step)} / ${len(v - st.low * step)}` : len(v) + (st.tol === "equal" ? ` ±${zero(st.up, Math.max(st.prec, 2))}` : st.tol === "apart" ? ` +${zero(st.up, Math.max(st.prec, 2))} / -${zero(st.low, Math.max(st.prec, 2))}` : "");
   return (e.text ?? "<>").replace("<>", `${e.kind === "radius" ? "R" : e.kind === "diameter" ? "⌀" : ""}${st.pre}${size}${turned ? "" : st.post}`);
@@ -662,7 +663,7 @@ export function dimLabel(e: Dim, st: DimStyle = STANDARD): string {
 /** The words of a dimension with a tolerance of its own: before, the two stacked numbers, after. */
 function tolParts(e: Dim, st: DimStyle): [string, string, string, string] {
   const v = measure(e) * (e.kind === "angular" ? 1 : st.times), turned = e.kind === "angular", unit = turned ? "°" : "", t = e.tol, digits = (n: number) => { for (let d = 0; d < 5; d++) if (Math.abs(n - +n.toFixed(d)) < 1e-6) return d; return 5; };
-  const len = (n: number, d = turned ? st.aprec : st.prec) => (turned ? `${st.zeros ? n.toFixed(d) : fmt(n, d)}°` : sayLength(n, d, st.kind, st.zeros)), pre = `${e.kind === "radius" ? "R" : e.kind === "diameter" ? "⌀" : e.kind === "arc" ? "⌒" : ""}${st.pre}`, post = turned ? "" : st.post, [A, Z] = (() => { const s = e.text ?? "<>", i = s.indexOf("<>"); return i < 0 ? [s, ""] : [s.slice(0, i), s.slice(i + 2)]; })(), whole = (e.text ?? "<>").includes("<>");
+  const len = (n: number, d = turned ? st.aprec : st.prec) => (turned ? `${st.zeros ? n.toFixed(d) : fmt(n, d)}°` : sayLength(n, d, st.kind, st.zeros, st.bare)), pre = `${e.kind === "radius" ? "R" : e.kind === "diameter" ? "⌀" : e.kind === "arc" ? "⌒" : ""}${st.pre}`, post = turned ? "" : st.post, [A, Z] = (() => { const s = e.text ?? "<>", i = s.indexOf("<>"); return i < 0 ? [s, ""] : [s.slice(0, i), s.slice(i + 2)]; })(), whole = (e.text ?? "<>").includes("<>");
   if (!t || !whole) return [whole ? `${A}${pre}${len(v)}` : A, "", "", whole ? `${post}${Z}` : Z];
   const up = t.up ?? 0, low = t.low ?? 0, d = Math.max(digits(up), digits(low)), sign = (n: number) => (Math.abs(n) < 1e-9 ? "0" : `${n > 0 ? "+" : "-"}${Math.abs(n).toFixed(d)}`);
   switch (t.k) {

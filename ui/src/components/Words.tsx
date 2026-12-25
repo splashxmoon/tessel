@@ -1,10 +1,18 @@
-import { Fragment, memo, useState } from "react";
+import { createContext, Fragment, memo, useContext, useState } from "react";
 import { CodeBlock } from "@/components/ui/code-block";
 import { openUrl } from "@/lib/api";
 import { bits, blocks } from "@/lib/words";
 
+/** Lights up what an agent points at. */
+export const Point = createContext<(url: string) => void>(() => {});
+function Spot({ text, url }: { text: string; url: string }) {
+  const point = useContext(Point);
+  return <button type="button" className="say-place" title="Show this on the model" onClick={() => point(url)}>{text}</button>;
+}
+
 const Line = ({ text }: { text: string }) => bits(text).map((b, i) =>
   b.kind === "b" ? <strong key={i}>{b.text}</strong> : b.kind === "i" ? <em key={i}>{b.text}</em> : b.kind === "code" ? <code key={i}>{b.text}</code>
+    : b.kind === "place" ? <Spot key={i} text={b.text} url={b.url} />
     : b.kind === "link" ? <a key={i} href={b.url} title={b.url} onClick={(e) => { e.preventDefault(); void openUrl(b.url); }}>{b.text}</a> : <Fragment key={i}>{b.text}</Fragment>);
 
 /** Just enough formatting for what agents write. */
