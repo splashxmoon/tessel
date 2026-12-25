@@ -11,7 +11,7 @@ import { Tooltip } from "@/components/ui/tooltip";
 import { Chat, type Idea, type Queued } from "@/components/Chat";
 import { useDrafts } from "@/components/Chats";
 import { attach, attachPicture, MOST } from "@/lib/attach";
-import { cap, DesignPanel, type Tab, type Version } from "@/components/DesignPanel";
+import { cap, DesignPanel, type Tab } from "@/components/DesignPanel";
 import { FlowPanel, type Flags, type Run } from "@/components/FlowPanel";
 import { Icons } from "@/components/icons";
 import { Import, type Job } from "@/components/Import";
@@ -35,7 +35,14 @@ import * as C from "@/lib/configs";
 import { insert } from "@/lib/insert";
 import { heard, load as loadKeys } from "@/lib/keys";
 import { carryCut } from "@/lib/history";
-import { curves, isCad } from "@/lib/cad";
+import { curves, fileName, isCad, isForeign, isModel } from "@/lib/cad";
+import { useWork } from "@/lib/useWork";
+import * as V from "@/lib/versions";
+import { read as readSettings, tests as testSettings } from "@/lib/settings";
+import { COMPUTER, hear, isMac } from "@/lib/platform";
+import { feed, forget, nextFeed } from "@/lib/feed";
+import { WorkBar, WorkDialogs } from "@/components/Work";
+import { Compare, CompareKey } from "@/components/Versions";
 import { usePlate } from "@/lib/plate";
 import type { Folded, HeatReport, Shaken } from "@/components/StressMore";
 import type { Goal } from "@/lib/goals";
@@ -46,7 +53,7 @@ import { engineAsk, type EngineAnswer, type EngineSetup, type EngineState } from
 import { FAST, fastAsk, type FastAnswer } from "@/lib/fast";
 import { flowStore } from "@/lib/flowview";
 import { useSim } from "@/lib/useSim";
-import { bin, bytes, call, DEFAULTS, inApp, keep, openUrl, recall, pickOpen, pickSave, reveal, tone, type Account, type Attached, type ChatItem, type Check, type ModelInfo, type Param, type Poll, type Prefs, type Skill, type Start } from "@/lib/api";
+import { bin, bytes, call, DEFAULTS, handed, inApp, keep, openUrl, recall, pickOpen, pickSave, reveal, tone, type Account, type Attached, type ChatItem, type Check, type ModelInfo, type Param, type Poll, type Prefs, type Skill, type Start } from "@/lib/api";
 import { Viewport, type Camera, type From, type Handle, type Mode, type Unit } from "@/lib/viewport";
 import type { DropdownMenuItem } from "@/components/ui/dropdown-menu";
 import { blank, COMMANDS, Engine, type Doc } from "@/draft/commands.ts";
@@ -67,7 +74,7 @@ body
 `;
 const PANELS = { left: 346, right: 326, wide: 460, showLeft: true, showRight: true };
 const EYES: Eyes = { look: "edges", flat: false, sizes: false, measure: false, cut: 1, axis: "y", cutting: false, by: null, paint: "none" };
-const plain = (p: string | null) => p?.split("/").pop()?.replace(/\.(rhai|dxf|step|stp|stl|3mf)$/i, "");
+const plain = (p: string | null) => p ? fileName(p).replace(/\.(tessel|rhai|dxf|step|stp|stl|3mf|obj|ply|off|amf|glb|gltf|svg)$/i, "") : undefined;
 const text = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
 /** What the drawing looks like, for an agent to see. */
@@ -85,7 +92,7 @@ function picture() {
 }
 
 export function App() {
-  const [boot, setBoot] = useState<Start | null>(null);
+  const [boot, setBoot] = useState<Start | null>(null), boot_ = useRef<Start | null>(null);
   /** Why Tessel did not start. */
   const [down, setDown] = useState<string | null>(null);
   const [mode, setMode] = useState<Mode>("design");
@@ -130,8 +137,10 @@ export function App() {
   /** How far the parts are pulled apart, for looking. */
   const [apart, setApart] = useState(0);
   const [table, setTable] = useState(false);
-  /** The STEP, STL or 3MF file being opened. */
-  const [cad, setCad] = useState<Job | null>(null);
+  /** The files of other programs being opened, one after another. */
+  const [cads, setCads] = useState<Job[]>([]);
+  /** Two versions held against each other in the view. */
+  const [versus, setVersus] = useState<V.Compared | null>(null);
   const [naming, setNaming] = useState<{ cam: Camera; name: string; at: number | null } | null>(null);
   /** The colours on the model: from and to, and the thinnest wall found. */
   const [range, setRange] = useState<Record<string, [number, number]>>({ thickness: [0, 4], draft: [1, 0], curve: [0, 1] }), [thin, setThin] = useState<{ rev: number; all: Float32Array[]; least: number } | null>(null);
@@ -139,7 +148,6 @@ export function App() {
   const [grab, setGrab] = useState<[number, number, number] | null>(null);
   const [hidden, setHiddenState] = useState<number[]>([]);
   const [base, setBase] = useState<Record<string, number>>({});
-  const [saved, setSaved] = useState<string | null>(null);
   const [recent, setRecent] = useState<string[]>(() => recall("recent", []));
   const [runs, setRuns] = useState<Run[]>([]);
   const [queued, setQueued] = useState<Queued[]>([]);
@@ -160,8 +168,6 @@ export function App() {
   const [making, setMaking] = useState(false);
   useEffect(() => { if (isTest(mode)) setTest(mode); }, [mode]);
   const [dark, setDark] = useState(document.documentElement.classList.contains("dark"));
-  const [path, setPath] = useState<string | null>(null);
-  const [past, setPast] = useState<{ list: Version[]; at: number }>({ list: [], at: -1 });
   const [engine] = useState(() => { const e = new Engine(); e.model = (job) => call("drawing", job); return e; });
   const [, sketched] = useState(0);
   const [plan, setPlan] = useState<string | null>(null);
@@ -169,13 +175,12 @@ export function App() {
   const [sketchOn, setSketchOn] = useState<{ session: Session | null } | null>(null);
   const host = useRef<HTMLDivElement>(null);
   const view = useRef<Viewport | null>(null);
-  const live = useRef({ mode: "design" as Mode, tools: null as Tools | null, menu: (_i: number, _x: number, _y: number) => {}, handle: (_k: Handle, _v: [number, number, number], _d: boolean) => {}, script: "", prefs: DEFAULTS, rev: 0, items: 0, chatRev: 0, field: 0, flown: 0, /** The fast air has the view. */ swift: false, strained: "", flowing: false, slicing: false, polling: false, drawn: 0, frame: 0, shown: false, phase: "", name: "Claude", asked: "", line: "", version: "", tested: "", chat: "", newBed: () => {} });
+  const live = useRef({ mode: "design" as Mode, tools: null as Tools | null, menu: (_i: number, _x: number, _y: number) => {}, handle: (_k: Handle, _v: [number, number, number], _d: boolean) => {}, script: "", prefs: DEFAULTS, rev: 0, items: 0, chatRev: 0, field: 0, flown: 0, /** The fast air has the view. */ swift: false, strained: "", flowing: false, slicing: false, polling: false, drawn: 0, frame: 0, shown: false, phase: "", name: "Claude", asked: "", line: "", version: "", tested: "", chat: "", newBed: () => {}, /** The drawing, until it is kept. */ doc: null as Doc | null, /** Settings that wait for their model to be built. */ after: null as (() => void) | null, settling: null as Record<string, unknown> | null, /** Opens files the computer hands over. */ take: (_l: string[]) => {}, /** When a key with ⌘ was last pressed here. */ keyed: 0 });
   /** The agent's drawing as it grows, one command at a time. */
   const sketch = useRef<{ engine: Engine; text: string; at: number; whole: boolean } | null>(null);
   live.current.script = script;
   live.current.mode = mode;
   live.current.prefs = prefs;
-  live.current.version = past.list[past.at]?.label ?? "";
 
   const say = useCallback((t: string, bad = false, at?: string) => setToast({ text: t, bad, path: at, id: Date.now() }), []);
   useEffect(() => {
@@ -183,6 +188,8 @@ export function App() {
     const t = setTimeout(() => setToast(null), toast.bad ? 9000 : 4500);
     return () => clearTimeout(t);
   }, [toast]);
+  const proj = useWork({ script, cut, say, view }), path = proj.path;
+  live.current.version = V.now(proj.tree)?.label ?? "";
 
   const bed = usePlate({ rev, on: mode === "print" && !making, prefs, machine: boot?.machines.find((m) => m.name === prefs.machine), view, say });
   const [each, setEach] = useState<[number, number][]>([]);
@@ -198,6 +205,7 @@ export function App() {
   const build = useCallback((src: string, opts: { set?: Record<string, number>; fit?: boolean; keep?: string; fresh?: boolean; back?: string; backCut?: number | null; /** Rolled back to here; left out, the whole script is built. */ cut?: number | null } = {}) => {
     const upto = opts.cut ?? null;
     setCut(upto);
+    setVersus(null);
     trying.current.id++;
     trying.current.next = null;
     const run = async () => {
@@ -226,17 +234,9 @@ export function App() {
         setLayers(0);
         view.current?.setPaths(null);
         if (opts.keep) {
-          const v: Version = { src, label: opts.keep, at: Date.now(), cut: upto };
-          setPast((p) => {
-            const now = p.list[p.at];
-            if (now?.src === src) return p;
-            // A minute of typing is one version, not forty.
-            const same = now && now.label === v.label && (v.label === "Edited the script" || v.label.startsWith("Nudged ")) && v.at - now.at < 60_000;
-            const list = [...p.list.slice(0, p.at + (same ? 0 : 1)), v].slice(-100);
-            return { list, at: list.length - 1 };
-          });
+          const id = proj.add(src, opts.keep, upto);
           // A picture, once the camera has come to rest.
-          setTimeout(() => { if (live.current.rev === r.rev && view.current) { const thumb = view.current.snap(); setPast((p) => ({ ...p, list: p.list.map((x) => (x.at === v.at ? { ...x, thumb } : x)) })); } }, 750);
+          if (id) setTimeout(() => { if (live.current.rev === r.rev) proj.shot(id); }, 750);
         }
       } catch (e) {
         if (text(e) === "superseded") return;
@@ -247,7 +247,7 @@ export function App() {
         building.current.busy = false;
         const n = building.current.next;
         building.current.next = null;
-        n?.();
+        if (n) n(); else live.current.after?.();
       }
     };
     if (building.current.busy) building.current.next = run;
@@ -258,6 +258,7 @@ export function App() {
   /** What a tool in hand would make, on screen only. */
   const trying = useRef<{ id: number; busy: boolean; next: (() => void) | null }>({ id: 0, busy: false, next: null });
   const trial = (made: string, done: (error: string | null) => void) => {
+    setVersus(null);
     const id = ++trying.current.id, src = made + rest;
     const run = async () => {
       trying.current.busy = true;
@@ -321,14 +322,36 @@ export function App() {
   };
   /** Builds the model up to a step, or all of it. The script stays as it is. */
   const roll = (to: number | null) => { if (to !== cut || error) { setSelState([]); build(script, { cut: to }); } };
-  const goTo = (at: number) => {
-    const v = past.list[at];
-    if (!v || at === past.at) return;
-    setPast({ ...past, at });
-    setScript(v.src);
-    build(v.src, { cut: v.cut });
+  const goTo = (id: string) => {
+    const v = proj.go(id);
+    if (!v) return;
+    setScript(v.script);
+    build(v.script, { cut: v.cut });
   };
-  const travel = (d: number) => goTo(past.at + d);
+  const travel = (d: number) => { const v = d < 0 ? proj.undo : proj.redo; if (v) goTo(v.id); };
+  /** What two versions differ by, on the model. */
+  const showVersus = (c: V.Compared) => void bin("work:versus").then((data) => { restore(); tools.close(); setMode("design"); setSelState([]); view.current?.setModel(data, c.colors ?? [], c.min!, c.max!, false, true); setVersus(c); }, (e) => say(text(e), true));
+  const endVersus = () => { restore(); setVersus(null); };
+  useEffect(() => { if (versus && mode !== "design") endVersus(); }, [mode]); // eslint-disable-line
+  /** Puts opened work on the screen, with its drawing and its settings. */
+  const adopt: typeof proj.hands.current.adopt = (w, label) => {
+    const l = live.current, kept = w.drawing as Doc | null, doc = kept && Array.isArray(kept.ents) && Array.isArray(kept.layers) ? { ...blank(), ...kept } : blank();
+    // As it was, until the model it belongs to is built.
+    l.settling = w.settings;
+    engine.load(doc);
+    l.doc = null;
+    setPlan(null); setSketchOn(null); setRuns([]);
+    const set = readSettings(w.settings, boot_.current?.machines.map((m) => m.name) ?? [], DEFAULTS);
+    l.newBed();
+    if (set.plan) bed.take(set.plan);
+    if (w.settings) { const { machine, material, slice, flow } = set; setPrefs({ ...(machine && { machine }), ...(material && { material }), ...(slice && { slice }), ...(flow && { flow }) }); }
+    l.after = () => {
+      l.after = null; l.settling = null;
+      if (set.stress) { stressStore.set(set.stress.setup); stressStore.warm(set.stress.heat); stressStore.turn(set.stress.turns); }
+    };
+    setScript(w.script);
+    build(w.script, { fit: true, keep: label, fresh: true, cut: w.cut });
+  };
 
   // ---- Start ----
 
@@ -366,20 +389,21 @@ export function App() {
     v.onHandle = (kind, value, done) => live.current.handle(kind, value, done);
     void call<Start>("start").then((s) => {
       setBoot(s);
-      const kept = s.drawing as Doc | null;
-      if (kept && Array.isArray(kept.ents) && Array.isArray(kept.layers)) engine.load({ ...blank(), ...kept });
+      boot_.current = s;
       let doc = engine.doc, wait = 0;
       engine.listen(() => {
         sketched(engine.version);
         if (engine.doc === doc) return;
-        doc = engine.doc;
+        doc = live.current.doc = engine.doc;
         clearTimeout(wait);
-        wait = window.setTimeout(() => void call("keep_drawing", { doc }).catch(() => {}), 800);
+        wait = window.setTimeout(() => { const d = live.current.doc; if (d) void call("keep_drawing", { doc: d }).then(() => { if (live.current.doc === d) live.current.doc = null; proj.touch(); }, (e) => say(text(e), true)); }, 800);
       });
       // "opus" and "sonnet" still mean 5.5 to Claude Code; a choice saved by those names moves to 5.6.
       const newer: Record<string, string> = { opus: "claude-opus-5-6", sonnet: "claude-sonnet-5-6" };
       if (s.prefs) setPrefsState({ ...DEFAULTS, ...s.prefs, model: newer[s.prefs.model ?? ""] ?? s.prefs.model ?? DEFAULTS.model, slice: { ...DEFAULTS.slice, ...s.prefs.slice }, flow: { ...DEFAULTS.flow, ...s.prefs.flow } });
-      load(s.script ?? s.examples[0].script, s.script ? "Where you left off" : s.examples[0].name);
+      // Files it was started with open on top of where it was left.
+      const ask = () => void handed().then((l) => live.current.take(l), () => {});
+      proj.begin().then(() => { ask(); hear("opened", ask); }, (e) => setDown(text(e)));
       void findAccounts();
       if (s.printer.printer?.has_code) void call("printer_connect", { printer: null }).catch(() => {});
     }).catch((e) => setDown(text(e)));
@@ -673,18 +697,18 @@ export function App() {
   // ---- Doing things ----
 
   const attempt = async (f: () => Promise<unknown>) => { try { await f(); } catch (e) { say(text(e), true); } };
-  const save = (kind: "script" | "step" | "stl" | "3mf" | "png" | "gcode", as = false) => attempt(async () => {
-    const ext = { script: "rhai", step: "step", stl: "stl", "3mf": "3mf", png: "png", gcode: "gcode" }[kind];
-    const name = path?.split("/").pop()?.replace(/\.\w+$/, "") ?? "model";
-    const to = kind === "script" && path && !as ? path : await pickSave(`${name}.${ext}`);
+  const save = (kind: "script" | "rhai" | "step" | "stl" | "3mf" | "png" | "gcode", as = false) => attempt(async () => {
+    if (kind === "script") return void (await proj.save({ as }));
+    const to = await pickSave(`${plain(path) ?? (proj.name || "model")}.${kind}`);
     if (!to) return;
-    await call("save", { path: to, kind, script, ...(mode === "print" && { plan: bed.plan, machine: prefs.machine }) });
-    if (kind === "script") { setPath(to); setSaved(script); remember(to); }
+    await call("save", { path: to, kind: kind === "rhai" ? "script" : kind, script, ...(mode === "print" && { plan: bed.plan, machine: prefs.machine }) });
+    if (kind === "rhai") return say(`Saved ${fileName(to)}. It holds the script and the CAD files it uses, nothing else.`, false, to);
     // The script is always saved whole; everything else holds what is on show.
-    if (cut !== null && kind !== "script" && kind !== "png") return say(`Saved ${to.split("/").pop()}, without the steps that are rolled back. Roll forward to save the whole model.`, true, to);
-    say(`Saved ${to.split("/").pop()}${kind === "step" ? `. ${curves(model).full}` : ""}`, false, to);
+    if (cut !== null && kind !== "png") return say(`Saved ${fileName(to)}, without the steps that are rolled back. Roll forward to save the whole model.`, true, to);
+    say(`Saved ${fileName(to)}${kind === "step" ? `. ${curves(model).full}` : ""}`, false, to);
   });
-  const openScript = (src: string, name: string, at: string | null) => { load(src, `Opened ${name}`); setPath(at); setSaved(at ? src : null); if (mode === "draft") setMode("design"); };
+  const toDesign = () => { if (live.current.mode === "draft") setMode("design"); };
+  const queue = (l: Job[]) => setCads((o) => [...o, ...l]);
   const openDxf = (src: string, at: string | null) => {
     const { doc, skipped } = readDxf(src);
     engine.load(doc);
@@ -693,31 +717,47 @@ export function App() {
     setPlan(at);
     if (skipped.length) say(`Opened. Left out what Tessel cannot draw: ${skipped.join(", ")}.`, true);
   };
+  const forgetRecent = (p: string) => setRecent((o) => { const n = o.filter((x) => x !== p); keep("recent", n); return n; });
   const openAt = (p: string) => attempt(async () => {
-    if (isCad(p)) return setCad({ path: p });
-    try {
-      const src = await call<string>("open", { path: p });
-      if (/\.dxf$/i.test(p)) openDxf(src, p); else openScript(src, plain(p)!, p);
-      remember(p);
-    } catch (e) { setRecent((o) => { const n = o.filter((x) => x !== p); keep("recent", n); return n; }); throw e; }
+    if (isCad(p) || isForeign(p)) return queue([{ path: p }]);
+    if (!/\.dxf$/i.test(p)) { await proj.open(p); return toDesign(); }
+    try { openDxf(await call<string>("open", { path: p }), p); remember(p); } catch (e) { forgetRecent(p); throw e; }
   });
   const openCad = () => attempt(async () => { const p = await pickOpen("cad"); if (p) await openAt(p); });
   const open = () => attempt(async () => { const p = await pickOpen(); if (p) await openAt(p); });
+  // Handed over by the computer: a double click, or a file dropped on the icon.
+  live.current.take = (l) => {
+    if (!l.length) return;
+    if (locked) return say("The agent is working. Open the file when it is done.", true);
+    const own = l.filter((p) => !isCad(p) && !isForeign(p));
+    if (own.length > 1) say("One model is open at a time, so only the first one opened.", true);
+    if (own[0]) void openAt(own[0]);
+    queue(l.filter((p) => isCad(p) || isForeign(p)).map((p, i) => ({ path: p, into: i > 0 || !!own[0] })));
+  };
+  /** A model or drawing dropped on the window. Its place on the disk is not told, so a copy opens. */
+  const dropped = async (f: File) => {
+    if (/\.dxf$/i.test(f.name)) return openDxf(await f.text(), null);
+    const id = nextFeed();
+    try {
+      await proj.open(await feed(f, id), "copy");
+      toDesign();
+      say(`Opened a copy of ${f.name}. Save asks where to keep it.`);
+    } finally { forget(id); }
+  };
   const saveDrawing = (as = false) => attempt(async () => {
-    const to = plan && !as ? plan : await pickSave(`${plan?.split("/").pop()?.replace(/\.\w+$/, "") ?? "drawing"}.dxf`);
+    const to = plan && !as ? plan : await pickSave(`${plain(plan) ?? "drawing"}.dxf`);
     if (!to) return;
     await call("save", { path: to, kind: "text", text: writeDxf(engine.doc) });
     setPlan(to);
     remember(to);
-    say(`Saved ${to.split("/").pop()}`, false, to);
+    say(`Saved ${fileName(to)}`, false, to);
   });
   const openDrawing = () => attempt(async () => { const p = await pickOpen("dxf"); if (p) await openAt(p); });
   const newDrawing = () => { engine.load(blank()); setPlan(null); engine.shell.zoom?.("extents"); say("New drawing. Undo brings the last one back."); };
   /** Another model's parts, brought into this one and set down beside it. */
   const insertAt = (p: string) => attempt(async () => {
-    if (isCad(p)) return setCad({ path: p, into: true });
-    if (!/\.rhai$/i.test(p)) throw new Error("Only Tessel models (.rhai) and STEP, STL or 3MF files can be inserted.");
-    await insertScript(await call<string>("open", { path: p }), plain(p) ?? "part");
+    if (!isModel(p)) return queue([{ path: p, into: true }]);
+    await insertScript(await call<string>("work_peek", { path: p }), plain(p) ?? "part");
   });
   const insertScript = async (other: string, name: string) => {
     const m = await call<ModelInfo>("try", { script: other }).catch((e) => { throw new Error(`That model does not build, so it was not inserted: ${text(e)}`); });
@@ -728,8 +768,8 @@ export function App() {
     if (r.left.length) say(`Inserted ${name}, without ${r.left.join(" and ")}.`);
   };
   const insertModel = () => (locked ? say("The agent is working on the model. Insert when it is done, or stop it first.", true) : void attempt(async () => { const p = await pickOpen(); if (p) await insertAt(p); }));
-  const newPart = () => { setPath(null); setSaved(null); load(NEW, "New part"); setMode("design"); };
-  const example = (x: { name: string; script: string }) => { setPath(null); setSaved(null); load(x.script, x.name); };
+  const newPart = () => void attempt(async () => { await proj.create("New part", NEW); setMode("design"); });
+  const example = (x: { name: string; script: string }) => void attempt(async () => { await proj.create(x.name, x.script); toDesign(); });
   const copy = (t: string, what: string) => void navigator.clipboard.writeText(t).then(() => say(`${what} copied`), () => say("Could not copy that.", true));
   const slice = () => attempt(async () => {
     await call("slice", bed.ask);
@@ -754,6 +794,13 @@ export function App() {
     await look();
   });
   const locked = !!poll?.chat.running;
+  proj.hands.current = {
+    adopt, locked, material: prefs.material, remember, forget: forgetRecent,
+    doc: () => live.current.doc,
+    settings: () => live.current.settling ?? { plan: bed.plan, machine: prefs.machine, material: prefs.material, slice: prefs.slice, flow: prefs.flow, stress: testSettings(stressStore.get()) },
+  };
+  // Finished tests are kept with the project.
+  useEffect(() => { if (poll) proj.tested(active, JSON.stringify([poll.flow.field, poll.stress.field, poll.goals.rev, Object.values(poll.sims).map((x) => x.rev)])); }, [poll, active]); // eslint-disable-line
   const drafts = useDrafts(poll?.chat.id ?? "", draft, setDraft, files, setFiles);
   const account = accounts?.find((a) => a.id === prefs.account);
   live.current.name = account?.tool === "codex" ? "Codex" : "Claude";
@@ -878,6 +925,28 @@ export function App() {
     SAVE: () => void save("script"), OPEN: () => void open(), NEW: newPart, EXPORT: () => void save("3mf"), STL: () => void save("stl"), STEP: () => void save("step"), PRINT: () => setMode("print"),
     SKETCH: () => (locked ? say("The agent is working on the model. Sketch when it is done, or stop it first.", true) : setSketchOn({ session: null })),
   };
+  const io = {
+    new: () => (flat ? newDrawing() : newPart()), open: () => void (flat ? openDrawing() : open()), save: () => void (flat ? saveDrawing() : save("script")), saveas: () => void (flat ? saveDrawing(true) : save("script", true)),
+    share: () => void attempt(() => proj.save({ share: true })), unsaved: () => proj.setAsk({ kind: "unsaved" }), revert: () => (path && proj.dirty ? proj.setAsk({ kind: "revert" }) : say(path ? "It is the same as the saved file." : "This model is in no file yet.")),
+    report: () => proj.setAsk({ kind: "report" }), insert: insertModel, step: () => void save("step"), "3mf": () => void save("3mf"), stl: () => void save("stl"), png: () => void save("png"), rhai: () => void save("rhai"),
+    undo: () => (board ? board.undo() : !locked && travel(-1)), redo: () => (board ? board.redo() : !locked && travel(1)),
+    draft: () => setMode("draft"), design: () => setMode("design"), print: () => setMode("print"), sim: () => setMode(test), agent: () => setPanels({ showLeft: !panels.showLeft }), side: () => setPanels({ showRight: !panels.showRight }), only: () => focus(),
+    search: () => setAsking(true), keys: () => setKeys(true), versions: () => { setMode("design"); setTab("versions"); setPanels({ showRight: true }); }, chat: () => write(),
+  } as Record<string, () => void>;
+  const chooseMenu = useRef((_id: string) => {});
+  chooseMenu.current = (id) => {
+    // The page has had the key already.
+    if (Date.now() - live.current.keyed < 300) return;
+    const el = document.activeElement as HTMLElement | null, writing = !!el && /TEXTAREA|INPUT/.test(el.tagName) && (el as HTMLInputElement).type !== "range";
+    if (writing && (id === "undo" || id === "redo")) return void document.execCommand(id);
+    if (document.querySelector("dialog[open]")) return;
+    if (locked && ["new", "open", "insert", "revert"].includes(id)) return say("The agent is working. Try again when it is done, or stop it first.", true);
+    io[id]?.();
+  };
+  useEffect(() => hear<string>("menu", (id) => chooseMenu.current(id)), []);
+  // The window is about to close: the last word typed goes in too.
+  useEffect(() => hear("closing", () => void proj.flush()), []); // eslint-disable-line
+
   // Next things to ask for: only what fits the workspace on screen.
   const ideas: Idea[] = error || (flat ? !engine.doc.ents.length : !model?.parts.length) ? [] : flat ? [
     { label: "Add the dimensions", ask: "Add the missing dimensions" }, { label: "Make it a solid", ask: "Make it a solid" },
@@ -904,14 +973,17 @@ export function App() {
     const over = (e: DragEvent) => { if (e.dataTransfer?.types.includes("Files")) { e.preventDefault(); setDropping(true); } };
     const leave = (e: DragEvent) => { if (!e.relatedTarget) setDropping(false); };
     const drop = (e: DragEvent) => {
-      const l = [...(e.dataTransfer?.files ?? [])], f = l[0];
-      if (!f) return;
+      const l = [...(e.dataTransfer?.files ?? [])];
+      if (!l.length) return;
       e.preventDefault();
       setDropping(false);
-      if (l.length > 1 || !(/\.(rhai|dxf)$/i.test(f.name) || isCad(f.name)) || (e.target as HTMLElement).closest?.(".chat")) return addFiles(l);
+      if ((e.target as HTMLElement).closest?.(".chat")) return addFiles(l);
+      const cad = l.filter((x) => isCad(x.name) || isForeign(x.name)), own = l.filter((x) => isModel(x.name) || /\.dxf$/i.test(x.name)), rest = l.filter((x) => !cad.includes(x) && !own.includes(x));
+      if (rest.length) addFiles(rest);
+      if (!cad.length && !own.length) return;
       if (locked) return say("The agent is working. Open the file when it is done.", true);
-      if (isCad(f.name)) return setCad({ file: f });
-      void attempt(async () => { const t = await f.text(); if (/\.dxf$/i.test(f.name)) openDxf(t, null); else openScript(t, plain(f.name)!, null); });
+      if (own.length > 1) say("One model is open at a time, so only the first one opened.", true);
+      void attempt(async () => { if (own[0]) await dropped(own[0]); queue(cad.map((file, i) => ({ file, into: i > 0 || !!own[0] }))); });
     };
     addEventListener("dragover", over); addEventListener("dragleave", leave); addEventListener("drop", drop);
     return () => { removeEventListener("dragover", over); removeEventListener("dragleave", leave); removeEventListener("drop", drop); };
@@ -953,6 +1025,7 @@ export function App() {
       const k = e.key.toLowerCase(), box = document.querySelector("dialog[open], .ui-dm__panel");
       const go = (f: () => void) => { e.preventDefault(); f(); };
       if (e.metaKey || e.ctrlKey) {
+        live.current.keyed = Date.now();
         const spaces = ["draft", "design", "print", test] as const;
         if (k === "k") return go(() => setAsking((o) => !o));
         if (box) return;
@@ -960,6 +1033,7 @@ export function App() {
         if (e.code === "KeyB") return go(() => setPanels(e.altKey ? { showRight: !panels.showRight } : { showLeft: !panels.showLeft }));
         if (k === ".") return go(focus);
         if (k === "j") return go(write);
+        if (k === "n" && !e.shiftKey && !flat && !locked) return go(newPart);
         if (board) return; // the drawing and the sketch have their own keys
         if (mode === "design" && !typing && model) {
           if (k === "d" && sel.length) return go(() => parts.copies(sel, "copy"));
@@ -1056,22 +1130,27 @@ export function App() {
     { group: "File", label: "New part", icon: Icons.cube, off: locked, run: newPart },
     { group: "File", label: "New drawing", icon: Icons.pen, off: locked, run: () => { setMode("draft"); newDrawing(); } },
     { group: "File", label: "Open a model", icon: Icons.open, off: locked, run: () => void open() },
-    { group: "File", label: "Open STEP, STL or 3MF", icon: Icons.open, words: "import cad solidworks fusion mesh file stp", off: locked, run: () => { setMode("design"); void openCad(); } },
+    { group: "File", label: "Open a file from another program", icon: Icons.open, words: "step stl 3mf obj svg import cad solidworks fusion mesh file stp", off: locked, run: () => { setMode("design"); void openCad(); } },
     { group: "File", label: "Open a DXF drawing", icon: Icons.open, off: locked, run: () => void openDrawing() },
     { group: "File", label: "Save the model", icon: Icons.save, run: () => void save("script") },
+    { group: "File", label: "Save a copy to share", icon: Icons.save, words: "project send without chats", off: !model, run: io.share },
+    { group: "File", label: "Unsaved work", icon: Icons.file, words: "recover lost autosave backup crash", run: io.unsaved },
+    { group: "File", label: "Go back to the saved file", icon: Icons.undo, words: "revert discard", off: locked || !path || !proj.dirty, run: io.revert },
+    { group: "File", label: "Export the script", icon: Icons.save, words: "rhai text code", off: !script, run: io.rhai },
     { group: "File", label: "Export STEP", icon: Icons.save, off: !model, run: () => void save("step") },
     { group: "File", label: "Export 3MF", icon: Icons.save, off: !model, run: () => void save("3mf") },
     { group: "File", label: "Export STL", icon: Icons.save, off: !model, run: () => void save("stl") },
     { group: "File", label: "Export picture", icon: Icons.save, words: "png image", off: !model, run: () => void save("png") },
-    ...recent.map((p) => ({ group: "Recent", label: plain(p)!, about: p.split("/").slice(-2, -1)[0], icon: Icons.file, off: locked, run: () => void openAt(p) })),
+    ...recent.map((p) => ({ group: "Recent", label: plain(p)!, about: p.split(/[/\\]/).slice(-2, -1)[0], icon: Icons.file, off: locked, run: () => void openAt(p) })),
     ...(boot?.examples ?? []).map((x) => ({ group: "Examples", label: x.name, icon: Icons.cube, off: locked, run: () => { example(x); setMode("design"); } })),
     ...LOOKS.map(([look, label]) => ({ group: "View", label, icon: Icons.look, words: "style", off: mode === "draft", run: () => setEyes({ look }) })),
     { group: "View", label: eyes.flat ? "Turn perspective on" : "Turn perspective off", icon: Icons.look, keys: "O", words: "orthographic parallel", run: () => setEyes({ flat: !eyes.flat }) },
     { group: "View", label: "Show only the model", icon: Icons.eye, keys: "⌘.", words: "hide panels focus", run: focus },
     { group: "View", label: "Light theme", icon: Icons.sun, run: () => setTheme("light") },
     { group: "View", label: "Dark theme", icon: Icons.moon, run: () => setTheme("dark") },
-    { group: "View", label: "Match the Mac's theme", icon: Icons.sun, words: "system auto", run: () => setTheme("system") },
+    { group: "View", label: `Match the ${COMPUTER}'s theme`, icon: Icons.sun, words: "system auto", run: () => setTheme("system") },
     { group: "Tessel", label: "Accounts and sign-in", icon: Icons.person, run: () => setShowAccounts(true) },
+    { group: "Tessel", label: "Problem report", icon: Icons.warn, words: "bug crash error log support", run: io.report },
     { group: "Tessel", label: "Keyboard shortcuts", icon: Icons.keys, keys: "?", run: () => setKeys(true) },
   ], [asking]); // eslint-disable-line
 
@@ -1080,13 +1159,13 @@ export function App() {
   const mainAccount = accounts?.find((a) => a.id === "claude:");
 
   return (
-    <div className="app" data-mac={inApp || undefined} data-sizing={sizing || undefined} data-left={panels.showLeft || undefined} data-right={panels.showRight || undefined} data-sketch={(mode === "design" && !!sketchOn?.session) || undefined}
+    <div className="app" data-mac={(inApp && isMac) || undefined} data-sizing={sizing || undefined} data-left={panels.showLeft || undefined} data-right={panels.showRight || undefined} data-sketch={(mode === "design" && !!sketchOn?.session) || undefined}
       style={{ "--left": `${space.left}px`, "--right": `${space.right}px`, "--chat": `${left}px`, "--side": `${right}px` } as React.CSSProperties}>
       <div className="stage" ref={host} style={flat ? { visibility: "hidden" } : undefined} />
       {flat && (
         <DraftView engine={engine} ghost={ghost && { ...ghost, name: live.current.name }} dark={dark} inset={space} say={say} onSave={() => void saveDrawing()} onOpen={() => void openDrawing()} onNew={newDrawing}
-          onPdf={(pdf) => void attempt(async () => { const to = await pickSave(`${plan?.split("/").pop()?.replace(/\.\w+$/, "") ?? "drawing"}.pdf`); if (!to) return; await call("save", { path: to, kind: "bytes", text: pdf }); say(`Saved ${to.split("/").pop()}`, false, to); })}
-          onSolid={(kind, ents, value, axis) => { const src = toSolid(kind, ents, value, axis); setPath(null); setSaved(null); load(src, "Made from a drawing"); setMode("design"); return "Made a solid. It is in Design."; }}
+          onPdf={(pdf) => void attempt(async () => { const to = await pickSave(`${plain(plan) ?? "drawing"}.pdf`); if (!to) return; await call("save", { path: to, kind: "bytes", text: pdf }); say(`Saved ${fileName(to)}`, false, to); })}
+          onSolid={(kind, ents, value, axis) => { const src = toSolid(kind, ents, value, axis); load(src, "Made from a drawing"); setMode("design"); return "Made a solid. It is in Design."; }}
           onViews={() => void attempt(async () => {
             if (!model) throw new Error("There is no model yet. Make one in Design.");
             const data = await bin("mesh"), n = new Uint32Array(data), f = new Float32Array(data), edges: number[] = [];
@@ -1103,7 +1182,7 @@ export function App() {
         <div className="top-start">
         {!panels.showLeft && <Tooltip content="Show the agent" shortcut="⌘B"><IconButton icon={Icons.left} label="Show the agent" size="sm" onClick={() => setPanels({ showLeft: true })} /></Tooltip>}
         <DropdownMenu aria-label="File" width={230}
-          trigger={({ toggle, triggerProps }) => <Button variant="secondary" size="sm" icon={Icons.file} title="New, open, save and export" {...triggerProps} onClick={toggle}><span className="file-name">{plain(flat ? plan : path) ?? "Untitled"}</span>{!flat && path && saved !== script && <i className="unsaved" title="Changed since you saved it" />}</Button>}
+          trigger={({ toggle, triggerProps }) => <Button variant="secondary" size="sm" icon={Icons.file} title="New, open, save and export" {...triggerProps} onClick={toggle}><span className="file-name">{flat ? plain(plan) ?? "Untitled" : plain(path) ?? (proj.name || "Untitled")}</span>{!flat && proj.dirty && <i className="unsaved" title={path ? "Changed since you saved it" : "In no file yet. Tessel keeps it for you"} />}</Button>}
           items={flat ? [
             { label: "New drawing", icon: Icons.file, disabled: locked, onSelect: newDrawing },
             { label: "Open DXF", icon: Icons.open, shortcut: "⌘O", disabled: locked, onSelect: openDrawing },
@@ -1112,41 +1191,46 @@ export function App() {
             { label: "Save as", onSelect: () => saveDrawing(true) },
             { label: "Print to PDF", icon: Icons.printer, shortcut: "⌘P", divider: true, onSelect: () => engine.start("PLOT") },
           ] : [
-            { label: "New part", icon: Icons.cube, disabled: locked, onSelect: newPart },
+            { label: "New part", icon: Icons.cube, shortcut: "⌘N", disabled: locked, onSelect: newPart },
             { label: "Open", icon: Icons.open, shortcut: "⌘O", disabled: locked, onSelect: open },
             ...(recent.length ? [{ label: "Open recent", disabled: locked, submenu: recent.map((p) => ({ label: plain(p)!, onSelect: () => void openAt(p) })) }] : []),
             { label: "Examples", icon: Icons.layers, submenu: examples, disabled: locked },
-            { label: "Open STEP, STL or 3MF", icon: Icons.open, description: "Parts made in other CAD programs", disabled: locked, onSelect: openCad },
+            { label: "Unsaved work", description: "Models with changes that are in no file", onSelect: io.unsaved },
+            { label: "Open from another program", icon: Icons.open, description: "STEP, STL, 3MF, OBJ, SVG and more", disabled: locked, onSelect: openCad },
             { label: "Insert a model", icon: Icons.insert, description: "Its parts beside the ones here", disabled: locked || !model, onSelect: insertModel },
             { label: "Save", icon: Icons.save, shortcut: "⌘S", divider: true, onSelect: () => save("script") },
             { label: "Save as", shortcut: "⇧⌘S", onSelect: () => save("script", true) },
+            { label: "Save a copy to share", description: "Without your chats and versions", disabled: !model, onSelect: io.share },
+            ...(path && proj.dirty ? [{ label: "Go back to the saved file", disabled: locked, onSelect: io.revert }] : []),
             { label: "Export STEP", description: `For other CAD programs: ${curves(model).short}`, divider: true, disabled: !model, onSelect: () => save("step") },
             { label: "Export 3MF", description: "For slicers, keeps parts and colours", disabled: !model, onSelect: () => save("3mf") },
             { label: "Export STL", disabled: !model, onSelect: () => save("stl") },
             { label: "Export picture", disabled: !model, onSelect: () => save("png") },
+            { label: "Export the script", description: "Plain text, without versions and tests", disabled: !script, onSelect: () => save("rhai") },
           ]} />
         </div>
         <SegmentedControl aria-label="Workspace" value={isTest(mode) ? "sim" : mode} onChange={(m) => setMode(m === "sim" ? test : m)}
           options={[{ value: "draft", label: "Draft", ariaLabel: "Draft", hint: "Draft", shortcut: "⌘1", icon: Icons.pen }, { value: "design", label: "Design", ariaLabel: "Design", hint: "Design", shortcut: "⌘2", icon: Icons.cube }, { value: "print", label: "Print", ariaLabel: "Print", hint: "Print", shortcut: "⌘3", icon: Icons.layers }, { value: "sim", label: "Simulate", ariaLabel: "Simulate", hint: "Simulate", shortcut: "⌘4", icon: Icons.test }]} />
         <div className="top-end">
-          <Tooltip content="Undo" shortcut="⌘Z"><IconButton icon={Icons.undo} label="Undo" size="sm" disabled={locked || (board ? !board.canUndo : past.at < 1)} onClick={() => (board ? board.undo() : travel(-1))} /></Tooltip>
-          <Tooltip content="Redo" shortcut="⇧⌘Z"><IconButton icon={Icons.redo} label="Redo" size="sm" disabled={locked || (board ? !board.canRedo : past.at >= past.list.length - 1)} onClick={() => (board ? board.redo() : travel(1))} /></Tooltip>
+          <Tooltip content="Undo" shortcut="⌘Z"><IconButton icon={Icons.undo} label="Undo" size="sm" disabled={locked || (board ? !board.canUndo : !proj.undo)} onClick={() => (board ? board.undo() : travel(-1))} /></Tooltip>
+          <Tooltip content="Redo" shortcut="⇧⌘Z"><IconButton icon={Icons.redo} label="Redo" size="sm" disabled={locked || (board ? !board.canRedo : !proj.redo)} onClick={() => (board ? board.redo() : travel(1))} /></Tooltip>
           <Tooltip content="Search everything" shortcut="⌘K"><IconButton icon={Icons.search} label="Search everything" size="sm" onClick={() => setAsking(true)} /></Tooltip>
           <DropdownMenu aria-label="Settings" align="end" width={220} trigger={({ toggle, triggerProps }) => <Tooltip content="Settings"><IconButton icon={Icons.gear} label="Settings" size="sm" {...triggerProps} onClick={toggle} /></Tooltip>}
             items={[
-              ...([["system", "Match the Mac"], ["light", "Light"], ["dark", "Dark"]] as const).map(([v, label]) => ({ label, type: "radio" as const, checked: theme === v, onSelect: () => setTheme(v) })),
+              ...([["system", `Match the ${COMPUTER}`], ["light", "Light"], ["dark", "Dark"]] as const).map(([v, label]) => ({ label, type: "radio" as const, checked: theme === v, onSelect: () => setTheme(v) })),
               { label: "Grid on the bed", type: "checkbox", checked: grid, divider: true, onSelect: () => setGrid(!grid) },
               { label: "Sizes in", submenu: ([["mm", "Millimetres"], ["in", "Inches"]] as const).map(([v, label]) => ({ label, type: "radio" as const, checked: unit === v, onSelect: () => setUnitState(v) })) },
               { label: "Usual panel widths", onSelect: () => setPanels(PANELS) },
               { label: "Keyboard shortcuts", icon: Icons.keys, shortcut: "?", divider: true, onSelect: () => setKeys(true) },
               { label: "Accounts and sign-in", icon: Icons.person, onSelect: () => setShowAccounts(true) },
+              { label: "Problem report", icon: Icons.warn, onSelect: io.report },
             ]} />
           <Tooltip content={panels.showRight ? "Hide the side panel" : "Show the side panel"} shortcut="⌥⌘B"><IconButton icon={Icons.rightSide} label="Side panel" size="sm" pressed={panels.showRight} onClick={() => setPanels({ showRight: !panels.showRight })} /></Tooltip>
         </div>
       </nav>
 
       {panels.showLeft && <><Chat items={items} chat={poll?.chat ?? null} accounts={accounts} prefs={prefs} setPrefs={setPrefs} flat={flat} draft={draft} setDraft={setDraft}
-        onAsk={ask} files={files} setFiles={setFiles} adding={adding} about={mode === "design" && !locked ? tools.label : null} onForget={() => { tools.close(); tools.setAim("part"); setPart(-1); }} onAttach={addFiles} onShot={shoot} skills={skills} onStop={stop} onAccounts={() => setShowAccounts(true)} queued={queued} setQueued={setQueued} script={script} onTurn={turned} say={say} onModel={(src, title) => { example({ name: `From the chat "${title}"`, script: src }); setMode("design"); say("The model from that chat is back. Undo returns to the one you had."); }} ideas={ideas} onCopy={(t) => copy(t, "Message")} onHide={() => setPanels({ showLeft: false })} />
+        onAsk={ask} files={files} setFiles={setFiles} adding={adding} about={mode === "design" && !locked ? tools.label : null} onForget={() => { tools.close(); tools.setAim("part"); setPart(-1); }} onAttach={addFiles} onShot={shoot} skills={skills} onStop={stop} onAccounts={() => setShowAccounts(true)} queued={queued} setQueued={setQueued} script={script} onTurn={turned} say={say} onModel={(src, title) => { load(src, `From the chat "${title}"`); setMode("design"); say("The model from that chat is back. Undo returns to the one you had."); }} ideas={ideas} onCopy={(t) => copy(t, "Message")} onHide={() => setPanels({ showLeft: false })} />
         <Edge side="left" width={left} min={290} max={Math.min(560, vw - space.right - 460)} usual={PANELS.left} onWidth={(left, done) => { setSizing(!done); setPanels({ left }, done); }} /></>}
       {panels.showRight && <Edge side="right" width={right} min={wide ? 340 : 298} max={Math.min(760, vw - space.left - 460)} usual={wide ? PANELS.wide : PANELS.right} onWidth={(w, done) => { setSizing(!done); setPanels(wide ? { wide: w } : { right: w }, done); }} />}
 
@@ -1155,7 +1239,7 @@ export function App() {
           onUse={(set) => { const t = C.read(script); if (t.ok && t.table) change(C.write(script, { ...t.table, active: set }), `Configuration: ${set}`); else if (!t.ok) say(t.why, true); }} say={say} error={error} locked={locked} language={boot?.language ?? ""} base={base}
           sel={sel} hidden={hidden} onPick={(i, add) => setSelState((l) => (!(add || tools.tool?.need === "parts") ? (l.length === 1 && l[0] === i ? [] : [i]) : l.includes(i) ? l.filter((j) => j !== i) : [...l, i]))} onHidden={setHidden} onHover={(i) => view.current?.light(i)}
           partMenu={(list) => parts.menu(list)} onRename={(i) => parts.setAsk({ kind: "rename", list: [i] })} adds={parts.adds()} onRowMenu={(i, x, y) => live.current.menu(i, x, y)} unit={unit}
-          versions={past.list} at={past.at} onVersion={goTo} live={locked ? poll?.chat.live ?? null : null} work={work} agent={live.current.name} tools={tools} row={row} onRow={(n) => { setRow(n); setTab("script"); }}
+          proj={proj} onVersion={goTo} live={locked ? poll?.chat.live ?? null : null} work={work} agent={live.current.name} tools={tools} row={row} onRow={(n) => { setRow(n); setTab("script"); }}
           onReset={() => void attempt(reset)} onFix={fix} onCopy={copy} onScript={edit} onCommit={commit}
           onLive={(p, v) => { cancelAnimationFrame(drag.current); drag.current = requestAnimationFrame(() => build(script, { set: { [p.name]: v }, cut })); }} />
       )}
@@ -1207,6 +1291,8 @@ export function App() {
 
       {mode === "design" && <Ribbon t={tools} locked={locked || !model} />}
       <div className="tools" data-flat={flat || undefined}>
+        <WorkBar work={proj} onSave={() => void attempt(() => proj.save({ as: true }))} />
+        {versus && <CompareKey c={versus} unit={unit} onClose={endVersus} />}
         {cut !== null && !locked && <div className="float rolled" role="status"><i>{Icons.undo}</i><p><b>Rolled back.</b> {model?.extra.rolled ? `${model.extra.rolled.replace(/^Rolled back: t/, "T").replace(/ out of this model$/, " out")}${mode === "design" ? "" : ", here too"}.` : "The steps below the bar are left out."}</p><Button size="sm" variant="secondary" onClick={() => roll(null)}>Roll forward</Button></div>}
         {locked && poll && <LiveBar poll={poll} name={live.current.name} items={poll.chat.work?.id === poll.chat.id ? items : []} onStop={stop} />}
         {mode === "print" && !making && layers > 0 && !locked && <LayerBar pieces={bed.solid} setPieces={bed.setSolid} layers={layers} layer={layer} height={poll?.slice.summary?.height ?? prefs.slice.layer} each={each[layer - 1]} setLayer={(n) => { setLayerState(n); view.current?.setLayer(n); }} />}
@@ -1228,11 +1314,13 @@ export function App() {
         </div>
       )}
 
-      {dropping && <div className="dropping"><p>Drop to give it to the agent<small>A model, a drawing (.dxf) or a STEP, STL or 3MF file opens, unless you drop it on the chat</small></p></div>}
+      {dropping && <div className="dropping"><p>Drop to give it to the agent<small>Models, drawings and files of other CAD programs open, unless you drop them on the chat</small></p></div>}
       <Palette open={asking} onClose={() => setAsking(false)} actions={actions} />
       <MenuAt at={menu} items={menu?.items ?? []} label={menu?.label ?? ""} onClose={() => setMenu(null)} />
       <PartDialogs parts={parts} />
-      <Import job={cad} model={!!model?.parts.length && !error} onClose={() => setCad(null)} onAdd={insertScript} onNew={(src, name, at) => { openScript(src, name, null); if (at) remember(at); }} />
+      <Import job={cads[0] ?? null} more={cads.length - 1} unit={unit} model={!!model?.parts.length && !error} onClose={() => setCads((l) => l.slice(1))} onAdd={insertScript} onNew={async (src, name, at) => { await proj.create(name, src, `Opened ${name}`); toDesign(); if (at) remember(at); }} />
+      <WorkDialogs work={proj} locked={locked} say={say} />
+      <Compare work={proj} unit={unit} onShow={showVersus} />
       <Configs open={table} onClose={() => setTable(false)} model={model} script={script} onChange={change} say={say} />
       <Dialog open={!!naming} onOpenChange={(o) => !o && setNaming(null)} title={naming?.at === null ? "Save this view" : "Rename the view"} size="sm" footer={<><Button variant="secondary" onClick={() => setNaming(null)}>Cancel</Button><Button disabled={!naming?.name.trim()} onClick={nameView}>Save</Button></>}>
         <form className="form" onSubmit={(e) => { e.preventDefault(); nameView(); }}><TextField label="Name" autoFocus value={naming?.name ?? ""} onFocus={(e) => e.target.select()} onChange={(e) => setNaming((o) => o && { ...o, name: e.target.value })} hint={naming?.at === null ? `It goes under Views. ⌥${Math.min(9, cams.length + 1)} goes back to it` : undefined} /></form>
@@ -1240,7 +1328,7 @@ export function App() {
       <Shortcuts open={keys} onOpenChange={setKeys} />
 
       <Dialog open={showAccounts} onOpenChange={setShowAccounts} title="Work with your own agent" size="md"
-        description="Tessel uses the Claude Code or Codex sign-in on this Mac, so agents run on the plan you already pay for. Tessel never sees your password."
+        description={`Tessel uses the Claude Code or Codex sign-in on this ${COMPUTER}, so agents run on the plan you already pay for. Tessel never sees your password.`}
         footer={<Button onClick={() => setShowAccounts(false)}>Done</Button>}>
         {!accounts && <p className="looking" role="status"><Spinner />Looking for your accounts</p>}
         <ul className="accounts">

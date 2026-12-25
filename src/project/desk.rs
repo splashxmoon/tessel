@@ -397,7 +397,8 @@ impl Work {
         self.store(&v)
     }
     pub fn show(&mut self, id: &str, png: &[u8]) -> Result<(), String> {
-        if !png.starts_with(b"\x89PNG") && !png.starts_with(b"\xff\xd8") {
+        let webp = png.starts_with(b"RIFF") && png.get(8..12) == Some(b"WEBP");
+        if !png.starts_with(b"\x89PNG") && !webp || png.len() > 2_000_000 {
             return Err("That is not a picture.".into());
         }
         self.change(id, |v| v.picture = true)?;

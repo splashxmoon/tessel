@@ -1,5 +1,6 @@
 "use client";
 
+import { keysOf } from "@/lib/platform";
 import {
   createElement,
   Fragment,
@@ -462,7 +463,7 @@ function MenuLevel({ id, items, empty, labelledBy, label, onPick, onClose, onBac
                   </span>
                   {item.description && <span className="ui-dm__desc">{item.description}</span>}
                 </span>
-                {item.shortcut && <kbd className="ui-dm__kbd">{item.shortcut}</kbd>}
+                {item.shortcut && <kbd className="ui-dm__kbd">{keysOf(item.shortcut)}</kbd>}
                 {item.submenu && (
                   <span className="ui-dm__more" aria-hidden="true">
                     <ChevronIcon />

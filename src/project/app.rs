@@ -864,6 +864,25 @@ impl App {
         Ok(json!({"path": path, "notes": notes}))
     }
 
+    /// The script in a model, to be put into the one that is open. The CAD
+    /// files it is made of come along.
+    fn peek(&self, path: &Path) -> Result<Value, String> {
+        let path = real(path);
+        let all = load(&path)?.all;
+        let src = script_in(all.get("model.rhai").cloned().unwrap_or_default())
+            .map_err(|e| format!("{} did not open: {e}.", disk::called(&path)))?;
+        if is_project(&path) {
+            for (n, b) in &all {
+                if let Some(f) = n.strip_prefix("files/") {
+                    files::bring(&self.dir, f, b);
+                }
+            }
+        } else {
+            files::opened(&path, &src, &self.dir);
+        }
+        Ok(json!(src))
+    }
+
     fn watch_work(&self, a: &Value) -> Result<Value, String> {
         let mut d = lock(&self.desk);
         let w = d.work.as_mut().ok_or("Nothing is open.")?;
@@ -1040,6 +1059,7 @@ impl App {
             "work_new" => self.new_work(a),
             "work_open" => self.open_work(a),
             "work_save" => self.save_work(a),
+            "work_peek" => self.peek(&arg::<PathBuf>(a, "path")?),
             "work_watch" => self.watch_work(a),
             "work_tests" => self
                 .take_tests(a["material"].as_str().unwrap_or(""))

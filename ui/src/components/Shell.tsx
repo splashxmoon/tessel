@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Dialog } from "@/components/ui/dialog";
 import { Kbd } from "@/components/ui/kbd";
 import { change, KEYS as OWN, keyOf, load, store, type Changed } from "@/lib/keys";
+import { isMac, keysOf } from "@/lib/platform";
 import { Icons } from "./icons";
 
 /** The edge of a panel: drag it, use the arrow keys, or double-click for the usual width. */
@@ -57,7 +58,7 @@ export function Palette({ open, onClose, actions }: { open: boolean; onClose: ()
             <li key={`${a.group}${a.label}`} role="presentation">
               {!q && a.group !== found[i - 1]?.group && <h4>{a.group}</h4>}
               <button id={`palette-${i}`} role="option" aria-selected={i === at} tabIndex={-1} onPointerMove={() => i !== at && setAt(i)} onClick={() => run(a)}>
-                <i>{a.icon}</i><span>{a.label}</span>{(a.about || q) && <small>{a.about ?? a.group}</small>}{a.keys && <Kbd keys={a.keys} />}
+                <i>{a.icon}</i><span>{a.label}</span>{(a.about || q) && <small>{a.about ?? a.group}</small>}{a.keys && (isMac ? <Kbd keys={a.keys} /> : <kbd>{keysOf(a.keys)}</kbd>)}
               </button>
             </li>
           ))}
@@ -70,7 +71,7 @@ export function Palette({ open, onClose, actions }: { open: boolean; onClose: ()
 }
 
 const KEYS: [string, [string, string][]][] = [
-  ["Anywhere", [["⌘K", "Search everything"], ["⌘1 to ⌘4", "Draft, Design, Print, Simulate"], ["⌘B", "Show or hide the agent"], ["⌥⌘B", "Show or hide the side panel"], ["⌘.", "Only the model"], ["⌘J", "Write to the agent"], ["⌘S", "Save"], ["⌘O", "Open"], ["⌘Z", "Undo"], ["⇧⌘Z", "Redo"]]],
+  ["Anywhere", [["⌘K", "Search everything"], ["⌘1 to ⌘4", "Draft, Design, Print, Simulate"], ["⌘B", "Show or hide the agent"], ["⌥⌘B", "Show or hide the side panel"], ["⌘.", "Only the model"], ["⌘J", "Write to the agent"], ["⌘S", "Save"], ["⌘O", "Open"], ["⌘N", "New part"], ["⌘Z", "Undo"], ["⇧⌘Z", "Redo"]]],
   ["The model", [["Double-click", "Fit a part, or everything from empty space"], ["⌥1 to ⌥9", "Saved views"], ["Two fingers", "Turn the view on a trackpad"], ["⇧ two fingers", "Slide the view"], ["Pinch", "Zoom"], ["Drag the cube", "Turn the view"]]],
   ["Parts", [["⇧-click", "Choose more than one"], ["⌘A", "Choose all"], ["Numbers while dragging", "An exact distance, angle or %, Return keeps it, Esc puts it back"], ["Arrows", "Nudge 1 mm, ⇧ for 10"], ["Page up, down", "Nudge up and down"], ["⌘D", "Duplicate"], ["⌫", "Delete"], ["⇧F10", "Menu for the chosen part"], ["Esc", "Choose nothing"]]],
   ["Design tools", [["/", "Type a command"], ["Return", "Finish a tool, or repeat the last one"], ["⌘Z", "Put the tool away"], ["⇧ and drag", "A box around things: from the left all inside, from the right what it touches"], ["⌥-click", "What is behind"], ["Esc", "One step back"]]],
@@ -95,7 +96,7 @@ export function Shortcuts({ open, onOpenChange }: { open: boolean; onOpenChange:
             const r = change(k.id, e.key, own);
             if ("why" in r) setWhy(r.why); else { put(r.own); setWhy(null); }
           }}>{on === k.id ? "Press a key" : keyOf(k.id, own).toUpperCase()}</button></dd></div>)}
-        {rows.map(([k, l]) => <div key={k}><dt>{l}</dt><dd><kbd>{k}</kbd></dd></div>)}</dl></section>)}</div>
+        {rows.map(([k, l]) => <div key={k}><dt>{keysOf(l)}</dt><dd><kbd>{keysOf(k)}</kbd></dd></div>)}</dl></section>)}</div>
     </Dialog>
   );
 }
