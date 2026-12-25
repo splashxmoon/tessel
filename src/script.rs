@@ -214,12 +214,24 @@ fn whole(d: &Dynamic) -> Res<i64> {
     }
 }
 
+const FARTHEST: f64 = 1e7;
 fn solid(m: Manifold) -> Res<Solid> {
     if m.status() != Error::NoError {
         return err(format!(
             "that shape is not a valid solid ({:?})",
             m.status()
         ));
+    }
+    // Past this a view, a print and a test can no longer tell a millimetre.
+    let b = m.bounding_box();
+    let off = |v: f64| !v.is_finite() || v.abs() > FARTHEST;
+    let far = [b.min, b.max]
+        .iter()
+        .any(|p| off(p.x) || off(p.y) || off(p.z));
+    if far && !m.is_empty() {
+        return err(
+            "this reaches more than 10 km from the origin, which is too far to work with; check its sizes and moves",
+        );
     }
     Ok(Solid(Arc::new(m), Arc::default(), None))
 }
