@@ -3,7 +3,9 @@
 //! All slow, so ignored. Run all of them, on a quiet machine:
 //! cargo test --release --locked -p tessel --test cfd_validation -- --ignored --nocapture --test-threads 1
 //! TESSEL_CFD_SCALE=0.5 halves every grid for a quick look; the checks are
-//! then left out and only the table is printed.
+//! then left out and only the table is printed. TESSEL_CFD_ONE=1 runs only
+//! the finest of the three grids: the same drag, a quarter less waiting, and no
+//! grid convergence index. The checks stay.
 //!
 //! Two kinds of case, marked in the table:
 //! - "seen": a choice was made with it in view while the wall model was being
@@ -50,7 +52,7 @@
 //!   with 1700 taken off for the smooth start. Good to about 3%.
 use std::sync::Mutex;
 use std::sync::atomic::AtomicBool;
-use tessel::cfd::{Options, Report, Settings, grid_study};
+use tessel::cfd::{Options, Report, Settings, grid_study, run_with};
 use tessel::mesh::Mesh;
 use tessel::script::build_simple;
 
@@ -134,7 +136,12 @@ fn study(c: &Case, mesh: &Mesh) -> Report {
         ground: c.ground,
         passes: c.passes,
     };
-    let (r, _) = grid_study(mesh, &s, &c.options, &AtomicBool::new(false), &|_, _, _| {}).unwrap();
+    let cancel = AtomicBool::new(false);
+    let (r, _) = if std::env::var("TESSEL_CFD_ONE").is_ok() {
+        run_with(mesh, &s, &c.options, &cancel, &|_, _, _| {}).unwrap()
+    } else {
+        grid_study(mesh, &s, &c.options, &cancel, &|_, _, _| {}).unwrap()
+    };
     let kind = if c.kind == Kind::Seen {
         "seen"
     } else {
@@ -212,29 +219,35 @@ fn ahmed_case(name: &str, kind: Kind, slant: f64, cd: (f64, f64)) -> Report {
 #[test]
 #[ignore = "slow"]
 fn ahmed_25() {
-    ahmed_case(
+    let r = ahmed_case(
         "Ahmed body, 25 degree slant",
         Kind::Seen,
         25.0,
         (0.285, 0.015),
     );
+    hold("cd", r.cd, 0.285, 0.15);
 }
 
 #[test]
 #[ignore = "slow"]
 fn ahmed_35() {
-    ahmed_case(
+    // The flow has let go of the whole slant, as it should, but the pressure
+    // behind the body is too low: 37% too much drag.
+    let r = ahmed_case(
         "Ahmed body, 35 degree slant",
         Kind::Seen,
         35.0,
         (0.26, 0.015),
     );
+    hold("cd", r.cd, 0.26, 0.4);
 }
 
 #[test]
 #[ignore = "slow"]
 fn ahmed_square_back() {
-    ahmed_case("Ahmed body, square back", Kind::Blind, 0.001, (0.25, 0.02));
+    // 39% too much, for the same reason.
+    let r = ahmed_case("Ahmed body, square back", Kind::Blind, 0.001, (0.25, 0.02));
+    hold("cd", r.cd, 0.25, 0.42);
 }
 
 /// The section of NASA TN D-926, figure 1: station, upper, lower, percent.
@@ -291,13 +304,10 @@ fn thick_wing(name: &str, angle: f64, height: Option<f64>, cl: f64, cd: f64) -> 
 #[ignore = "slow"]
 fn thick_wing_free() {
     for (angle, cl, cd) in [(0.0, 0.54, 0.065), (8.0, 0.95, 0.145)] {
-        thick_wing(
-            &format!("Wing TN D-926, {angle} degrees"),
-            angle,
-            None,
-            cl,
-            cd,
-        );
+        let name = format!("Wing TN D-926, {angle} degrees");
+        let r = thick_wing(&name, angle, None, cl, cd);
+        hold("cl", r.cl, cl, 0.12);
+        hold("cd", r.cd, cd, 0.22);
     }
 }
 
@@ -305,13 +315,10 @@ fn thick_wing_free() {
 #[ignore = "slow"]
 fn thick_wing_near_the_ground() {
     for (height, cl, cd) in [(0.333, 0.82, 0.093), (0.167, 0.915, 0.087)] {
-        thick_wing(
-            &format!("The same at 4 degrees, {height} chords up"),
-            4.0,
-            Some(height),
-            cl,
-            cd,
-        );
+        let name = format!("The same at 4 degrees, {height} chords up");
+        let r = thick_wing(&name, 4.0, Some(height), cl, cd);
+        hold("cl", r.cl, cl, 0.08);
+        hold("cd", r.cd, cd, 0.08);
     }
 }
 
@@ -334,7 +341,7 @@ fn naca(code: &str, angle: f64, no_lift: f64, section_drag: f64, kind: Kind) {
     // Chord 1 m, span 1.5 m, at 45 m/s: Reynolds number 3 million.
     let src =
         format!(r#"naca("{code}", 1000).extrude(1500).rotate(90, 0, 0).rotate(0, {angle}, 0)"#);
-    run(&Case {
+    let r = run(&Case {
         options: Options {
             ref_area_mm2: Some(1.5e6),
             ref_length_mm: Some(1000.0),
@@ -352,6 +359,19 @@ fn naca(code: &str, angle: f64, no_lift: f64, section_drag: f64, kind: Kind) {
             140,
         )
     });
+    // Lift comes out up to a third above Helmbold's formula, and at no lift
+    // the drag is a third to a half of the reference. The cells miss by up to
+    // 0.007 of the planform, so the drag is held in those terms.
+    assert!(
+        scale() < 1.0 || (r.cl - cl).abs() < 0.02 + 0.26 * cl,
+        "cl {:.4} against {cl:.4}",
+        r.cl
+    );
+    assert!(
+        scale() < 1.0 || (r.cd - cd).abs() < 0.007,
+        "cd {:.4} against {cd:.4}",
+        r.cd
+    );
 }
 
 #[test]
@@ -428,6 +448,7 @@ fn naca_0012_pressures() {
     }
     let rms = (squares / GREGORY.len() as f64).sqrt();
     println!("    root mean square difference {rms:.3}");
+    assert!(scale() < 1.0 || rms < 0.07, "{rms:.3}");
 }
 
 fn sphere(re: f64, reference: f64, scatter: f64, kind: Kind) -> Report {
@@ -457,9 +478,15 @@ fn sphere_below_the_drag_crisis() {
 #[test]
 #[ignore = "slow"]
 fn sphere_beyond_the_drag_crisis() {
-    sphere(3e5, 0.25, 0.15, Kind::Blind);
-    sphere(5e5, 0.1, 0.05, Kind::Blind);
-    sphere(1e6, 0.13, 0.05, Kind::Blind);
+    // Inside the crisis: experiments go from 0.1 to 0.4, and here the drag
+    // has not fallen yet.
+    let r = sphere(3e5, 0.25, 0.15, Kind::Blind);
+    hold("cd", r.cd, 0.25, 0.9);
+    // Beyond it they give 0.08 to 0.2.
+    let r = sphere(5e5, 0.1, 0.05, Kind::Blind);
+    hold("cd", r.cd, 0.1, 0.25);
+    let r = sphere(1e6, 0.13, 0.05, Kind::Blind);
+    hold("cd", r.cd, 0.13, 0.38);
 }
 
 #[test]

@@ -2,7 +2,7 @@
 //! a cell of fluid and the body with how far along it the surface is. Any
 //! grid of the nest can hold the body, or the part of it that lies in it.
 
-use super::{C, Level, Link, P, Q, cast, opposite, to_triangle};
+use super::{C, Level, Link, P, Q, VEL, W, cast, opposite, to_triangle};
 use crate::mesh::{V3, dot, sub};
 use rayon::prelude::*;
 
@@ -24,6 +24,10 @@ pub(super) struct Body {
     pub links: Vec<Vec<Link>>,
     pub rows: Vec<Vec<u32>>,
     pub runs: Vec<Vec<[u32; 3]>>,
+    /// The triangle nearest to each cell, or `u32::MAX` far from the body,
+    /// and which way each triangle faces.
+    pub nearest: Vec<u32>,
+    pub planes: Vec<([f32; 3], f32)>,
 }
 
 /// The cells the body fills, and how many rays found it not closed.
@@ -183,16 +187,30 @@ pub(super) fn embed(tris: &[[[f64; 3]; 3]], place: &Place, solid: Vec<bool>) -> 
         links,
         rows,
         runs,
+        nearest,
+        planes,
     }
+}
+
+/// A cell of the border, counted through its slab's plane, and a direction
+/// whose population would come out of the body there.
+pub(super) struct Rim {
+    pub cell: u32,
+    dir: u8,
+    /// Which way the wall faces.
+    pub n: [f32; 3],
+    /// The cell of the skin whose wall model rules here too, and how far it
+    /// lets the air slide.
+    pub like: u32,
+    pub free: f32,
 }
 
 /// What passing populations between grids needs to know where the body
 /// crosses the border of a patch: the border cells are only streamed through,
 /// and there the wall has to send back what meets it.
 pub(super) struct Cut {
-    /// Per slab: cells of the border, counted through the slab's plane, and
-    /// the directions whose populations would come out of the body.
-    rim: Vec<Vec<(u32, u8)>>,
+    /// Per slab: where populations would come out of the body.
+    rim: Vec<Vec<Rim>>,
     /// Per slab: cells of the border that are fluid while the coarser cell
     /// they lie in is not, and the coarser cell that stands in for it.
     stand_in: Vec<Vec<(u32, u32)>>,
@@ -200,14 +218,19 @@ pub(super) struct Cut {
 
 impl Cut {
     /// None if the body does not cross the border.
-    pub fn new(child: &Level, parent: &Level) -> Option<Cut> {
+    pub fn new(
+        child: &Level,
+        parent: &Level,
+        nearest: &[u32],
+        planes: &[([f32; 3], f32)],
+    ) -> Option<Cut> {
         let [nx, ny, nz] = child.n;
         let [px, py, _] = parent.n;
         let own = |c: [usize; 3]| (0..3).all(|k| (child.lo[k]..child.hi[k]).contains(&c[k]));
         let floor = child.ground as usize;
         let at = |c: [usize; 3]| (c[2] * ny + c[1]) * nx + c[0];
         let mut cut = Cut {
-            rim: vec![Vec::new(); nz],
+            rim: (0..nz).map(|_| Vec::new()).collect(),
             stand_in: vec![Vec::new(); nz],
         };
         let mut crossed = false;
@@ -231,7 +254,14 @@ impl Cut {
                             continue;
                         }
                         if child.solid[at(from.map(|v| v as usize))] {
-                            cut.rim[z].push((cell, i as u8));
+                            let n = planes.get(nearest[at(c)] as usize);
+                            cut.rim[z].push(Rim {
+                                cell,
+                                dir: i as u8,
+                                n: n.map_or([0.0; 3], |p| p.0),
+                                like: u32::MAX,
+                                free: 0.0,
+                            });
                         }
                     }
                     // The coarser cell this one lies in, and where in it.
@@ -275,13 +305,27 @@ impl Cut {
         crossed.then_some(cut)
     }
 
-    /// After the border has been streamed: what met the body comes back.
+    /// The border's links to the body with their slabs.
+    pub fn rims(&mut self) -> impl Iterator<Item = (usize, &mut Rim)> {
+        let slabs = self.rim.iter_mut().enumerate();
+        slabs.flat_map(|(z, list)| list.iter_mut().map(move |r| (z, r)))
+    }
+
+    /// After the border has been streamed: what met the body comes back, off
+    /// a wall that slides along where the wall model says so.
     pub fn bounce(&self, level: &Level, src: &[f32], out: &mut [f32], z: usize) {
         let plane = level.n[0] * level.n[1];
         let base = z * level.slab();
-        for (cell, i) in &self.rim[z] {
-            let (cell, i) = (*cell as usize, *i as usize);
-            out[i * plane + cell] = src[base + opposite(i) * plane + cell];
+        for r in &self.rim[z] {
+            let (cell, i) = (r.cell as usize, r.dir as usize);
+            let mut back = src[base + opposite(i) * plane + cell];
+            if r.free > 0.0 {
+                let u = [0, 1, 2].map(|a| src[base + (VEL + a) * plane + cell]);
+                let t = u[0] * r.n[0] + u[1] * r.n[1] + u[2] * r.n[2];
+                let along: f32 = (0..3).map(|a| C[i][a] as f32 * (u[a] - t * r.n[a])).sum();
+                back += r.free * 6.0 * W[i] * along;
+            }
+            out[i * plane + cell] = back;
         }
     }
 

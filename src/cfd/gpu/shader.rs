@@ -130,19 +130,27 @@ let keep = 1.0 - 1.0 / t;
 let axx = 4.5 * (exx + keep * nxx); let ayy = 4.5 * (eyy + keep * nyy); let azz = 4.5 * (ezz + keep * nzz);
 let axy = 9.0 * (exy + keep * nxy); let axz = 9.0 * (exz + keep * nxz); let ayz = 9.0 * (eyz + keep * nyz);
 let base = dr - (axx + ayy + azz) * (1.0 / 3.0);
+let ux = jx * inv; let uy = jy * inv; let uz = jz * inv;
+let share = select(9.0, 0.0, has(BODY));
+let xyy = share * (ux * eyy + keep * (2.0 * uy * nxy + ux * nyy));
+let xzz = share * (ux * ezz + keep * (2.0 * uz * nxz + ux * nzz));
+let xxy = share * (uy * exx + keep * (2.0 * ux * nxy + uy * nxx));
+let yzz = share * (uy * ezz + keep * (2.0 * uz * nyz + uy * nzz));
+let xxz = share * (uz * exx + keep * (2.0 * ux * nxz + uz * nxx));
+let yyz = share * (uz * eyy + keep * (2.0 * uy * nyz + uz * nyy));
 let qx = 3.0 * jx; let qy = 3.0 * jy; let qz = 3.0 * jz;
 let o0 = (1.0 / 3.0) * base;
 ";
     for (i, even, odd) in [
-        (1, "axx", "qx"),
-        (3, "ayy", "qy"),
-        (5, "azz", "qz"),
-        (7, "axx + ayy + axy", "qx + qy"),
-        (9, "axx + ayy - axy", "qx - qy"),
-        (11, "axx + azz + axz", "qx + qz"),
-        (13, "axx + azz - axz", "qx - qz"),
-        (15, "ayy + azz + ayz", "qy + qz"),
-        (17, "ayy + azz - ayz", "qy - qz"),
+        (1, "axx", "qx - (xyy + xzz)"),
+        (3, "ayy", "qy - (xxy + yzz)"),
+        (5, "azz", "qz - (xxz + yyz)"),
+        (7, "axx + ayy + axy", "(qx + xyy) + (qy + xxy)"),
+        (9, "axx + ayy - axy", "(qx + xyy) - (qy + xxy)"),
+        (11, "axx + azz + axz", "(qx + xzz) + (qz + xxz)"),
+        (13, "axx + azz - axz", "(qx + xzz) - (qz + xxz)"),
+        (15, "ayy + azz + ayz", "(qy + yzz) + (qz + yyz)"),
+        (17, "ayy + azz - ayz", "(qy + yzz) - (qz + yyz)"),
     ] {
         let (w, j) = (
             if i < 7 {
@@ -593,7 +601,12 @@ fn wind(at: u32, dr: f32, u: vec3<f32>) {
     for (var i = 0u; i < 19u; i++) {
         let c = vec3<f32>(DIR[i]);
         let even = dot(c * c, square) + dot(vec3<f32>(c.x * c.y, c.x * c.z, c.y * c.z), cross_);
-        f_put(i, at, WEIGHT[i] * (base + even + 3.0 * dot(c, j)));
+        // Third order: away from the axes it adds, along them it takes off.
+        let sum = dot(u, u);
+        let across = c * c.yzx * c.yzx * u.yzx * u.yzx + c * c.zxy * c.zxy * u.zxy * u.zxy;
+        let along = c * (vec3<f32>(sum) - u * u);
+        let odd = 9.0 * select(-dot(j, along), dot(j, across), dot(c, c) > 1.5);
+        f_put(i, at, WEIGHT[i] * (base + even + 3.0 * dot(c, j) + odd));
     }
 }
 ";

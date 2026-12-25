@@ -250,6 +250,48 @@ fn cambered_wing_lifts() {
     assert!(r.side_n.abs() < 0.05 * r.lift_n);
 }
 
+/// Air without friction pushes a wing at no lift neither back nor forth
+/// (d'Alembert). What is left is the error of the cells beside the skin: it
+/// was 0.038 while the wall took steps of the cells for friction.
+#[test]
+fn a_wing_without_friction_has_hardly_any_drag() {
+    let wing = r#"naca("0012", 80).extrude(120).rotate(90, 0, 0)"#;
+    let _one = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+    let o = Options {
+        ref_area_mm2: Some(80.0 * 120.0),
+        wall: "slip".into(),
+        ..Options::default()
+    };
+    let s = settings("+x", 30.0, 60, 0.4);
+    let (r, _) = run_with(&mesh(wing), &s, &o, &AtomicBool::new(false), &|_, _, _| {}).unwrap();
+    println!("cd {:.4} cl {:.4}", r.cd, r.cl);
+    assert!(r.cd.abs() < 0.012, "cd {}", r.cd);
+    assert!(r.cl.abs() < 0.02, "cl {}", r.cl);
+}
+
+/// The finer cells under a low body and the wall model at once: without the
+/// model the cells' own false layer drags far more.
+#[test]
+fn the_wall_model_works_with_the_finer_cells_in_a_gap() {
+    let body = mesh("sphere(20).scale(4, 1, 0.9).move(0, 0, 24)");
+    let _one = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+    let mut s = settings("+x", 30.0, 32, 0.3);
+    s.ground = true;
+    let [with, without] = ["", "off"].map(|wall| {
+        let o = Options {
+            wall: wall.into(),
+            ..Options::default()
+        };
+        let (r, _) = run_with(&body, &s, &o, &AtomicBool::new(false), &|_, _, _| {}).unwrap();
+        println!("{wall}: cd {:.3} cl {:.3} {:?}", r.cd, r.cl, r.notes);
+        assert!(r.notes.iter().any(|n| n.contains("have finer cells")));
+        let out = |n: &String| n.contains("next to the surface was left out");
+        assert!(!r.notes.iter().any(out));
+        r
+    });
+    assert!(with.cd > 0.0 && with.cd < 0.9 * without.cd);
+}
+
 #[test]
 fn creeping_flow_runs_and_is_owned_up_to() {
     let mut s = settings("+x", 1e-5, 8, 1.0);
@@ -712,34 +754,38 @@ fn helmbold(angle_from_no_lift: f64) -> (f64, f64) {
 #[test]
 #[ignore = "slow"]
 fn validate_naca_0012_polar() {
+    let mut off = Vec::new();
     for angle in [0.0, 4.0, 8.0] {
         let r = wing("0012", angle, 120);
         let (cl, cd) = helmbold(angle);
         println!("    reference cl {cl:.3} cd {cd:.4}");
-        assert!((r.cl - cl).abs() < 0.05 + 0.15 * cl, "{angle}: cl {}", r.cl);
-        assert!(
-            r.cd < 2.0 * cd + 0.01 && r.cd > 0.5 * cd,
-            "{angle}: cd {}",
-            r.cd
-        );
+        if (r.cl - cl).abs() >= 0.05 + 0.15 * cl {
+            off.push(format!("{angle}: cl {}", r.cl));
+        }
+        if r.cd >= 2.0 * cd + 0.01 || r.cd <= 0.5 * cd {
+            off.push(format!("{angle}: cd {}", r.cd));
+        }
     }
+    assert!(off.is_empty(), "{off:?}");
 }
 
 #[test]
 #[ignore = "slow"]
 fn validate_naca_2412_polar() {
+    let mut off = Vec::new();
     for angle in [0.0, 4.0, 8.0] {
         let r = wing("2412", angle, 120);
         // No lift at -2.1 degrees (Abbott and von Doenhoff).
         let (cl, cd) = helmbold(angle + 2.1);
         println!("    reference cl {cl:.3} cd {cd:.4}");
-        assert!((r.cl - cl).abs() < 0.05 + 0.15 * cl, "{angle}: cl {}", r.cl);
-        assert!(
-            r.cd < 2.0 * cd + 0.01 && r.cd > 0.5 * cd,
-            "{angle}: cd {}",
-            r.cd
-        );
+        if (r.cl - cl).abs() >= 0.05 + 0.15 * cl {
+            off.push(format!("{angle}: cl {}", r.cl));
+        }
+        if r.cd >= 2.0 * cd + 0.01 || r.cd <= 0.5 * cd {
+            off.push(format!("{angle}: cd {}", r.cd));
+        }
     }
+    assert!(off.is_empty(), "{off:?}");
 }
 
 /// Ahmed's body: 1044 long, 389 wide, 288 high, a nose rounded at 100 mm, a
