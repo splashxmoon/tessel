@@ -2169,6 +2169,12 @@ impl Workshop for Shop<'_> {
             .map_or_else(|| self.app.model(), Ok)?;
         shop_says(&m, ask)
     }
+    fn assembly(&self, ask: &str) -> Result<String, String> {
+        let m = lock(&self.built)
+            .clone()
+            .map_or_else(|| self.app.model(), Ok)?;
+        crate::assembly::said::told(&m, ask)
+    }
 
     fn explore(&self, script: &str, ask: &str) -> Result<String, String> {
         let (app, rest) = (self.app, || self.app.at_rest());
@@ -2531,6 +2537,10 @@ impl Workshop for Bench {
     fn making(&self, ask: &str) -> Result<String, String> {
         let m = lock(&self.0).clone().ok_or("Build a model first.")?;
         shop_says(&m, ask)
+    }
+    fn assembly(&self, ask: &str) -> Result<String, String> {
+        let m = lock(&self.0).clone().ok_or("Build a model first.")?;
+        crate::assembly::said::told(&m, ask)
     }
     fn goals(&self, ask: &str) -> Result<String, String> {
         let m = lock(&self.0).clone().ok_or("Build a model first.")?;

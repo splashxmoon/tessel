@@ -223,7 +223,7 @@ pub const MATERIALS: &[Material] = &[
     stuff("TPU", 1.21, 228, 50, [200, 250], 4.0, 80, false),
     stuff("ASA", 1.07, 260, 100, [240, 280], 14.0, 15, true),
     stuff("PC", 1.20, 280, 110, [260, 290], 12.0, 15, true),
-    stuff("PA", 1.12, 285, 100, [260, 300], 8.0, 15, true),
+    stuff("PA", 1.14, 285, 100, [260, 300], 8.0, 15, true),
 ];
 
 /// A printer of the person's own, as it is kept and as the window sends it.

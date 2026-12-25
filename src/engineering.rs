@@ -447,7 +447,7 @@ pub const MATERIALS: &[Material] = &[
     .plastic(),
     m(
         "Nylon PA6",
-        &["pa6", "nylon"],
+        &["pa6", "pa", "nylon"],
         1.14,
         2.8,
         70.0,
@@ -784,11 +784,18 @@ pub const MATERIALS: &[Material] = &[
 /// The material asked for by any of its names: one of those above, or one the
 /// person added (`materials`).
 pub fn material(name: &str) -> Option<&'static Material> {
-    let n = name.trim().to_lowercase();
-    MATERIALS
-        .iter()
-        .find(|m| m.name.to_lowercase() == n || m.also.contains(&n.as_str()))
-        .or_else(|| crate::materials::own(&n))
+    let listed = |name: &str| {
+        let n = name.trim().to_lowercase();
+        MATERIALS
+            .iter()
+            .find(|m| m.name.to_lowercase() == n || m.also.contains(&n.as_str()))
+            .or_else(|| crate::materials::own(&n))
+    };
+    // A filament of the person's own is as strong as the plastic it is.
+    listed(name).or_else(|| {
+        let own = crate::print::materials();
+        listed(own.iter().find(|m| m.own && m.name == name.trim())?.kind)
+    })
 }
 
 /// The names of all of them, the person's own last.
