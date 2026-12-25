@@ -212,11 +212,11 @@ GOALS (what the design must do. They change nothing in the shape; Tessel checks 
   Several goals with the same settings share one test, so keep the settings in a variable. Write places with the sizes the shape uses.
   GOALS EXAMPLE: a shelf bracket that carries 50 kg
   let deep = param("depth", 60.0, 30.0, 90.0);
-  let thick = 6.0;
+  let thick = 8.0;
   let back = box(40, thick, 80).move(0, thick / 2, 0);
   let arm = box(40, deep, thick).move(0, -deep / 2, 80 - thick);
-  let web = wedge(deep, 6, 60).rotate(180, 0, -90).move(0, -deep / 2, 80 - thick);
-  part("bracket", back + arm + web);
+  // A sharp inside corner has no true highest stress, so its safety cannot be told: round it.
+  part("bracket", (back + arm).round_edges([[0, 0, 80 - thick]], 8));
   made_of("bracket", "6061");
   let held = #{ part: "bracket",
     holds: [#{ Box: #{ lo: [-21, thick - 0.5, -1], hi: [21, thick + 0.5, 81] } }],
