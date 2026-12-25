@@ -7,6 +7,21 @@ export type Pause = { z: number; what: "pause" | "filament" };
 /** What a print has besides the pieces and the settings. */
 export type Extras = { dabs: Dab[]; pauses: Pause[]; /** Which filament each part is in, by its name. */ tools: Record<string, number>; /** The second filament and on. */ more: string[]; purge: number };
 export const PLAIN: Extras = { dabs: [], pauses: [], tools: {}, more: [], purge: 0 };
+const put = (v: unknown): v is Record<string, unknown> => !!v && typeof v === "object" && !Array.isArray(v);
+const whole = (v: unknown): v is number => Number.isInteger(v) && (v as number) >= 0;
+/** The same from a file nobody has checked: what is damaged is left out, so that the rest still prints. */
+export function sound(v: unknown): Extras {
+  if (!put(v)) return PLAIN;
+  const list = (l: unknown) => (Array.isArray(l) ? l.filter(put) : []), or = <T,>(ok: boolean, x: unknown) => (ok ? (x as T) : null);
+  const dabs = list(v.dabs).filter((d) => typeof d.body === "string" && typeof d.what === "string" && Array.isArray(d.at) && d.at.length === 3 && d.at.every(Number.isFinite) && Number.isFinite(d.r) && (d.r as number) > 0);
+  return {
+    dabs: dabs.map((d) => ({ ...(d as Dab), ...("infill" in d && { infill: or<number>(Number.isFinite(d.infill), d.infill) }), ...("walls" in d && { walls: or<number>(whole(d.walls), d.walls) }), ...("pattern" in d && { pattern: or<string>(typeof d.pattern === "string", d.pattern) }) })),
+    pauses: list(v.pauses).filter((p) => Number.isFinite(p.z) && (p.what === "pause" || p.what === "filament")) as Pause[],
+    tools: put(v.tools) ? (Object.fromEntries(Object.entries(v.tools).filter(([, n]) => whole(n))) as Record<string, number>) : {},
+    more: Array.isArray(v.more) && v.more.every((m) => typeof m === "string") ? v.more : [],
+    purge: Number.isFinite(v.purge) && (v.purge as number) >= 0 ? (v.purge as number) : 0,
+  };
+}
 export type TuneId = "heat" | "flow" | "fit";
 export type Way = { turn: [[number, number, number], [number, number, number], [number, number, number]]; picks: ("best" | "now" | "strong" | "clean" | "looks")[]; why: string[]; under: number; high: number };
 

@@ -2,7 +2,7 @@ import { useEffect, useRef, useState, type RefObject } from "react";
 import { bin, call, type Check, type Machine, type Prefs, type Vec3 } from "./api";
 import type { Ball, Paint } from "./plateview";
 import type { Lists } from "@/components/PrintDialogs";
-import { PLAIN, type Dab, type Extras, type TuneId } from "./printing";
+import { PLAIN, sound, type Dab, type Extras, type TuneId } from "./printing";
 import type { Viewport } from "./viewport";
 
 export type Turn = [Vec3, Vec3, Vec3];
@@ -149,7 +149,7 @@ export function usePlate({ rev, on, prefs, machine: known, view, say }: Around) 
     /** A new model starts with nothing chosen. */
     reset: () => { setPlan(FRESH); setChosen(-1); setPicking(false); setExtras(PLAIN); setSheet(0); setBrush(null); setTune(null); },
     /** How a saved project was laid out. Anything it does not know yet gets its plain value. */
-    take: (p: Plan, x?: Partial<Extras>) => { setPlan({ ...FRESH, ...p }); setExtras({ ...PLAIN, ...x }); setChosen(-1); setPicking(false); setSheet(0); setBrush(null); setTune(null); },
+    take: (p: Plan, x?: Partial<Extras>) => { setPlan({ ...FRESH, ...p }); setExtras(sound(x)); setChosen(-1); setPicking(false); setSheet(0); setBrush(null); setTune(null); },
     /** Call as a slice starts; `moved` and `stale` then say whether it still counts. */
     began: () => { setSliced(`${where}\n${all}`); setSolid(false); setPicking(false); setBrush(null); },
     moved: !sliced.startsWith(where + "\n"),
