@@ -10,135 +10,9 @@ use serde::Serialize;
 use std::collections::HashMap;
 use std::sync::Arc;
 
-#[derive(Clone, Copy, Serialize)]
-pub struct Machine {
-    pub name: &'static str,
-    pub bed: [f64; 3],
-    /// Bambu machines take a file sliced with Bambu's own profile, not ours.
-    pub bambu: bool,
-    /// The front left corner the printer needs for itself, or nothing.
-    pub avoid: [f64; 2],
-    /// Walls and a door around the print keep it warm.
-    pub closed: bool,
-    /// The hottest its bed gets.
-    pub bed_heat: u32,
-}
-
-pub const MACHINES: &[Machine] = &[
-    Machine {
-        name: "Bambu Lab A1",
-        bed: [256.0, 256.0, 256.0],
-        bambu: true,
-        avoid: [0.0, 0.0],
-        closed: false,
-        bed_heat: 100,
-    },
-    Machine {
-        name: "Bambu Lab A1 mini",
-        bed: [180.0, 180.0, 180.0],
-        bambu: true,
-        avoid: [0.0, 0.0],
-        closed: false,
-        bed_heat: 80,
-    },
-    Machine {
-        name: "Bambu Lab P1S",
-        bed: [256.0, 256.0, 256.0],
-        bambu: true,
-        avoid: [18.0, 28.0],
-        closed: true,
-        bed_heat: 100,
-    },
-    Machine {
-        name: "Bambu Lab X1 Carbon",
-        bed: [256.0, 256.0, 256.0],
-        bambu: true,
-        avoid: [18.0, 28.0],
-        closed: true,
-        bed_heat: 120,
-    },
-    Machine {
-        name: "Prusa MK4",
-        bed: [250.0, 210.0, 220.0],
-        bambu: false,
-        avoid: [0.0, 0.0],
-        closed: false,
-        bed_heat: 120,
-    },
-    Machine {
-        name: "Creality Ender 3",
-        bed: [220.0, 220.0, 250.0],
-        bambu: false,
-        avoid: [0.0, 0.0],
-        closed: false,
-        bed_heat: 110,
-    },
-];
-
-pub fn machine(name: &str) -> &'static Machine {
-    MACHINES
-        .iter()
-        .find(|m| m.name == name)
-        .unwrap_or(&MACHINES[0])
-}
-
-/// The bed of a Bambu printer by its model name. Ones not listed are taken as
-/// the closest: the P and X printers all keep a corner free, the others not.
-pub fn bambu(model: &str) -> &'static Machine {
-    let full = format!("Bambu Lab {}", model.trim_start_matches("Bambu Lab "));
-    let like = if model.starts_with(['P', 'X']) {
-        "Bambu Lab X1 Carbon"
-    } else {
-        "Bambu Lab A1"
-    };
-    MACHINES
-        .iter()
-        .find(|m| m.name == full)
-        .unwrap_or_else(|| machine(like))
-}
-
-#[derive(Clone, Copy, Serialize)]
-pub struct Material {
-    pub name: &'static str,
-    /// g/cm3
-    pub density: f64,
-    pub nozzle: u32,
-    pub bed: u32,
-}
-
-pub const MATERIALS: &[Material] = &[
-    Material {
-        name: "PLA",
-        density: 1.24,
-        nozzle: 215,
-        bed: 60,
-    },
-    Material {
-        name: "PETG",
-        density: 1.27,
-        nozzle: 240,
-        bed: 80,
-    },
-    Material {
-        name: "ABS",
-        density: 1.04,
-        nozzle: 250,
-        bed: 100,
-    },
-    Material {
-        name: "TPU",
-        density: 1.21,
-        nozzle: 228,
-        bed: 50,
-    },
-];
-
-pub fn material(name: &str) -> &'static Material {
-    MATERIALS
-        .iter()
-        .find(|m| m.name == name)
-        .unwrap_or(&MATERIALS[0])
-}
+pub use crate::plate::profile::{
+    MACHINES, MATERIALS, Machine, Material, bambu, machine, machines, material, materials,
+};
 
 /// Something the window can do about an issue with one press.
 #[derive(Clone, Serialize)]
@@ -517,19 +391,19 @@ pub fn check_plate(plate: &Plate, mat: &Material, s: &Settings) -> Check {
             },
         );
     } else if !plate.complete() && !plate.pieces.is_empty() {
-        blocked = true;
         let (left, on) = (plate.left.iter().sum::<u32>(), plate.spots.len());
+        blocked = on == 0;
         say(
-            "stop",
-            "Not everything fits on the bed",
+            if on == 0 { "stop" } else { "info" },
+            "Takes more than one plate",
             format!(
-                "{on} of {} pieces fit at once. Print the other {left} afterwards.",
+                "{on} of {} fit at once. The other {left} go on the plates after this one.",
                 on as u32 + left
             ),
             None,
             None,
             if on > 0 {
-                vec![fix("Keep what fits", "copies", 0.0)]
+                vec![fix("Print only these", "copies", 0.0)]
             } else {
                 vec![]
             },
@@ -598,7 +472,7 @@ pub fn check_plate(plate: &Plate, mat: &Material, s: &Settings) -> Check {
                     (high as f64, len(n) as f64 / 2.0)
                 })
                 .collect();
-            needs_props(&p.solid(b, scale), &faces, s.layer.clamp(0.08, 0.4))
+            needs_props(&p.solid(b, scale), &faces, s)
         };
         let shaky = foot < 25.0 || tall > 6.0 * foot.sqrt();
         // Only worth looking for a better side when something is wrong.
@@ -814,13 +688,13 @@ pub fn check_plate(plate: &Plate, mat: &Material, s: &Settings) -> Check {
         }
     }
 
-    if mat.name == "ABS" && !m.closed {
+    if mat.warps && !m.closed {
         say(
             "warn",
-            "ABS in an open printer",
+            &format!("{} in an open printer", mat.name),
             format!(
-                "ABS shrinks as it cools and can crack or lift on the {}, which has no walls around the print. PETG is almost as tough and easier.",
-                m.name
+                "{} shrinks as it cools and can crack or lift on the {}, which has no walls around the print. PETG is almost as tough and easier.",
+                mat.name, m.name
             ),
             None,
             None,
@@ -833,6 +707,20 @@ pub fn check_plate(plate: &Plate, mat: &Material, s: &Settings) -> Check {
             format!(
                 "{} wants {}° and the {} reaches {}°.",
                 mat.name, mat.bed, m.name, m.bed_heat
+            ),
+            None,
+            None,
+            vec![],
+        );
+    }
+
+    if mat.nozzle > m.nozzle_heat {
+        say(
+            "warn",
+            "The nozzle does not get hot enough",
+            format!(
+                "{} wants {}° and the {} goes up to {}°.",
+                mat.name, mat.nozzle, m.name, m.nozzle_heat
             ),
             None,
             None,

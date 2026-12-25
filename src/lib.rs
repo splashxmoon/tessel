@@ -26,6 +26,7 @@ pub mod live;
 pub mod making;
 pub mod mesh;
 pub mod motion;
+pub mod plate;
 pub mod print;
 pub mod raster;
 pub mod script;

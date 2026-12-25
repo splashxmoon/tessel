@@ -908,6 +908,52 @@ fn prints_that_must_not_start() {
 }
 
 #[test]
+fn several_filaments_come_from_their_slots() {
+    let fake = Fake::start(OLD, OLD);
+    let p = fake.printer();
+    let link = Link::connect(&p).unwrap();
+    let d = Dir::new("several");
+    let two = d.put(
+        "two.gcode.3mf",
+        &sliced("Bambu Lab P1S", 3, &[(1, "PLA"), (3, "PETG")]),
+    );
+    send_from(&p, &link, &two, true, &[Some(2), None, Some(1)]).unwrap();
+    let c = fake.asked.lock().unwrap()[0]["print"].clone();
+    assert_eq!(
+        (&c["ams_mapping"], &c["use_ams"]),
+        (&json!([2, -1, 1]), &json!(true))
+    );
+    let e = err(send_from(&p, &link, &two, true, &[Some(1), None, Some(1)]));
+    assert!(e.contains("slot 2 holds PETG"), "{e}");
+    let e = err(send_from(&p, &link, &two, true, &[Some(0), None, None]));
+    assert!(e.contains("Choose the AMS slot that holds the PETG"), "{e}");
+    assert_eq!(fake.asked.lock().unwrap().len(), 1);
+}
+
+#[test]
+fn what_stands_in_the_way_is_said_before_slicing() {
+    let fake = Fake::start(OLD, OLD);
+    let p = fake.printer();
+    let link = Link::connect(&p).unwrap();
+    let pla = |slot| [("PLA".to_string(), slot)];
+    let look = |want: &[(String, Option<i64>)]| link.look(&p, Some(0.4), want, &[0]);
+    let good = look(&pla(Some(0)));
+    assert!(good.stop.is_empty() && good.warn.is_empty(), "{good:?}");
+    assert!(look(&pla(Some(3))).stop[0].contains("slot 4 is empty"));
+    assert!(look(&pla(Some(1))).stop[0].contains("slot 2 holds PETG"));
+    assert!(link.look(&p, Some(0.6), &pla(None), &[0]).stop[0].contains("0.4 mm one"));
+    fake.say(json!({"command": "push_status", "mc_percent": 1, "vt_tray": {"id": "254", "tray_type": "ABS"}}));
+    until("the spool", || link.status().spool == "ABS");
+    assert!(look(&pla(None)).warn[0].contains("spool holder has ABS"));
+    assert_eq!(link.status().nozzle_size, 0.4);
+    fake.say(json!({"command": "push_status", "gcode_state": "RUNNING"}));
+    until("a print", || link.status().state == "printing");
+    assert_eq!(look(&pla(None)).stop.len(), 1);
+    // Nothing was asked of the printer by looking.
+    assert!(fake.asked.lock().unwrap().is_empty());
+}
+
+#[test]
 fn comes_back_after_a_dropped_connection() {
     let fake = Fake::start(OLD, OLD);
     let link = Link::connect(&fake.printer()).unwrap();
@@ -1057,6 +1103,10 @@ fn slicing_uses_bambus_merged_profiles() {
         (&json!("0.12"), &json!("6"), &json!("1"))
     );
     assert_eq!(r["sparse_infill_density"], "40%");
+    assert_eq!(
+        (&r["seam_position"], &r["support_threshold_angle"]),
+        (&json!("aligned"), &json!("40"))
+    );
     let args = std::fs::read_to_string(d.0.join("args")).unwrap();
     assert!(args.contains("--arrange\n0\n"), "{args}");
     slice_with(&app, &model, "P1S", "PLA", &out).unwrap();

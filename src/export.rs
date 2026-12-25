@@ -25,7 +25,7 @@ pub fn stl(mesh: &Mesh) -> Vec<u8> {
     out
 }
 
-fn xml(s: &str) -> String {
+pub(crate) fn xml(s: &str) -> String {
     s.replace('&', "&amp;")
         .replace('<', "&lt;")
         .replace('>', "&gt;")
@@ -146,7 +146,7 @@ fn crc32(data: &[u8]) -> u32 {
 }
 
 /// An uncompressed zip archive, which is all 3MF asks for.
-fn zip(files: &[(&str, &[u8])]) -> Vec<u8> {
+pub(crate) fn zip(files: &[(&str, &[u8])]) -> Vec<u8> {
     let (mut out, mut dir) = (Vec::new(), Vec::new());
     for (name, data) in files {
         let at = out.len() as u32;
