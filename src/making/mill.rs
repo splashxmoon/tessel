@@ -995,6 +995,18 @@ pub fn check(s: &Shape, stuff: Stuff) -> Way {
             (1.0 - s.volume / block).max(0.0) * 100.0
         ),
     );
+    w.basis = Some(cost::Basis {
+        process: "mill".into(),
+        setups: picked.len(),
+        chips_cm3: (block - s.volume).max(0.0) / 1000.0,
+        skin_cm2: s.total / 100.0,
+        curved_cm2: if curved > 0.02 {
+            curved * s.total / 100.0
+        } else {
+            0.0
+        },
+        ..cost::Basis::default()
+    });
     if curved > 0.02 {
         w.fact(
             "Curved faces",

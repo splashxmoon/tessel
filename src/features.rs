@@ -45,6 +45,8 @@ pub struct Extra {
     pub free: Vec<Free>,
     /// Why this is not the whole model, when it was rolled back.
     pub rolled: Option<String>,
+    /// Which parts are sheet metal, and which are frames.
+    pub work: crate::sheet::Work,
     #[serde(skip)]
     pub(super) mates: Vec<Mate>,
 }

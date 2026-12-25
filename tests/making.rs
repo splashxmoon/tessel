@@ -1,6 +1,6 @@
 //! Parts whose faults are known because they were put there, and the same
 //! parts done right, which must pass.
-use tessel::making::{Finding, Piece, Way, check, flat_pattern, told};
+use tessel::making::{Finding, Piece, Way, check, flat, flat_pattern, told};
 use tessel::script::build_simple;
 
 fn piece(src: &str) -> Piece {
@@ -405,16 +405,26 @@ fn a_hole_too_near_the_bend_is_found() {
     // Its edge is at 7, and the bend starts at 5.
     close(f.measured, 2.0, 0.1);
     clean(way(&piece(&hole(30.0)), "sheet"));
-    // Right through the bend it can't be unfolded, and says so.
-    for x in [3.0, 4.0, 5.5] {
-        let p = piece(&hole(x));
-        let w = way(&p, "sheet");
-        assert!(
-            w.verdict == "unknown" && w.why.contains("runs into a bend"),
-            "{x} {}",
-            list(w)
-        );
-    }
+    // Right through the bend it still unfolds, with a word on what bending
+    // does to the hole.
+    let m = build_simple(&hole(5.5)).unwrap();
+    let p = check(&m).pieces.remove(0);
+    let w = way(&p, "sheet");
+    assert!(w.flat && w.verdict == "extra", "{}", list(w));
+    // Across the hole where the bend ends, 0.5 off its middle.
+    close(found(w, "cut bend").measured, 2.0 * 8.75f64.sqrt(), 0.1);
+    // As much is cut away as in the solid: 28.3 mm2 where it is square to the
+    // sheet, a little more where the sheet slopes.
+    let whole = flat(&build_simple(&hole(200.0)).unwrap(), 0).unwrap();
+    let gone = whole.area_mm2 - flat(&m, 0).unwrap().area_mm2;
+    assert!((28.0..30.0).contains(&gone), "{gone}");
+    // Further round, the drill also runs down into the upright flange. That
+    // is no hole through the sheet, and is said apart.
+    let p = piece(&hole(4.0));
+    let w = way(&p, "sheet");
+    assert!(w.flat, "{}", list(w));
+    found(w, "cut bend");
+    found(w, "thickness");
 }
 
 #[test]

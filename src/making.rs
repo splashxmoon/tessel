@@ -4,7 +4,8 @@
 //!
 //! Every limit is a constant with the guide it comes from beside it, read on
 //! 24 December 2026. The guides are shops' general advice. A given shop may do
-//! better or worse, and none of this is a price.
+//! better or worse. `cost` turns what was measured into a wide range, with all
+//! that it assumes.
 //!
 //! What it cannot see it says in `Way::unknown`. The part is a mesh: a curve
 //! is a row of flat facets, within 0.02 mm for shapes Tessel makes. Radii are
@@ -16,17 +17,24 @@
 //! recommend is worth a look, past what they call usual costs more, and past
 //! what they call feasible can't be made.
 use crate::engineering;
+use crate::frame::list::{Buy, CutList};
 use crate::print::{self, MACHINES, MATERIALS};
 use crate::script::{Model, short};
+use crate::sheet::flat::{Flat, dxf};
+use crate::sheet::{Kept, Sheet};
 use manifold_rust::linalg::Vec3;
 use manifold_rust::manifold::Manifold;
 use rayon::prelude::*;
 use serde::Serialize;
+use serde_json::{Value, json};
 
+pub mod cost;
+mod frame;
 mod mill;
 mod shape;
 mod sheet;
 mod turn;
+use cost::Basis;
 use shape::{Shape, arr};
 
 /// A published limit and where it is published.
@@ -81,7 +89,7 @@ pub struct Finding {
 /// One way to make a part.
 #[derive(Clone, Debug, Serialize)]
 pub struct Way {
-    /// "mill", "turn", "sheet", "plate" or "print".
+    /// "mill", "turn", "sheet", "plate", "frame" or "print".
     pub process: &'static str,
     /// "suits", "extra" (it can be done, at a cost), "changes" (not as it is
     /// drawn), "no" (it is not that kind of part) or "unknown".
@@ -93,11 +101,13 @@ pub struct Way {
     pub findings: Vec<Finding>,
     /// What this check could not judge. Never empty.
     pub unknown: Vec<String>,
-    /// The flat pattern as a DXF file, for a bent part that unfolds.
+    /// The flat pattern, for a sheet or a plate that has one.
     #[serde(skip)]
-    pub dxf: Option<String>,
+    pub pattern: Option<Flat>,
     /// There is one to save.
     pub flat: bool,
+    /// What a rough cost is worked out from; none where it would mislead.
+    pub basis: Option<Basis>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -242,8 +252,9 @@ impl Way {
             facts: Vec::new(),
             findings: Vec::new(),
             unknown: Vec::new(),
-            dxf: None,
+            pattern: None,
             flat: false,
+            basis: None,
         }
     }
     fn not(process: &'static str, why: String) -> Way {
@@ -319,16 +330,53 @@ fn piece(model: &Model, i: usize) -> Piece {
     };
     let solid: &Manifold = &model.solids[i];
     let s = Shape::new(solid);
+    if let Some(Kept::Frame(f)) = model.extra.work.of(i) {
+        let b = solid.bounding_box();
+        let w = frame::check(f, known.map(|m| m.density), &part.material);
+        return Piece {
+            part: i,
+            name: part.name.clone(),
+            size: arr(b.max - b.min).map(tidy),
+            material: part.material.clone(),
+            family,
+            best: ["suits", "extra"].contains(&w.verdict).then_some("frame"),
+            ways: priced(vec![w, printing(model, i)]),
+        };
+    }
+    let own = own_sheet(model, i);
     let mut ways = loose(solid).unwrap_or_else(|| {
         let bent = sheet::read(&s);
         vec![
             mill::check(&s, stuff),
             turn::check(&s, stuff),
-            sheet::check(&s, &bent),
+            sheet::check(&s, &bent, own),
             sheet::plate(&s, &bent),
         ]
     });
+    let density = known.map_or(7.85, |m| m.density);
+    for w in &mut ways {
+        if let Some(f) = &w.pattern {
+            let d = [0, 1].map(|k| f.hi[k] - f.lo[k]);
+            w.basis = Some(Basis {
+                process: w.process.into(),
+                kg: d[0] * d[1] * f.thickness * density * 1e-6,
+                thickness: f.thickness,
+                cut_mm: f.cut_mm,
+                starts: f.starts,
+                bends: f.lines.len(),
+                ..Basis::default()
+            });
+        }
+        if let Some(b) = &mut w.basis {
+            b.material.clone_from(&part.material);
+            if b.kg == 0.0 {
+                // The block or bar it is cut from.
+                b.kg = (b.chips_cm3 + s.volume / 1000.0) * density / 1000.0;
+            }
+        }
+    }
     ways.push(printing(model, i));
+    let mut ways = priced(ways);
     if family.is_empty() {
         for w in &mut ways {
             if w.process != "print" && w.verdict != "no" {
@@ -345,7 +393,12 @@ fn piece(model: &Model, i: usize) -> Piece {
     };
     let best = (ways.iter())
         .filter(|w| order(w.verdict).is_some_and(|o| o < 2))
-        .min_by_key(|w| (order(w.verdict), first(w.process)))
+        .min_by_key(|w| {
+            // What was designed as bent sheet is meant to be bent.
+            let meant =
+                w.process == "sheet" && own_sheet(model, i).is_some_and(|s| !s.bends.is_empty());
+            (!meant, order(w.verdict), first(w.process))
+        })
         .map(|w| w.process);
     let d = s.hi - s.lo;
     Piece {
@@ -357,6 +410,17 @@ fn piece(model: &Model, i: usize) -> Piece {
         best,
         ways,
     }
+}
+
+/// No cost for what can't be made as it is drawn: the figure would be of some
+/// other part.
+fn priced(mut ways: Vec<Way>) -> Vec<Way> {
+    for w in &mut ways {
+        if !["suits", "extra"].contains(&w.verdict) {
+            w.basis = None;
+        }
+    }
+    ways
 }
 
 /// A part that is several pieces cannot be judged as one.
@@ -420,15 +484,101 @@ fn printing(model: &Model, i: usize) -> Way {
     w
 }
 
-/// The flat pattern of a bent part, as a DXF file in millimetres.
-pub fn flat_pattern(model: &Model, part: usize) -> Result<String, String> {
+/// The sheet a part was made as in the script, if it was.
+fn own_sheet(model: &Model, i: usize) -> Option<&Sheet> {
+    match model.extra.work.of(i) {
+        Some(Kept::Sheet(s)) => Some(s),
+        _ => None,
+    }
+}
+
+/// The flat pattern of a bent part or a plate.
+pub fn flat(model: &Model, part: usize) -> Result<Flat, String> {
     let solid = model.solids.get(part).ok_or("That part is gone.")?;
+    if let Some(own) = own_sheet(model, part) {
+        return Ok(own.flat());
+    }
     let s = Shape::new(solid);
     let read = sheet::read(&s);
-    let w = sheet::check(&s, &read);
-    w.dxf
-        .or_else(|| sheet::plate(&s, &read).dxf)
+    let w = sheet::check(&s, &read, None);
+    w.pattern
+        .or_else(|| sheet::plate(&s, &read).pattern)
         .ok_or_else(|| "This part does not unfold into a flat pattern.".into())
+}
+/// The same as a DXF file in millimetres.
+pub fn flat_pattern(model: &Model, part: usize) -> Result<String, String> {
+    Ok(dxf(&flat(model, part)?))
+}
+
+/// An ordinary solid as sheet metal, with what had to be changed for it.
+/// `like` has the rule for the bends; its radius and gap are not numbers when
+/// they are to be the usual ones.
+pub fn as_sheet(solid: &Manifold, like: &Sheet) -> Result<(Sheet, Vec<String>), String> {
+    sheet::convert(solid, like)
+}
+
+/// What to saw for a part that is a frame, and how it comes out of the bars.
+pub fn cut_list(model: &Model, part: usize, buy: &Buy) -> Result<CutList, String> {
+    let p = model.parts.get(part).ok_or("That part is gone.")?;
+    let Some(Kept::Frame(f)) = model.extra.work.of(part) else {
+        return Err("This part is not a frame, so there is no cut list.".into());
+    };
+    let density = engineering::material(&p.material).map(|m| m.density);
+    f.cut_list(&f.made()?, buy, density)
+}
+
+/// How bars are bought, from what a window or an agent sent.
+fn buying(a: &Value) -> Result<Buy, String> {
+    let usual = Buy::default();
+    let num = |k: &str, or: f64| match &a[k] {
+        Value::Null => Ok(or),
+        v => v.as_f64().ok_or(format!("{k} is a number of millimetres")),
+    };
+    Ok(Buy {
+        bar: num("bar", usual.bar)?,
+        kerf: num("kerf", usual.kerf)?,
+        trim: num("trim", usual.trim)?,
+    })
+}
+/// The cut list for the window, with the same as a table to save.
+pub fn cuts(model: &Model, part: usize, a: &Value) -> Result<Value, String> {
+    let l = cut_list(model, part, &buying(a)?)?;
+    Ok(json!({"list": l, "csv": crate::frame::list::csv(&l)}))
+}
+
+/// What a shop would say, for an agent. `process` keeps one way; `quantity`
+/// and `set` go to the cost, `bar`, `kerf` and `trim` to the cut list.
+pub fn answer(model: &Model, a: &Value) -> Result<String, String> {
+    let r = check(model);
+    let only = a["process"].as_str();
+    let mut out = told(&r, only);
+    for p in &r.pieces {
+        let kept = model.extra.work.of(p.part);
+        if let Some(Kept::Frame(_)) = kept
+            && only.is_none_or(|o| o == "frame")
+        {
+            let l = cut_list(model, p.part, &buying(a)?)?;
+            out += &format!("\"{}\": {}", p.name, crate::frame::list::told(&l));
+        }
+        for w in p.ways.iter().filter(|w| match only {
+            Some(o) => o == w.process,
+            None => p.best == Some(w.process),
+        }) {
+            if let Some(f) = &w.pattern {
+                out += &format!("\"{}\": {}", p.name, crate::sheet::flat::told(f));
+            }
+            if let Some(b) = &w.basis {
+                let e = cost::from(b, a)?;
+                out += &format!(
+                    "\"{}\", {}:\n{}",
+                    p.name,
+                    named(w.process).to_lowercase(),
+                    cost::told(b, &e)
+                );
+            }
+        }
+    }
+    Ok(out)
 }
 
 pub fn named(process: &str) -> &'static str {
@@ -437,6 +587,7 @@ pub fn named(process: &str) -> &'static str {
         "turn" => "Turned",
         "sheet" => "Bent from sheet",
         "plate" => "Cut from plate",
+        "frame" => "Built from bars",
         _ => "3D printed",
     }
 }

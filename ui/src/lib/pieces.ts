@@ -35,6 +35,7 @@ export type Placed = { id: number; part: number; within: number | null; cut: boo
 export const NAMES: Record<string, string> = {
   box: "Box", import_part: "CAD part", rounded_box: "Rounded box", soft_box: "Soft box", cylinder: "Cylinder", cone: "Cone", tube: "Tube", sphere: "Sphere", torus: "Ring", wedge: "Wedge", pyramid: "Pyramid", spring: "Spring",
   screw_thread: "Thread", gyroid: "Lattice", hull: "Hull", union: "Group", loft: "Loft", circle: "Round bar", rect: "Bar", rounded_rect: "Bar", polygon: "Profile", svg: "Logo", text: "Text", gear: "Gear", naca: "Wing",
+  sheet_metal: "Sheet metal", as_sheet: "Sheet metal", frame: "Frame",
 };
 /** What each function's numbers mean, for the fields. */
 export const SIGNS: Record<string, string[]> = {
@@ -45,10 +46,15 @@ export const SIGNS: Record<string, string[]> = {
   ".round_edges": ["Edges", "Radius"], ".bevel_edges": ["Edges", "Size"], ".push_face": ["At", "Facing", "By"], ".hole": ["At", "Facing", "Diameter", "Depth"], ".counterbore": ["At", "Facing", "Diameter", "Depth", "Wide", "Wide depth"], ".countersink": ["At", "Facing", "Diameter", "Depth", "Wide"], ".keep_side": ["At", "Facing"],
   ".mirror": ["At", "Facing"], ".along": ["Path", "Copies", "Skip"], ".move_face": ["At", "Facing", "By"], ".draft": ["Faces", "Hinge", "Pull", "Angle"], ".rib": ["Line", "Way", "Thick"], ".screw_hole": ["At", "Facing", "Screw", "Kind", "Depth"], ".at": ["At", "Facing"],
   mate: ["Mate", "Part", "At", "Facing", "To part", "At", "Facing", "Value"], bearing: ["Size"], ref_plane: ["Name", "At", "Facing"], ref_axis: ["Name", "At", "Along"],
+  sheet_metal: ["Outline", "Thickness", "Settings"], as_sheet: ["Solid", "Settings"], frame: ["Profile", "Lines", "Settings"],
+  ".flange": ["At", "Height", "Angle"], ".hem": ["At", "Length", "Kind", "Opening"], ".fold": ["From", "To", "Angle"], ".jog": ["From", "To", "Step", "Settings"], ".tab": ["At", "Width", "Sticks out"], ".tabs": ["At", "Tabs", "Width", "Sticks out"], ".slots_for": ["Part", "Gap"], ".folded": ["Folded"],
+  ".bars": ["Profile", "Lines", "Settings"], ".joint": ["At", "Joint", "Runs on"], ".gusset": ["At", "Side", "Thickness"], ".caps": ["Thickness"], ".turned": ["At", "By"],
 };
 export const STEPS: Record<string, string> = {
   move: "Move", rotate: "Turn", scale: "Scale", mirror_x: "Mirror across X", mirror_y: "Mirror across Y", mirror_z: "Mirror across Z", shell: "Shell", on_bed: "Drop to the bed", repeat: "Pattern in a row", around: "Pattern around", extrude: "Extrude", revolve: "Spin", sweep: "Sweep", offset: "Offset", fillet: "Round corners",
   round_edges: "Round edges", bevel_edges: "Bevel edges", push_face: "Press or pull", hole: "Hole", counterbore: "Counterbore", countersink: "Countersink", keep_side: "Slice", mirror: "Mirror", along: "Pattern along a path", move_face: "Move a face", draft: "Draft", rib: "Rib", screw_hole: "Screw hole", at: "Place", add: "Join", cut: "Cut", intersect: "Overlap",
+  flange: "Flange", hem: "Hem", fold: "Bend", jog: "Jog", tab: "Tab", tabs: "Tabs", slots_for: "Slots for a part", unfolded: "Laid flat", folded: "Part folded",
+  bars: "More bars", joint: "Joint", gusset: "Gusset", caps: "End caps", turned: "Turn a bar",
 };
 /** Calls that never give a solid, or whose own statement is not a piece. */
 const NOT = new Set(["row", "ring", "ref_plane", "ref_axis", "mate", "configurations", "param", "count", "part", "not_printed", "check", "redo", "drop_part", "made", "print", "sin", "cos", "tan", "sind", "cosd", "tand", "min", "max", "abs", "sqrt", "floor", "ceil", "round", "atan", "atan2", "asin", "acos", "debug", "range"]);

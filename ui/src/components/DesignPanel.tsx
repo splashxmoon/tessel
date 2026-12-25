@@ -40,6 +40,8 @@ type Props = {
   apart: number; setApart: (k: number) => void; onInsert: () => void; onChoose: (l: number[]) => void;
   /** Opens the table of configurations, and takes another set in use. */
   onTable: () => void; onUse: (set: string) => void;
+  /** What a part that is sheet metal or a frame offers. */
+  special?: React.ReactNode;
   onReset: () => void; onFix: () => void; onCopy: (t: string, what: string) => void;
 };
 
@@ -101,6 +103,7 @@ export function DesignPanel(p: Props) {
               {!p.sel.length && !locked && <p className="note small">Click a part here or in the view to move it. ⇧‑click to choose more than one, right‑click for the rest.</p>}
             </Section>
           )}
+          {p.special}
           {model && model.parts.length > 1 && <Assembly model={model} script={p.shown} locked={locked} unit={p.unit} apart={p.apart} setApart={p.setApart} onMate={() => p.tools.start("MATE")} onInsert={p.onInsert} onPick={p.onChoose} onChange={p.onShape} say={p.say} />}
           <History script={script} cut={p.cut} error={error} locked={locked} part={p.sel.length === 1 ? model?.parts[p.sel[0]]?.name ?? null : null} onChange={p.onHistory} onRoll={p.onRoll} onShow={p.onRow} onFix={p.onFix} say={p.say} />
           {model && !error && <Making t={p.tools} script={p.shown} sel={p.sel} locked={locked} onScript={p.onRow} />}

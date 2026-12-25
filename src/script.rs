@@ -24,8 +24,13 @@ use std::time::{Duration, Instant};
 pub mod drawn;
 #[path = "features.rs"]
 pub mod features;
+#[path = "frame/lang.rs"]
+mod framed;
 #[path = "kit.rs"]
 mod kit;
+#[path = "sheet/lang.rs"]
+mod sheeted;
+use crate::sheet::kept;
 
 thread_local! {
     /// What a script should hear about without being stopped for it.
@@ -89,18 +94,23 @@ impl Solid {
         });
         let curves = self.2.as_ref();
         let curves = curves.map(|c| Arc::new(c.placed(lin, [d.x, d.y, d.z])));
-        Ok(Solid(
-            solid(f(&self.0))?.0,
-            Arc::new(pieces.collect()),
-            curves,
-        ))
+        let out = Solid(solid(f(&self.0))?.0, Arc::new(pieces.collect()), curves);
+        kept::placed(&self.0, &out.0, lin, [d.x, d.y, d.z]);
+        Ok(out)
     }
     /// A solid made from this one, its pieces still where they were.
     fn keeps(&self, m: Manifold) -> Res<Solid> {
-        Ok(Solid(solid(m)?.0, self.1.clone(), None))
+        let out = Solid(solid(m)?.0, self.1.clone(), None);
+        kept::changed(&self.0, &out.0);
+        Ok(out)
     }
     fn with(&self, other: &Solid, op: OpType) -> Res<Solid> {
         let out = solid(self.0.boolean(&other.0, op))?;
+        match op {
+            OpType::Subtract => kept::cut(&self.0, &other.0, &out.0),
+            OpType::Intersect => kept::changed(&self.0, &out.0),
+            OpType::Add => {}
+        }
         if self.1.is_empty() && other.1.is_empty() {
             return Ok(out);
         }
@@ -1289,6 +1299,8 @@ fn engine(state: Arc<Mutex<State>>, set: HashMap<String, f64>, cancel: Arc<Atomi
         Ok(())
     });
     features::add(&mut e, &state);
+    sheeted::add(&mut e);
+    framed::add(&mut e);
     moving(&mut e, &state);
     must(&mut e, &state);
     // A mark the app puts around a piece to find it in the model again.
@@ -2318,6 +2330,7 @@ fn run(
     state.lock().unwrap().extra.rolled = rolled;
     files::ready(src, &cancel);
     NOTES.take();
+    kept::clear();
     let e = engine(state.clone(), set.clone(), cancel);
     let mut scope = Scope::new();
     scope.push_constant("PI", PI);
@@ -2355,6 +2368,10 @@ fn run(
         features::finish(&mut st, &scope, src)
     }))
     .map_err(|_| "the geometry kernel failed while placing the parts".to_string())??;
+    let kinds = st.parts.iter().enumerate();
+    let kinds = kinds.filter_map(|(i, p)| Some((i, kept::find(&p.2.0)?)));
+    st.extra.work = crate::sheet::Work(kinds.collect());
+    kept::clear();
     if st.parts.is_empty() {
         return Err(
             "The script made no solid. End it with a shape, or call part(\"name\", shape).".into(),
@@ -2482,7 +2499,14 @@ impl Model {
             // It may speak of parts that are left out here.
             motion: None,
             goals: Vec::new(),
-            extra: self.extra.clone(),
+            extra: features::Extra {
+                work: crate::sheet::Work(
+                    (keep.iter().enumerate())
+                        .filter_map(|(n, i)| Some((n, self.extra.work.of(*i)?.clone())))
+                        .collect(),
+                ),
+                ..self.extra.clone()
+            },
         })
     }
 }
@@ -2501,6 +2525,7 @@ const TONES: [[u8; 3]; 6] = [
 /// statement worked on. Sketches show as thin plates.
 pub fn preview(src: &str, cancel: Arc<AtomicBool>) -> Result<(Vec<Part>, Option<usize>), String> {
     files::ready(src, &cancel);
+    kept::clear();
     let state = Arc::new(Mutex::new(State::default()));
     let e = engine(state.clone(), HashMap::new(), cancel);
     let mut scope = Scope::new();
