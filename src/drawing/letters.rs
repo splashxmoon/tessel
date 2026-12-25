@@ -114,10 +114,7 @@ pub fn letters(text: &str) -> Result<Value, String> {
             joined.push(c);
             continue;
         }
-        let Some((f, g)) = faces
-            .iter()
-            .find_map(|f| f.glyph_index(c).map(|g| (f, g)))
-        else {
+        let Some((f, g)) = faces.iter().find_map(|f| f.glyph_index(c).map(|g| (f, g))) else {
             missing.push(c);
             continue;
         };

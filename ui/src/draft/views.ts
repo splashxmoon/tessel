@@ -117,7 +117,9 @@ export const freeLetter = (d: Doc) => { const used = new Set([...Object.values(d
 // ---- Labels, cutting lines and hole letters ----
 
 /** What makes two holes the same: their sizes to a hundredth, and the side they start from. */
-export const holeKind = (h: Hole) => JSON.stringify([h.d, h.depth, h.bore, h.sink].map((x) => (x === null ? null : [x].flat().map((n) => +n.toFixed(2)))).concat([[+h.far]]));
+const kindOf = new WeakMap<Hole, string>();
+export const holeKind = (h: Hole): string => { let k = kindOf.get(h); if (k === undefined) kindOf.set(h, (k = sayKind(h))); return k; };
+const sayKind = (h: Hole) => JSON.stringify([h.d, h.depth, h.bore, h.sink].map((x) => (x === null ? null : [x].flat().map((n) => +n.toFixed(2)))).concat([[+h.far]]));
 /** Holes alike share a letter: A1, A2, B1. */
 export function holeTags(v: View): { tag: string; hole: Hole }[] { const kinds = new Map<string, Hole[]>(); for (const h of v.holes) { const k = holeKind(h); kinds.set(k, [...(kinds.get(k) ?? []), h]); } return [...kinds.values()].sort((a, b) => a[0].d - b[0].d).flatMap((l, i) => l.sort((a, b) => a.at[0] - b.at[0] || a.at[1] - b.at[1]).map((hole, j) => ({ tag: `${LETTERS[i % LETTERS.length]}${j + 1}`, hole }))); }
 const slots = new WeakMap<Ent, { a: P; b: P; r: number }[]>();

@@ -205,3 +205,4 @@ test("every command is tested here and has a place in the ribbon", () => {
 test("what AutoCAD has and this does not says what to use instead", () => {
   const e = new Engine(); for (const [n, w] of [["UCS", /ROTATE/], ["-XREF", /paste/], ["wipeout", /TRIM/]] as const) { e.start(n); const l = e.log.at(-1)!; assert.equal(l.kind, "bad"); assert.match(l.text, w); } e.start("NOSUCH"); assert.match(e.log.at(-1)!.text, /Unknown/);
 });
+test("a line pasted in one go runs word by word", () => { const e = new Engine(); e.type("L 0,0 10,0 ;"); assert.equal(e.doc.ents.length, 1); e.type("E ALL ;"); assert.equal(e.doc.ents.length, 0); });

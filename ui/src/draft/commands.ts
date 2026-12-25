@@ -318,6 +318,8 @@ export class Engine {
 
   start(name: string) {
     const full = resolve(name);
+    // A whole line pasted in runs word by word.
+    if (!full && /\S\s+\S/.test(name) && resolve(name.trim().split(/\s/)[0])) return this.script(name);
     if (!full) { this.print(instead(name) ?? `Unknown command "${name}". Type a few letters to see what there is.`, "bad"); this.changed(); return; }
     const group = COMMANDS[full][1];
     // View and settings commands work in the middle of another.

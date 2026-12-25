@@ -161,7 +161,8 @@ export function needs(d: Doc, list: Insert[]): Needs {
     // The middle of a ring of holes is held by whatever round thing shares it.
   }
   for (const l of places) for (const p of l) for (const s of p.spots) { const m = s.tie[0] === "v" ? markOf(s.tie.slice(2)) : null; if (p.kind === "centre" && m && m.way) s.long = -1; }
-  return { places: places.map((l) => l.filter((p) => p.spots.length)), notes: [...notes.values()], free: free > 6, views };
+  // Where a freeform skin was cut into straight pieces is no place to measure.
+  return { places: places.map((l) => l.filter((p) => p.spots.length && !(free > 6 && p.what === "the end of a slope"))), notes: [...notes.values()], free: free > 6, views };
 }
 
 // ---- What the drawing says already ----

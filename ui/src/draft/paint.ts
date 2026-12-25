@@ -1,5 +1,5 @@
 /** Drawing the board on a canvas. Shapes are traced once for each zoom step and kept. */
-import { LTYPES, type Engine } from "./commands.ts";
+import { LTYPES, UNIT_MM, type Engine } from "./commands.ts";
 import * as G from "./geom.ts";
 import type { Ent, P } from "./geom.ts";
 import { frame, portBox, size, type Port } from "./sheet.ts";
@@ -28,7 +28,8 @@ const shade = (h: string, dark: boolean) => { const key = h + dark; let t = tone
 
 export function put(g: CanvasRenderingContext2D, E: Engine, e: Ent, v: Eye, o: Pen) {
   const D = E.doc, layer = E.layerOf(e), r = devicePixelRatio || 1; g.globalAlpha = o.alpha ?? 1;
-  const weight = (lw: number) => (o.mm ? Math.max(0.6, lw * o.mm) : Math.max(1, Math.round(lw * 5 * r) / r)) + (o.wide ?? 0);
+  // Heavy lines get lighter from afar, so that small views stay open.
+  const weight = (lw: number) => (o.mm ? Math.max(0.6, lw * o.mm) : Math.max(1, Math.round(lw * Math.min(5, Math.max(2.6, 1.6 * v.k * UNIT_MM[D.units.unit])) * r) / r)) + (o.wide ?? 0);
   if (e.t === "xline") {
     const u = G.unit(G.sub(e.b, e.a)), t = G.dot(G.sub([v.x, v.y], e.a), u), z = 5000 / v.k, a = toScreen(v, G.add(e.a, G.mul(u, e.ray ? Math.max(0, t - z) : t - z))), b = toScreen(v, G.add(e.a, G.mul(u, Math.max(e.ray ? 0 : -Infinity, t + z))));
     g.globalAlpha *= 0.6; g.strokeStyle = o.color ?? shade(e.color ?? layer.color, o.dark); g.lineWidth = o.wide ?? 1; g.beginPath(); g.moveTo(...a); g.lineTo(...b); g.stroke(); g.globalAlpha = 1; return;

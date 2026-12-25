@@ -54,7 +54,7 @@
 .ribbon .draft-packed .draft-more { height: auto; justify-content: space-between; padding: 0 5px; color: var(--aui-ink); }
 
 /* An empty board offers the whole drawing in one press. Lines can still be drawn around and under it. */
-.draft-empty { position: absolute; left: 50%; top: 50%; transform: translate(-50%, -58%); width: min(360px, calc(100vw - 48px)); padding: 20px; display: grid; gap: 10px; justify-items: center; text-align: center; background: var(--panel); border-radius: var(--r-3, 14px); box-shadow: var(--shadow-2, 0 10px 30px rgba(0,0,0,.14)); }
+.draft-empty { position: absolute; left: calc(var(--from, 0px) + (100vw - var(--from, 0px) - var(--to, 0px)) / 2); top: 50%; transform: translate(-50%, -58%); box-sizing: border-box; width: min(360px, calc(100vw - var(--from, 0px) - var(--to, 0px) - 24px)); padding: 20px; display: grid; gap: 10px; justify-items: center; text-align: center; background: var(--panel); border-radius: var(--r-4); box-shadow: var(--lift); }
 .draft-empty h3 { font-size: var(--t-3, 14px); font-weight: 600; margin: 0; }
 .draft-empty p { margin: 0; color: var(--aui-muted); font-size: var(--t-2, 12px); }
 .draft-empty > div { display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; }
