@@ -14,7 +14,8 @@ export const force = (n: number) => {
 };
 export const said = (n: number) => { if (!n) return "0 N"; const f = force(n); return `${f.value.toFixed(f.digits).replace("-", "−")} ${f.unit}`; };
 /** A force as the weight of something in the hand. */
-export const weight = (n: number) => {
+export const weight = (n: number, unit = "mm") => {
+  if (unit === "in") return `${+(Math.abs(n) / 4.4482).toPrecision(2)} lb`;
   const g = (Math.abs(n) / 9.81) * 1000;
   return g >= 1000 ? `${(g / 1000).toFixed(1)} kg` : g >= 10 ? `${g.toFixed(0)} g` : g >= 0.1 ? `${g.toFixed(1)} g` : "less than 0.1 g";
 };
@@ -44,14 +45,14 @@ export function Running({ title, progress, since, onStop, children }: { title: s
   );
 }
 
-export type Line = { name: string; points: [number, number][]; dots?: boolean };
+export type Line = { name: string; points: [number, number][]; dots?: boolean; /** Which of the three looks, when not its place in the list. */ look?: number };
 /** A small chart with marked axes. Lines are named at their ends, not by colour alone. */
 export function Chart({ lines, x, y, mark, zero, now }: { lines: Line[]; x: string; y: string; /** A level worth a dashed line. */ mark?: number; /** Keep nought in sight. */ zero?: boolean; /** Where "now" is along x: heard as it moves, and drawn without React. */ now?: { at: () => number; watch: (f: () => void) => () => void } }) {
   const hand = useRef<SVGPathElement>(null), placeHand = useRef<(() => void) | null>(null);
   useEffect(() => { placeHand.current?.(); return now?.watch(() => placeHand.current?.()); }, [now]);
   const all = lines.flatMap((l) => l.points).filter((p) => Number.isFinite(p[0]) && Number.isFinite(p[1]));
   if (all.length < 2) return null;
-  const W = 300, H = 180, L = 40, R = 12 + (lines.length > 1 ? 22 : 0), T = 18, B = 32;
+  const W = 300, H = 180, L = 40, R = 12 + (lines.length > 1 && lines.some((l) => l.name) ? 22 : 0), T = 18, B = 32;
   const xs = all.map((p) => p[0]), ys = all.map((p) => p[1]).concat(mark ?? [], zero ? 0 : []);
   let [x0, x1, y0, y1] = [Math.min(...xs), Math.max(...xs), Math.min(...ys), Math.max(...ys)];
   if (x1 === x0) { x0 -= 1; x1 += 1; }
@@ -75,10 +76,10 @@ export function Chart({ lines, x, y, mark, zero, now }: { lines: Line[]; x: stri
           if (!p.length) return null;
           const end = p[p.length - 1];
           return (
-            <g key={l.name} className={`chart-line s${i % 3}`}>
+            <g key={l.name || i} className={`chart-line s${l.look ?? i % 3}`}>
               <path d={p.map((q, k) => `${k ? "L" : "M"}${px(q[0]).toFixed(1)} ${py(q[1]).toFixed(1)}`).join("")} />
               {l.dots && p.map((q) => <circle key={q[0]} cx={px(q[0])} cy={py(q[1])} r={2.6}><title>{`${short(q[1])} at ${short(q[0])}`}</title></circle>)}
-              {lines.length > 1 && <text x={px(end[0]) + 4} y={py(end[1]) + 3}>{l.name}</text>}
+              {lines.length > 1 && l.name && <text x={px(end[0]) + 4} y={py(end[1]) + 3}>{l.name}</text>}
             </g>
           );
         })}

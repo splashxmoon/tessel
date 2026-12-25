@@ -34,9 +34,8 @@ pub(crate) struct Layers {
     pub source: &'static str,
     /// Whether the figures are for this very plastic.
     pub known: bool,
-    pub infill: f64,
-    /// For each cell of the part, the share of it that is wall.
-    pub wall: Vec<f64>,
+    /// For each cell of the part, the stress in its lines over the mean.
+    lines: Vec<f64>,
     first: usize,
 }
 
@@ -97,9 +96,19 @@ impl Layers {
             solid.shell(piece, thick)
         };
         let ease = stiff(infill);
-        for (c, w) in wall.iter().enumerate() {
-            solid.soft[first + c] *= w + (1.0 - w) * ease;
+        let left: Vec<f64> = wall.iter().map(|w| w + (1.0 - w) * ease).collect();
+        for (c, left) in left.iter().enumerate() {
+            solid.soft[first + c] *= left;
         }
+        // What the lines themselves carry, and not the mean over the holes.
+        let lines = wall.iter().zip(left).map(|(w, left)| {
+            if *w > 0.05 {
+                1.0 / left
+            } else {
+                1.0 / infill.powf(1.1)
+            }
+        });
+        let lines = lines.collect();
         let (mut across, source, known) = across(&solid.pieces[piece].stuff.name);
         // The list's one figure is for a usual print. Tests spread wider, and
         // the spread is the point here, but it never leaves that figure out.
@@ -109,21 +118,20 @@ impl Layers {
             across,
             source,
             known,
-            infill,
-            wall,
+            lines,
             first,
         })
     }
 
+    /// The stress in the lines of plastic in a cell over the mean in it.
+    pub fn carry(&self, c: usize) -> f64 {
+        self.lines[c - self.first]
+    }
+
     /// How near the plastic is to giving at a place with stress `s`, 1 when it
     /// does, along the layers and between them, for a strength along them.
-    pub fn used(&self, c: usize, soft: f64, s: Six, strength: f64, up: P, across: f64) -> [f64; 2] {
-        // What the lines themselves carry, and not the mean over the holes.
-        let by = if self.wall[c - self.first] > 0.05 {
-            1.0 / soft
-        } else {
-            1.0 / self.infill.powf(1.1)
-        } / strength;
+    pub fn used(&self, c: usize, s: Six, strength: f64, up: P, across: f64) -> [f64; 2] {
+        let by = self.carry(c) / strength;
         let pull = [
             s[0] * up[0] + s[3] * up[1] + s[5] * up[2],
             s[3] * up[0] + s[1] * up[1] + s[4] * up[2],

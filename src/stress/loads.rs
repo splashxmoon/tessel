@@ -238,8 +238,12 @@ fn press(found: Vec<Patch>, pascals: f64, out: &mut Vec<Spot>) {
     }));
 }
 
+/// What a load is called, the two corners of its box and which way the face in
+/// it looks.
+type Wanted = (&'static str, [f32; 3], [f32; 3], Option<[f32; 3]>);
+
 /// Whether a load needs surface in a box, and what to say if there is none.
-pub(crate) fn wants(load: &Load) -> Option<(&'static str, [f32; 3], [f32; 3], Option<[f32; 3]>)> {
+fn wants(load: &Load) -> Option<Wanted> {
     match load {
         Load::Pressure { lo, hi, .. } => Some(("a pressure", *lo, *hi, None)),
         Load::Press { lo, hi, facing, .. } => Some(("a pressure", *lo, *hi, *facing)),

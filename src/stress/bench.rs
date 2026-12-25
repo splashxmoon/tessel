@@ -514,7 +514,8 @@ fn a_thin_tilted_ring_spins_as_timoshenko_says() {
 
 #[test]
 fn a_hole_in_a_plate_as_howland_says() {
-    // Tilted 20 degrees in its plane. 3.14 times the pull far off.
+    // Tilted 20 degrees in its plane. A hole a fifth of the width across: 2.51
+    // times the stress in what is left of the section, so 3.14 times the pull.
     let mesh = crate::script::build_simple(
         "(box(100, 40, 4) - cylinder(4, 10).move(0, 0, -3)).rotate(0, 0, 20)",
     )
@@ -540,20 +541,18 @@ fn a_hole_in_a_plate_as_howland_says() {
         newtons: [400.0 * c, 400.0 * s, 0.0],
         newton_metres: [0.0; 3],
     };
-    for (cells, allowed) in [(100, 0.04)] {
-        let w = go(
-            &mesh,
-            cells,
-            stuff(3500.0, 0.3),
-            vec![hold.clone()],
-            vec![load.clone()],
-        );
-        let hole = w
-            .samples
-            .list
-            .iter()
-            .filter(|s| s.at[0].hypot(s.at[1]) < 8.0);
-        let top = hole.map(|s| quad::von_mises32(&s.s)).fold(0.0, f64::max);
-        near("hole", top / 2.5, 3.14, allowed);
-    }
+    let w = go(
+        &mesh,
+        100,
+        stuff(3500.0, 0.3),
+        vec![hold.clone()],
+        vec![load.clone()],
+    );
+    let hole = w
+        .samples
+        .list
+        .iter()
+        .filter(|s| s.at[0].hypot(s.at[1]) < 8.0);
+    let top = hole.map(|s| quad::von_mises32(&s.s)).fold(0.0, f64::max);
+    near("hole", top / 2.5, 2.51 / 0.8, 0.04);
 }

@@ -424,7 +424,15 @@ fn beyond(s: &mut String, r: &Report, at: &dyn Fn([f32; 3]) -> String) {
             at(c.at)
         );
     }
-    for p in &more.parts {
+    let held = simulate::why(&r.withheld, "max_stress_mpa").is_some();
+    for p in more.parts.iter().filter(|_| held) {
+        let _ = write!(
+            s,
+            "\nPart {} ({}): stress withheld like the highest one, moves {:.4} mm.",
+            p.name, p.material, p.max_move_mm
+        );
+    }
+    for p in more.parts.iter().filter(|_| !held) {
         let _ = write!(
             s,
             "\nPart {} ({}): {:.3} MPa at {}, safety factor {}, moves {:.4} mm.",

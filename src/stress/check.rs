@@ -261,8 +261,7 @@ impl Work {
                 let up = up.unwrap_or(l.up);
                 let strength = stuff.strength_mpa * weak;
                 let of = |a: f64| {
-                    let [own, apart] =
-                        l.used(c, self.solid.soft[c], self.stress(i), strength, up, a);
+                    let [own, apart] = l.used(c, self.stress(i), strength, up, a);
                     own.max(apart)
                 };
                 [of(l.across[1]), of(l.across[0])]
@@ -338,7 +337,11 @@ impl Work {
                     .into(),
             );
         }
-        let number = |i: usize| von_mises32(&samples.list[i].s);
+        let number = |i: usize| {
+            let c = samples.list[i].cell as usize;
+            let lines = self.layers[solid.cell[c].0 as usize].as_ref();
+            von_mises32(&samples.list[i].s) * lines.map_or(1.0, |l| l.carry(c))
+        };
         let quirks = solid.quirks(&self.push.pushed);
         let stress = peaks(samples, &number);
         let top = match worst(&stress, &quirks) {
@@ -457,14 +460,7 @@ impl Work {
             let piece = solid.cell[c].0 as usize;
             let layers_first = self.layers[piece].as_ref().is_some_and(|l| {
                 let strength = solid.pieces[piece].stuff.strength_mpa;
-                let [own, apart] = l.used(
-                    c,
-                    solid.soft[c],
-                    self.stress(at as usize),
-                    strength,
-                    l.up,
-                    l.across[0],
-                );
+                let [own, apart] = l.used(c, self.stress(at as usize), strength, l.up, l.across[0]);
                 apart > own
             });
             more.print = Some(PrintSays {

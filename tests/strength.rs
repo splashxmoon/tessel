@@ -366,6 +366,44 @@ fn a_sharp_inside_corner_is_withheld_and_a_little_way_off_it_settles() {
 }
 
 #[test]
+fn a_rounded_corner_has_a_true_highest_stress_and_it_is_told() {
+    // Worked hardest in the rounding, well off the hole and the wall. It still
+    // climbs a little from grid to grid, but there is a value to climb to.
+    let hook = "let a = box(60, 20, 8) + box(8, 20, 40).move(-26, 0, 0);
+        a.round_edges([[-22, 0, 8]], 5) - cylinder(3, 60).rotate(0, 90, 0).move(-60, 0, 30)";
+    let r = go(
+        Setup::default(),
+        hook,
+        "PLA",
+        60,
+        vec![
+            Hold::Box {
+                lo: [-29.98, -3.02, 26.98],
+                hi: [-22.02, 3.02, 33.02],
+            },
+            slid(0, -30.0, -1.0),
+        ],
+        vec![Load::Force {
+            at: [25.0, 0.0, 8.0],
+            newtons: [0.0, 0.0, -40.0],
+            spread_mm: 4.0,
+        }],
+    )
+    .unwrap();
+    assert!(r.withheld.is_empty(), "{:?}", r.withheld);
+    let clear = r.more.clear.unwrap();
+    assert!((clear.stress_mpa / r.max_stress_mpa - 1.0).abs() < 1e-9);
+    // Above the plain beam's bending there, as in any corner, and not by much
+    // in one this round.
+    let beam = 40.0 * 43.0 / (20.0 * 64.0 / 6.0);
+    assert!(
+        r.max_stress_mpa > beam && r.max_stress_mpa < 2.0 * beam,
+        "{} {beam}",
+        r.max_stress_mpa
+    );
+}
+
+#[test]
 fn every_new_hold_and_load_does_what_it_says() {
     let bar = "box(60, 10, 10)";
     let m = material("6061").unwrap();

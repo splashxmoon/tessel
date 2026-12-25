@@ -94,17 +94,38 @@ pub fn deep(
         {
             clear.error = Some(index([z, y, x], ratio).0);
         }
+        // A figure to go by instead has to have settled itself.
+        if (r.more.clear.as_ref().and_then(|c| c.error)).is_none_or(|e| e > STRESS_OFF) {
+            r.more.clear = None;
+        }
         if moved > MOVE_OFF {
             r.withheld.push(format!("max_move_mm: three finer and finer grids still differ by {moved:.0}% on it. Use a finer check"));
         }
+        let by = if r.more.clear.is_some() {
+            ", or go by the figure a little way off it"
+        } else {
+            ""
+        };
+        // Away from holds, pushes and sharp corners there is a true value to
+        // settle on, so there the error alone decides.
+        let open =
+            (r.more.clear.as_ref()).is_some_and(|c| c.stress_mpa >= 0.999 * r.max_stress_mpa);
         let corner = r.more.corner.as_ref();
         if corner.is_some_and(|c| c.stress_mpa > 0.7 * r.max_stress_mpa) {
             for name in ["max_stress_mpa", "safety"] {
-                r.withheld.push(format!("{name}: a sharp inside corner is among the hardest worked spots, and the stress in one has no true value: it only grows as the cells get finer. Round the corner off, or go by the figure a little way off it"));
+                r.withheld.push(format!("{name}: a sharp inside corner is among the hardest worked spots, and the stress in one has no true value: it only grows as the cells get finer. Round the corner off{by}"));
             }
-        } else if stress > STRESS_OFF || (!closes && stress > 5.0) {
+        } else if stress > STRESS_OFF || (!closes && !open && stress > 5.0) {
             for name in ["max_stress_mpa", "safety"] {
-                r.withheld.push(format!("{name}: the highest stress keeps changing as the cells get finer, as it does at the edge of a hold or of a face that presses. Hold it over a wider place, or go by the figure a little way off it"));
+                r.withheld.push(format!("{name}: the highest stress keeps changing as the cells get finer, as it does at the edge of a hold or of a face that presses. Hold it over a wider place{by}"));
+            }
+        }
+        // The print, the wear and the yielding rest on that same stress.
+        let held = r.withheld.iter().any(|w| w.starts_with("safety"));
+        if held && r.more.clear.is_none() {
+            (r.more.print, r.more.life, r.more.past) = (None, None, None);
+            if setup.print.is_some() || setup.repeat.is_some() {
+                r.notes.push("How strong the print is and how often it takes the load rest on the same stress, so they are withheld too.".into());
             }
         }
     } else {

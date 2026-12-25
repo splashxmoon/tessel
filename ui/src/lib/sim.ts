@@ -3,6 +3,8 @@
  *  of it runs under the tests. */
 import type { Vec3 } from "./api";
 import { area, type Spot } from "./spots.ts";
+import { axisOf, EXTRA, extraAsk, holdAsk, pushAsk, roundOf, spinAsk, works, type Extra, type Hold, type HoldKind, type Load, type More, type PushKind } from "./strength.ts";
+export type { Hold, Load } from "./strength.ts";
 
 /** The tests on show. A panel joins this list when its solver is in the core. */
 export const TESTS = [
@@ -52,13 +54,14 @@ export const moved = (mm: number) => (Math.abs(mm) < 0.01 && mm !== 0 ? `${figur
 
 // ---- Stress ----
 
-/** As the core reads them: Rust enums, so a lone name or a name with its values. */
-export type Hold = "Floor" | { Box: { lo: Vec3; hi: Vec3 } };
-export type Load = { Force: { at: Vec3; newtons: Vec3; spread_mm: number } } | { Weight: { g: number } };
+/** As the core reads it. The kinds of hold and load are in strength.ts. */
 export type StressAsk = { part: string; material: string; holds: Hold[]; loads: Load[]; wind: boolean; /** Seconds into the movement: what the part bears then. */ moment?: number; /** Add what the last heat run does. */ heat?: boolean; detail: string };
 export type StressReport = {
   max_move_mm: number; max_move_at: Vec3; max_stress_mpa: number; max_stress_at: Vec3; safety: number;
   load_n: Vec3; held_n: Vec3; grid: Vec3; cell_mm: number; steps: number; settled: boolean; seconds: number; notes: string[];
+  /** Percent, by three finer and finer grids. */
+  move_error?: number | null; stress_error?: number | null;
+  more?: More;
 };
 export type StressState = {
   /** The number of the model on show in the core, and whether the check is about its shape. */
@@ -68,13 +71,15 @@ export type StressState = {
   material: { name: string; strength_mpa: number; across_layers: number; stiffness_mpa: number } | null;
 };
 
-/** A face the part is held by. */
-export type HoldPick = { id: number; lo: Vec3; hi: Vec3 };
+/** What is known of a picked face, beside the box round it. */
+type Face = { n?: Vec3; flat?: boolean; /** What a round one goes round. */ axis?: Vec3 | null };
+/** A face the part is held by, and how: firmly when nothing else is said. */
+export type HoldPick = { id: number; lo: Vec3; hi: Vec3; kind?: HoldKind; /** Moved by, mm. */ mm?: Vec3; /** N for each mm. */ stiff?: number } & Face;
 /** A push on a face: which way it goes is kept as a choice, so the face's own direction stays. */
-export type Way = "in" | "out" | "+x" | "-x" | "+y" | "-y" | "+z" | "-z";
-export type PushPick = { id: number; at: Vec3; n: Vec3; newtons: number; way: Way; spread: number };
-export type StressSetup = { part: string; material: string; floor: boolean; holds: HoldPick[]; pushes: PushPick[]; weight: boolean; wind: boolean; heat: boolean; /** Taken from the movement at this many seconds, or not. */ moment: number | null; detail: string };
-export const STRESS: StressSetup = { part: "", material: "", floor: false, holds: [], pushes: [], weight: false, wind: false, heat: false, moment: null, detail: "normal" };
+export type Way = "in" | "out" | "+x" | "-x" | "+y" | "-y" | "+z" | "-z" | "own";
+export type PushPick = { id: number; at: Vec3; n: Vec3; newtons: number; way: Way; spread: number; kind?: PushKind; lo?: Vec3; hi?: Vec3; /** The person's own direction, of any length. */ own?: Vec3; bar?: number; nm?: number; /** Where a push from further off acts. */ from?: Vec3 } & Omit<Face, "n">;
+export type StressSetup = { part: string; material: string; floor: boolean; holds: HoldPick[]; pushes: PushPick[]; weight: boolean; wind: boolean; heat: boolean; /** Taken from the movement at this many seconds, or not. */ moment: number | null; detail: string; /** Parts, screws, print, repeats and spin. */ extra: Extra };
+export const STRESS: StressSetup = { part: "", material: "", floor: false, holds: [], pushes: [], weight: false, wind: false, heat: false, moment: null, detail: "normal", extra: EXTRA };
 
 /** The box round a face, which is what the solver holds. */
 export function holdOf(id: number, s: Pick<Spot, "pts">): HoldPick {
@@ -87,9 +92,16 @@ export function pushOf(id: number, s: Pick<Spot, "pts" | "p" | "n">, size: numbe
   const r = Math.min(Math.sqrt(area(s.pts) / Math.PI), size / 10);
   return { id, at: s.p, n: s.n, newtons: 10, way: "in", spread: Math.max(0.5, Math.round(r * 2) / 2) };
 }
+/** The same with all that is known of the face, for the ways that go by the whole of it. A hole begins with a pin in it, pushed across. */
+export function facePush(id: number, s: Pick<Spot, "pts" | "p" | "n" | "flat">, size: number): PushPick {
+  const { lo, hi } = holdOf(id, s), round = s.flat ? null : roundOf(s.pts), axis = s.flat ? null : round?.axis ?? axisOf(s.pts);
+  return { ...pushOf(id, s, size), lo, hi, flat: s.flat, axis, ...(round?.hole ? { kind: "bearing" as const, way: Math.abs(round.axis[2]) < 0.7 ? "-z" as const : "-y" as const } : {}) };
+}
+export const faceHold = (id: number, s: Pick<Spot, "pts" | "n" | "flat">): HoldPick => ({ ...holdOf(id, s), n: s.n, flat: s.flat, axis: s.flat ? null : axisOf(s.pts) });
 export function direction(p: PushPick): Vec3 {
   if (p.way === "in") return p.n.map((v) => -v + 0) as Vec3;
   if (p.way === "out") return p.n;
+  if (p.way === "own") { const l = Math.hypot(...(p.own ?? [0, 0, 0])); return l > 0 ? (p.own!.map((v) => v / l) as Vec3) : [0, 0, -1]; }
   const d: Vec3 = [0, 0, 0];
   d["xyz".indexOf(p.way[1])] = p.way[0] === "-" ? -1 : 1;
   return d;
@@ -98,14 +110,15 @@ export function direction(p: PushPick): Vec3 {
 export function askOf(s: StressSetup): StressAsk {
   return {
     part: s.part, material: s.material, wind: s.wind, detail: s.detail, ...(s.moment === null ? {} : { moment: s.moment }), ...(s.heat ? { heat: true } : {}),
-    holds: [...(s.floor ? ["Floor" as const] : []), ...s.holds.map(({ lo, hi }) => ({ Box: { lo, hi } }))],
-    loads: [...s.pushes.map((p) => ({ Force: { at: p.at, newtons: direction(p).map((v) => +(v * p.newtons).toFixed(6)) as Vec3, spread_mm: p.spread } })), ...(s.weight && s.moment === null ? [{ Weight: { g: 1 } }] : [])],
+    holds: [...(s.floor ? ["Floor" as const] : []), ...s.holds.map(holdAsk)],
+    loads: [...s.pushes.map((p) => pushAsk(p, direction(p))), ...(s.weight && s.moment === null ? [{ Weight: { g: 1 } }] : []), ...spinAsk(s.extra)],
+    ...extraAsk(s),
   };
 }
 /** What is still missing before a check can run, or null. */
 export const missing = (s: StressSetup) =>
   // A part of a machine is held by the parts round it, and what they do to it is in the loads.
-  s.moment !== null ? (s.part ? null : "Choose which part to take out of the movement.") : !s.floor && !s.holds.length ? "Choose where the part is held first." : !s.pushes.length && !s.weight && !s.wind && !s.heat ? "Choose what pushes on it." : null;
+  s.moment !== null ? (s.part ? null : "Choose which part to take out of the movement.") : !s.floor && !s.holds.length ? "Choose where the part is held first." : !s.pushes.length && !s.weight && !s.wind && !s.heat && !works(s) ? "Choose what pushes on it." : null;
 
 /** What the Stress tab looks at: each has a sum of its own, on the same part. */
 export type Look = "load" | "heat" | "shake" | "buckle";
@@ -114,7 +127,10 @@ export const LOOKS: { value: Look; label: string }[] = [{ value: "load", label: 
 /** Vibration: a part that turns, so that the speeds to avoid are found too. */
 export type Turns = { axis: "x" | "y" | "z"; rpm: number; nudges: number };
 const along = (a: Turns["axis"]): Vec3 => [+(a === "x"), +(a === "y"), +(a === "z")];
-export const shakeAsk = (s: StressSetup, turns: Turns | null, centre: Vec3) => ({ ...askOf({ ...s, wind: false }), ...(turns ? { turning: { axis: along(turns.axis), centre_mm: centre, rpm: turns.rpm, ...(turns.nudges > 2 ? { nudges: turns.nudges } : {}) } } : {}) });
+/** For vibration and folding, which take the parts as one solid piece. */
+export const plainAsk = (s: StressSetup) => askOf({ ...s, wind: false, extra: { ...EXTRA, spin: s.extra.spin } });
+/** Vibration has a turn of its own. */
+export const shakeAsk = (s: StressSetup, turns: Turns | null, centre: Vec3) => ({ ...plainAsk({ ...s, extra: EXTRA }), ...(turns ? { turning: { axis: along(turns.axis), centre_mm: centre, rpm: turns.rpm, ...(turns.nudges > 2 ? { nudges: turns.nudges } : {}) } } : {}) });
 /** What is still missing before one of them can run, or null. */
 export const lacking = (look: Look, s: StressSetup, h: HeatSetup): string | null => {
   if (look === "load") return missing(s);
@@ -124,7 +140,7 @@ export const lacking = (look: Look, s: StressSetup, h: HeatSetup): string | null
 };
 
 /** A face that heat goes in through, or that is kept at a temperature. */
-export type HeatSpot = HoldPick & { area: number; kind: "watts" | "kept"; value: number };
+export type HeatSpot = Pick<HoldPick, "id" | "lo" | "hi"> & { area: number; kind: "watts" | "kept"; value: number };
 /** Heat made in the part, what cools it, and for how long. */
 export type HeatSetup = { watts: number; spots: HeatSpot[]; air: "still" | "fan" | "water" | "none"; around: number; dull: boolean; minutes: number | null };
 export const HEAT: HeatSetup = { watts: 0, spots: [], air: "still", around: 25, dull: false, minutes: null };

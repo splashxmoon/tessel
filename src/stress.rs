@@ -1,117 +1,118 @@
-//! Will a part hold, and how far does it bend? A closed mesh is held in some
-//! places and pushed in others, and this works out how far every bit of it
-//! moves and how hard its material is worked. The pushes are forces, turning
-//! pushes, pressure, its own weight, spinning, speeding up, the wind from the
-//! wind tunnel, and heat (`crate::heat`). From the same cells it finds how
-//! the part shakes (`vibrate`, `campbell`), when it buckles (`buckling`) or
-//! bursts (`burst`), how often it takes a load (`fatigue`), and how far off
-//! the answer may be (`grid_study`).
+//! Will a part hold, and how far does it bend? A closed mesh, or several that
+//! meet, is held in some places and pushed in others, and this works out how
+//! far every bit of it moves and how hard its material is worked. The pushes
+//! are forces, turning pushes, pressure, a pin in a hole, a push carried from
+//! further off, its own weight, spinning, speeding up, the wind from the wind
+//! tunnel, and heat (`crate::heat`).
 //!
-//! How it works:
+//! `deep` is the whole check as the app runs it: three grids, how far off the
+//! answer may be, several parts, screws, prints, repeated loads and yielding.
+//! `run` and `run_with` are one grid of one part. Shaking (`vibrate`,
+//! `campbell`), buckling, bursting and `fatigue` work on simpler cells of
+//! their own (`cells`, `solve`, `modes`, `life`).
+//!
+//! How the check works:
 //! - The part is cut into cubic cells. A cell the surface runs through counts
-//!   for just the material in it, added up over 125 small cubes along lines
-//!   that end on the true surface (the finite cell method), so slanted and
-//!   curved walls are not stairs. Cells less than a hundredth full are left
-//!   out. At most 2 million cells: past that they are made larger and the
-//!   report says so.
-//! - The material stretches in proportion to the pull on it, the same in
-//!   every direction, and every movement is taken to be small. The part is
-//!   taken as solid: sparse infill, layers that peel apart and what happens
-//!   once the material has started to give are not in it.
-//! - Each cell is a brick with eight corners that move, and may bow inside as
-//!   well (Wilson's bubbles with Taylor's correction). Without that, walls a
-//!   few cells thick are far too stiff.
+//!   for just the material in it, added up along lines that end on the true
+//!   surface (the finite cell method), so slanted and curved walls are not
+//!   stairs. At most 150 thousand cells: past that they are made larger and
+//!   the report says so.
+//! - Each cell is a second order brick with 20 places that move (`quad`), so
+//!   one cell through a wall bends as it should. The empty part of a cut cell
+//!   keeps a ten thousandth of the stiffness, which keeps slivers calm.
 //! - The movements are found by conjugate gradients until a hundred millionth
-//!   of the load is left over. Each step is first corrected by moving up to
-//!   400 blocks of the part as if they were rigid, so long parts take few
-//!   steps.
-//! - Pushes, pressure and wind act on the true surface. A hold pins the cell
-//!   corners inside it and ties the surface inside it down with very stiff
-//!   springs. A part that nothing holds is allowed if its loads balance.
-//! - Stress (von Mises) is read in the middle of each cell, on its open sides
-//!   and on the true surface where that cuts it, there from a straight fit
-//!   through the cells around. Cells that touch a hold or a push at a point
-//!   do not count towards the highest stress.
-//! - Heat makes each cell swell and scales its stiffness and strength by its
-//!   own temperature. Hotter than the material's figures go, the report
-//!   withholds the numbers that rest on them.
-//! - Shaking and buckling use block Lanczos, with the stress the loads leave
-//!   in the part. `campbell` boils the rotor down to its slowest shapes and
-//!   adds what turning does: pulling taut, carrying outwards and pushing
-//!   aside. Its frequencies are the ones the spinning part itself feels.
+//!   of the load is left over, helped by coarser guesses (`solid`).
+//! - Pushes, pressure and wind act on the true surface. Holds and joints tie
+//!   the surface down with stiff springs. A part that nothing holds is
+//!   allowed if its loads balance.
+//! - Stress (von Mises) is read from the smooth curve that fits the best
+//!   places of a cell and its neighbours, in the cells and on the true
+//!   surface. Cells that touch a hold or a push at a point do not count
+//!   towards the highest stress.
+//! - The material stretches in proportion to the pull on it, and every
+//!   movement is taken to be small. Past yield the answer stops being true,
+//!   and `check` says how much of the part that is and, by Neuber's rule, how
+//!   far the worst spot stretches.
+//! - Parts that touch (`join`) press, open and rub: which bits do is found by
+//!   trying until nothing changes. Screws are springs that are tightened
+//!   first. Prints (`layers`) are softer inside their walls and weaker across
+//!   their layers. How often a load is taken is in `wear`.
 //!
-//! How far to trust it, measured with this code against the textbook (run
-//! `tests/stress.rs` with `--include-ignored` to see the figures again).
-//! Cells are counted through the thickness. Bars are 100 mm long and 10 mm
-//! thick, held at one end and pushed across at the other.
+//! How far to trust it. The published benchmarks (`bench`, run with the other
+//! tests), with cells counted along the longest side:
 //!
-//! | Case                              | Cells          | Movement                     | Stress                       |
-//! |-----------------------------------|----------------|------------------------------|------------------------------|
-//! | Square bar                        | 2, 4, 8, 16    | -1.7%, -1.1%, -0.9%, -0.8%   | -4.8%, -2.4%, -1.2%, -0.6%   |
-//! | The same tilted 20 degrees        | 2, 4, 8, 16    | -1.9%, -0.9%, -1.0%, -0.6%   | -4.9%, 0.0%, -0.3%, -0.6%    |
-//! | The same tilted 45 degrees        | 2, 4, 8, 16    | -2.5%, -1.1%, -0.7%, -0.5%   | -6.5%, +0.8%, -1.5%, -0.1%   |
-//! | Round bar                         | 2, 4, 8, 16    | -0.5%, +0.6%, +0.4%, +0.4%   | -4.2%, +0.2%, +0.8%, +1.0%   |
-//! | Tube 40 across, wall 3, bent      | 0.6, 1.2, 2.4, 4.8 | +5.0%, +6.0%, +6.2%, +6.4% | -0.2%, +0.1%, +0.1%, +0.1% |
-//! | Square bar, twisted               | 4, 8           | -5.0%, -1.5%                 |                              |
-//! | Tube 20 across, wall 1, rim pushed in | 1, 2, 4    | -12%, -4%, -1%               |                              |
-//! | Hole 8 across in a pulled plate   | 4, 8, 16, 24, 32 |                            | -43%, -15%, -2%, +0.3%, +0.3% |
+//! | Benchmark                                    | Cells   | Stress or movement there |
+//! |----------------------------------------------|---------|--------------------------|
+//! | NAFEMS LE1, elliptic membrane                | 33, 66  | -2.4%, -0.5%             |
+//! | NAFEMS LE10, thick plate                     | 16, 32  | -2.5%, -2.7%             |
+//! | NAFEMS LE11, cylinder, taper and sphere, hot | 16, 32  | -1.5%, -2.7%             |
+//! | Cook's membrane, movement of the tip         | 17, 33  | -0.4%, -0.3%             |
+//! | Curved beam (Golovin), inside, outside       | 32      | +0.2%, -0.4%             |
+//! | Thin cylinder under pressure (Lame), highest | 20, 40  | +1.9%, +0.9%             |
+//! | Thin tilted ring, spinning (Timoshenko)      | 30, 60  | +1.2%, +0.5%             |
+//! | Hole in a pulled plate (Howland)             | 100     | -3.1%                    |
 //!
-//! The square bar's stress is read half a cell to one side of where the
-//! textbook's is, which is most of what it is out by. The bent tube settles
-//! as the cells get finer, 6% from the beam formula, which is a poor one for
-//! a tube this short and wide. The rim pushed in has no textbook: it is
-//! against the same tube at 8 cells. The hole's cells are counted across it,
-//! and its stress is the peak beside it against 3.14 times the stress far
-//! off (Howland).
+//! The thin cylinder and the ring have one cell or less through the wall.
+//! Bars are 100 mm long and 10 mm thick, held at one end and pushed across at
+//! the other; the hole is 8 mm across (`tests/stress.rs`, run it with
+//! `--include-ignored` to see these again):
 //!
-//! | Case                                       | Against       | Out by                     |
-//! |--------------------------------------------|---------------|----------------------------|
-//! | Spinning disc: middle, rim, edge of a hole | Timoshenko    | -0.04%, +1.1%, -0.4%       |
-//! | Thin ring, spinning                        | r2 w2 density | -0.06%                     |
-//! | Speed at which a disc bursts               | its section   | +0.2%                      |
-//! | Thick tube under pressure, bore            | Lame          | -0.7%                      |
-//! | Bar turned by a torque                     | Saint-Venant  | -1.0%                      |
-//! | Warmed bar held at both ends, 10, 5 and 2.5 mm thick | E a dT | +3.1%, +1.6%, +1.0%    |
-//! | Bar bowed by heat across it                | beam          | -0.1%                      |
-//! | Held bar's first four frequencies          | beam          | +0.3%, 0.0%, 0.0%, -1.0%   |
-//! | Clamped plate's first four, 2 cells thick  | Leissa        | -0.3%, -0.4%, -0.4%, -0.7% |
-//! | Free plate's first three, 2 cells thick    | Leissa        | -0.6%, -0.1%, -0.1%        |
-//! | Spinning blade, and the speed it is hit at | beam          | +0.1% to +0.3%, +0.2%      |
-//! | Spinning shaft's pair of frequencies       | f plus, less turns | 0.1%, 0.7% near zero  |
-//! | Column that buckles, square and round      | Euler         | +0.2%, -0.6%               |
+//! | Case                       | Cells through it | Movement                   | Stress                     |
+//! |----------------------------|------------------|----------------------------|----------------------------|
+//! | Square bar                 | 2, 4, 8, 16      | -1.3%, -0.9%, -0.8%, -0.7% | -2.5%, -1.2%, -0.6%, -0.3% |
+//! | The same tilted 20 degrees | 2, 4, 8, 16      | -0.3%, -0.6%, -0.5%, -0.5% | -2.4%, -7.3%, 0.0%, -0.7%  |
+//! | The same tilted 45 degrees | 2, 4, 8, 16      | -0.9%, 0.0%, -0.4%, -0.4%  | -5.3%, -0.1%, -4.6%, 0.0%  |
+//! | Round bar                  | 2, 4, 8, 16      | -1.5%, +0.3%, +0.4%, +0.4% | -0.8%, +0.9%, +1.0%, +1.0% |
+//! | Tube 40 across, wall 3     | 0.6, 1.2, 2.4    | +6.2%, +6.3%, +6.4%        | 0.0%, 0.0%, +0.1%          |
+//! | Tube 20 across, wall 1, rim pushed in | 1, 2  | -0.7%, 0.0%                |                            |
+//! | Hole in a pulled plate     | 4, 8, 16 across  |                            | -17%, -2.8%, +2.0%         |
+//!
+//! The tilted bars' stress is highest right at an edge, and the nearest place
+//! read is up to half a cell inside it: that is what jumps about. The tube
+//! settles 6% from the beam formula, a poor one for a tube this short and
+//! wide. The rim is against the same tube with 4 cells through its wall.
+//!
+//! | Case                                       | Against       | Out by                  |
+//! |--------------------------------------------|---------------|-------------------------|
+//! | Spinning disc: middle, rim, edge of a hole | Timoshenko    | 0.0%, +1.1%, +0.5%      |
+//! | Thick tube under pressure, bore            | Lame          | +0.4%                   |
+//! | Bar turned by a torque                     | Saint-Venant  | +0.6%                   |
+//! | Warmed bar held at both ends, 10, 5 and 2.5 mm thick | E a dT | +2.8%, +1.5%, +0.9%  |
+//! | Bar bowed by heat across it                | beam          | 0.0%                    |
+//! | Speed at which a disc bursts               | its section   | +0.2%                   |
+//! | Held bar's first four frequencies          | beam          | +0.3%, 0.0%, 0.0%, -1.0% |
+//! | Clamped and free plates, 2 cells thick     | Leissa        | -0.7% to -0.1%          |
+//! | Spinning blade, and the speed it is hit at | beam          | +0.1% to +0.3%, +0.2%   |
+//! | Column that buckles, square and round      | Euler         | +0.2%, -0.6%            |
 //!
 //! The bar held at both ends is held all over its end faces, which cannot
-//! spread sideways, and the textbook leaves that out: the difference shrinks
-//! as the bar gets thinner beside its length.
+//! spread sideways, and the textbook leaves that out.
 //!
-//! So, with 4 cells through a wall, movement is within about 1% and stress
-//! within 3% for bending, straight or curved. What needs more:
-//! - Twisting wants 8 cells to be within 2%.
-//! - A hole or a notch wants 16 cells across it. At 8 its peak reads 15% low.
-//! - Curved walls one cell thick are out by a tenth or more.
-//! - A hold that ends in the middle of a cell is as good as ending up to a
-//!   cell further on or back. A thin plate held by its rim, one cell thick,
-//!   rang 4% wrong for that reason.
-//! - Gaps narrower than two cells can close up. The report says so.
+//! So movement is within about 1% and stress within about 3%, on straight,
+//! slanted, curved and thin walls alike. What needs care:
+//! - A hole or a notch wants 8 cells across it for that, and with 4 its peak
+//!   reads 17% low. The error from the three grids shows it.
+//! - That error is a good guide and no bound: on a twisted bar 0.6% out it
+//!   said 0.2%.
 //! - A sharp inside corner has no highest stress: it grows with the number of
-//!   cells. `grid_study` shows that as a large error or withholds the number.
-//!   Its error is a good guide and no bound: on a bar 0.7% out it said 1.3%.
+//!   cells. `deep` finds such corners by their shape, withholds the figure and
+//!   gives the one a little way off.
+//! - Curves are as round as the mesh. A bore of 10 mm radius from the app has
+//!   52 flat sides, and cells finer than those find the stress at the corners
+//!   between them, 2 to 5% above that of a round bore.
+//! - Gaps narrower than two cells can close up. The report says so.
 //! - Uneven heat leaves up to 1% of false stress in cells the surface cuts.
 //!
-//! Not checked against anything measured on a real part, only against
-//! formulas. And what the formulas take for granted is taken here too: real
-//! thin shells buckle at a quarter to a half of the load given here, `burst`
-//! and `fatigue` are handbook rules (Robinson with 0.85, Goodman) on top of
-//! the stress, joints between parts are not modelled, and nothing damps the
-//! shaking, so it says where a part rings and not how hard.
+//! Joints, screws and prints are checked against sums by hand
+//! (`tests/strength.rs`), and nothing here against a real part. What the
+//! formulas take for granted is taken here too: real thin shells buckle at a
+//! quarter to a half of the load given here, `burst` and `fatigue` are
+//! handbook rules (Robinson with 0.85, Goodman), a screw's thread is not
+//! checked, and nothing damps the shaking, so it says where a part rings and
+//! not how hard.
 //!
-//! Shaking and buckling keep every direction they try, so they stop at 300
-//! thousand cell corners and make the cells larger past that.
-//!
-//! Speed: a solid cube of 2 million cells takes 228 steps, and a cup with a
-//! wall 8 cells thick, 160 along each side, takes 448. On 18 cores that was
-//! 21 and 44 s with other work beside it, and 64 and 82 s with the machine
-//! asked for eight times what it has.
+//! Speed: 150 thousand cells, a solid cube, take 234 steps and 15 s, and a
+//! cup with a thin wall 572 steps and 45 s, on 4 cores of a busy machine.
 use crate::heat;
 use crate::mesh::Mesh;
 use brick::{Shape, Six, Tables, stress_of, von_mises};
