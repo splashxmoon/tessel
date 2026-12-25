@@ -2096,7 +2096,10 @@ fn act(
         }
     }
     if let Some(e) = v.get("estimate") {
-        let mut s = slicer::Settings::default();
+        // Any setting of the Print tab by its own name; the usual ones are kept
+        // within reason below.
+        let mut s: slicer::Settings =
+            serde_json::from_value(e.clone()).map_err(|x| format!("estimate: {x}"))?;
         if let Some(x) = e["layer"].as_f64() {
             s.layer = x.clamp(0.05, 0.6);
         }
@@ -2125,6 +2128,7 @@ fn act(
             s.infill,
             s.walls
         ));
+        out.extend(su.notes.iter().cloned());
     }
     if v["files"].as_bool() == Some(true) {
         let mut names: Vec<String> = std::fs::read_dir(dir)
@@ -2372,6 +2376,9 @@ mod tests {
         );
         let est = go(r#"{"estimate": {"layer": 0.2, "infill": 20}}"#).unwrap();
         assert!(est.contains("min") && est.contains(" g "), "{est}");
+        let more = go(r#"{"estimate": {"pattern": "gyroid", "raft": 3, "support_style": "tree"}}"#);
+        assert_ne!(more.unwrap(), est);
+        assert!(go(r#"{"estimate": {"raft": "thick"}}"#).is_err());
         assert!(
             go(r#"{"files": true}"#)
                 .unwrap()
