@@ -312,14 +312,17 @@ function Scale({ cd }: { cd: number }) {
 /** A coefficient, or why it is held back. */
 const Fact = ({ name, why, title, children }: { name: string; why: string | null; title?: string; children: ReactNode }) => <div><dt>{name}</dt>{why ? <dd data-warn title={why}>Withheld</dd> : <dd title={title}>{children}</dd>}</div>;
 
-function Result({ r, up }: { r: FlowReport; up: boolean }) {
+export function Result({ r, up, spun }: { r: FlowReport; up: boolean; /** Parts turned beside it, which stir the air it stands in. */ spun: boolean }) {
   const f = force(r.drag_n), big = Math.abs(r.drag_n), none = (n: number) => Math.abs(n) < big * 0.02;
   // Up and down only mean something when the air does not itself go up or down.
   const lift = none(r.lift_n) ? "Hardly any" : `${said(Math.abs(r.lift_n))} ${up ? (r.lift_n > 0 ? "to the back" : "to the front") : r.lift_n > 0 ? "up" : "down"}`;
   const noCd = heldBack(r.withheld, "cd"), noCl = heldBack(r.withheld, "cl"), noCs = heldBack(r.withheld, "cs");
   return (
     <>
-      {noCd ? <Withheld what="Drag" why={noCd} /> : <><div className="pull">
+      {noCd ? <Withheld what="Drag" why={noCd} /> : spun ? <div className="pull">
+        <b>{said(Math.abs(r.drag_n))}</b>
+        <p>{r.drag_n < 0 ? "pulling the parts that stand still against the wind: the turning parts draw air past them." : "of drag on the parts that stand still, in the air that the turning parts stir up."}</p>
+      </div> : <><div className="pull">
         <b><NumberTicker value={f.value} format={{ maximumFractionDigits: f.digits }} /> {f.unit}</b>
         <p>of drag, like the weight of {weight(r.drag_n)}</p>
       </div>
@@ -420,10 +423,10 @@ export function FlowPanel({ runs, onForget, prefs, setPrefs, flow: told, stale, 
           <Section id="flow-result" title="Result">
             {stale && <Notice level="warn">The model changed after this run. Run it again for current numbers.</Notice>}
             {flow!.device === "gpu" && <Notice level="warn">{r.device === "gpu" ? "This was a fast preview: the thin layer of slow air along the surface is left out, so read the figures as rough." : "The graphics chip could not take this run, so the processor did it. The notes under About this run say why."}</Notice>}
-            {still ? <Result r={r} up={/z/.test(flow!.direction)} /> : <p className="note">Every part turned, so there is no drag or lift of a still body to give.</p>}
+            {still ? <Result r={r} spun={flow!.spinners.length > 0} up={/z/.test(flow!.direction)} /> : <p className="note">Every part turned, so there is no drag or lift of a still body to give.</p>}
             {still && !r.settled && s.passes <= 2 && <Notice level="warn" action={<button className="link" disabled={busy} onClick={() => { set({ passes: 4 }); onRun({ passes: 4 }); }}>Run longer</button>}>The drag was still changing at the end. Twice the time often settles it.</Notice>}
             {rough && !noCd && <p className="note small">Best for comparing shapes. On its own, a slim shape shows more drag here than in real air.</p>}
-            {still && <Button variant="secondary" icon={Icons.spark} onClick={onImprove} disabled={busy}>Ask the agent to lower it</Button>}
+            {still && !flow!.spinners.length && <Button variant="secondary" icon={Icons.spark} onClick={onImprove} disabled={busy}>Ask the agent to lower it</Button>}
           </Section>
         )}
         {r && <SpinResult spun={r.spinners} withheld={held ?? []} />}

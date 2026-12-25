@@ -627,7 +627,7 @@ export function App() {
       if (l.flowing && !p.flow.running && p.flow.report) {
         const r = p.flow.report, f = l.prefs.flow;
         // Without a drag to go by there is nothing to compare.
-        if (!heldBack(r.withheld, "cd")) setRuns((o) => [...o, { cd: r.cd, drag: r.drag_n, lift: r.lift_n, what: `${f.fluid}, ${p.flow.direction}, ${f.speed} m/s`, at: Date.now(), label: l.tested || undefined, area: r.frontal_area_mm2 }].slice(-8));
+        if (!heldBack(r.withheld, "cd") && !p.flow.spinners.length) setRuns((o) => [...o, { cd: r.cd, drag: r.drag_n, lift: r.lift_n, what: `${f.fluid}, ${p.flow.direction}, ${f.speed} m/s`, at: Date.now(), label: l.tested || undefined, area: r.frontal_area_mm2 }].slice(-8));
       }
       l.flowing = p.flow.running;
       if (l.slicing && !p.slice.running) {

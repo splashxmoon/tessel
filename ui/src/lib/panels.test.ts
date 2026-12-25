@@ -93,3 +93,11 @@ test("fast air tells its figures, says it is no engine, and quotes nothing that 
   says(p, "Drag withheld", "The wake makes up too much of it.", "3.21 N", "Mach 2.20");
   never(p, "44.4", "thrust of an engine");
 });
+
+test("a part pulled along by a propeller is not called slippery", async () => {
+  const r = { drag_n: -0.0113, cd: -1.2, lift_n: 0, side_n: 0, settled: true, unsteadiness: 0.02, withheld: [] };
+  const h = await draw("FlowPanel", "Result", { r, up: true, spun: true });
+  says(h, "11 mN", "against the wind");
+  never(h, "slippery", "Cd", "-1.2");
+  says(await draw("FlowPanel", "Result", { r: { ...r, drag_n: 0.5, cd: 0.3 }, up: false, spun: false }), "Cd 0.30", "Slippery");
+});
