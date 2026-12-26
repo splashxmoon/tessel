@@ -1,0 +1,10 @@
+.board3d { position: absolute; inset: 0; }
+.board3d canvas { display: block; cursor: grab; }
+.board3d canvas:active { cursor: grabbing; }
+.board3d-look { position: absolute; bottom: 14px; left: calc((100% + var(--left, 0px) - var(--right, 0px)) / 2); translate: -50% 0; padding: var(--s-2); border-radius: var(--r-3); background: var(--panel); box-shadow: var(--lift); }
+.board3d-scale { position: absolute; left: calc(var(--left, 0px) + 14px); bottom: 14px; width: 180px; display: grid; grid-template-columns: 1fr auto; gap: var(--s-3); padding: var(--s-5); border-radius: var(--r-3); background: var(--panel); box-shadow: var(--lift); color: var(--aui-muted); font-size: var(--t-2); font-variant-numeric: tabular-nums; pointer-events: none; }
+.board3d-scale b { grid-column: 1 / -1; font-weight: 500; color: var(--aui-ink); }
+.board3d-scale i { grid-column: 1 / -1; height: 6px; border-radius: var(--r-full); }
+.board3d-find, .board3d-name { border: 0; background: none; padding: 0; text-align: left; border-radius: var(--r-1); }
+.board3d-find { flex: 1; line-height: 1.5; }
+.board3d-find:hover, .board3d-name:hover { text-decoration: underline; text-underline-offset: 3px; }

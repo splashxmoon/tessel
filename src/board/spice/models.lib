@@ -1,0 +1,80 @@
+* Models Tessel knows by name. The transistors and small diodes are the
+* figures long published for these types. The power MOSFETs, op-amps and
+* comparators are set from typical figures in data sheets, so they are rougher.
+.model 2n3904 npn(is=6.734f vaf=74.03 bf=416.4 ne=1.259 ise=6.734f ikf=66.78m br=.7371 rc=1 cjc=3.638p mjc=.3085 cje=4.493p mje=.2593 tr=239.5n tf=301.2p rb=10)
+.model 2n3906 pnp(is=1.41f vaf=18.7 bf=180.7 ne=1.5 ikf=80m br=4.977 rc=2.5 cjc=9.728p mjc=.5776 cje=8.063p mje=.3677 tr=33.42n tf=179.3p rb=10)
+.model 2n2222 npn(is=14.34f vaf=74.03 bf=255.9 ne=1.307 ise=14.34f ikf=.2847 br=6.092 rc=1 cjc=7.306p mjc=.3416 cje=22.01p mje=.377 tr=46.91n tf=411.1p rb=10)
+.model 2n2907 pnp(is=650.6e-18 vaf=115.7 bf=231.7 ne=1.829 ise=54.81f ikf=1.079 br=3.563 rc=.715 cjc=14.76p mjc=.5383 cje=19.82p mje=.3357 tr=111.3n tf=603.7p rb=10)
+.model bc547 npn(is=2.39e-14 nf=1.008 ise=3.545e-15 ne=1.541 bf=294.3 ikf=.1357 vaf=63.2 nr=1.004 isc=6.272e-14 nc=1.243 br=7.946 ikr=.1144 var=25.9 rb=1 re=.4683 rc=.85 cje=1.358e-11 vje=.65 mje=.3279 tf=4.391e-10 cjc=3.728e-12 vjc=.3997 mjc=.2955)
+.model bc847 ako:bc547 npn()
+.model bc557 pnp(is=3.834e-14 nf=1.008 ise=1.219e-14 ne=1.528 bf=344.4 ikf=.08039 vaf=21.11 nr=1.005 isc=2.852e-13 nc=1.28 br=14.84 ikr=.047 var=32.02 rb=1 re=.6202 rc=.5713 cje=1.23e-11 vje=.6106 mje=.378 tf=5.595e-10 cjc=1.084e-11 vjc=.1022 mjc=.3563)
+.model bc857 ako:bc557 pnp()
+.model 1n4148 d(is=2.52n rs=.568 n=1.752 cjo=4p m=.4 tt=20n bv=100 ibv=1u)
+.model 1n914 ako:1n4148 d()
+.model bas16 ako:1n4148 d()
+.model 1n4001 d(is=7.02767n rs=.0341512 n=1.80803 bv=50 ibv=50n cjo=10p vj=.7 m=.5 tt=100n)
+.model 1n4002 ako:1n4001 d(bv=100)
+.model 1n4003 ako:1n4001 d(bv=200)
+.model 1n4004 ako:1n4001 d(bv=400)
+.model 1n4005 ako:1n4001 d(bv=600)
+.model 1n4006 ako:1n4001 d(bv=800)
+.model 1n4007 ako:1n4001 d(bv=1000)
+.model tessel_diode ako:1n4001 d(bv=1000)
+.model 1n5819 d(is=31.7u rs=.051 n=1.373 cjo=110p m=.35 eg=.69 xti=2 bv=40 ibv=1m)
+.model 1n5817 ako:1n5819 d(bv=20)
+.model ss14 ako:1n5819 d()
+.model ss34 ako:1n5819 d(rs=.02)
+.model bat54 d(is=.1u rs=.25 n=1 cjo=12p m=.35 eg=.69 xti=2 bv=30 ibv=1u)
+.model 2n7000 vdmos(rg=3 vto=1.6 rs=.75 rb=.14 kp=.17 cgdmax=80p cgdmin=12p cgs=50p cjo=50p is=.04p)
+.model 2n7002 ako:2n7000 vdmos()
+.model bss138 vdmos(rg=3 vto=1.2 rd=.5 rs=.2 rb=.2 kp=.5 cgdmax=40p cgdmin=6p cgs=25p cjo=20p is=.1p)
+.model tessel_nmos vdmos(rg=3 vto=1.5 rd=10m rb=10m kp=20 cgdmax=400p cgdmin=40p cgs=600p cjo=200p is=1p)
+.model ao3400 vdmos(rg=2 vto=1.05 rd=12m rb=10m kp=25 cgdmax=300p cgdmin=50p cgs=600p cjo=80p is=1p)
+.model irlz44 vdmos(rg=2 vto=1.6 rd=10m rb=8m kp=50 cgdmax=1.2n cgdmin=150p cgs=1.5n cjo=500p is=5p)
+.model irf540 vdmos(rg=2 vto=3.2 rd=25m rb=10m kp=20 cgdmax=1n cgdmin=40p cgs=1.6n cjo=600p is=5p)
+.model tessel_pmos vdmos(pchan vto=-1.5 rg=3 rd=20m rb=10m kp=12 cgdmax=400p cgdmin=40p cgs=600p cjo=200p is=1p)
+.model ao3401 vdmos(pchan vto=-.95 rg=3 rd=25m rb=15m kp=14 cgdmax=300p cgdmin=50p cgs=650p cjo=80p is=1p)
+.model tessel_opamp opamp(gain=1e5 gbw=1meg slew=.5meg top=.1 bottom=.1 imax=25m iq=1m en=30n)
+.model lm358 opamp(gain=1e5 gbw=.7meg slew=.3meg ib=-20n top=1.4 bottom=5m imax=20m iq=.7m en=40n)
+.model lm324 ako:lm358 opamp()
+.model lm741 opamp(gain=2e5 gbw=1meg slew=.5meg ib=80n rin=2meg rout=75 top=1.2 bottom=1.2 imax=25m iq=1.7m en=25n)
+.model tl071 opamp(gain=2e5 gbw=3meg slew=13meg ib=65p top=1.5 bottom=1.5 imax=30m iq=1.4m en=18n)
+.model tl072 ako:tl071 opamp(iq=2.8m)
+.model tl074 ako:tl071 opamp(iq=5.6m)
+.model tl081 ako:tl071 opamp()
+.model tl082 ako:tl072 opamp()
+.model ne5532 opamp(gain=1e5 gbw=10meg slew=9meg ib=200n rin=300k top=1.5 bottom=1.5 imax=38m iq=8m en=5n)
+.model op07 opamp(gain=4e5 gbw=.6meg slew=.3meg ib=1.8n rin=33meg top=2 bottom=2 imax=20m iq=2.7m en=9.6n)
+.model lmv321 opamp(gain=1e5 gbw=1meg slew=1meg ib=15n top=.05 bottom=.05 imax=25m iq=.13m en=39n)
+.model mcp6001 opamp(gain=4e5 gbw=1meg slew=.6meg ib=1p top=25m bottom=25m imax=20m iq=.1m en=28n)
+.model mcp6002 ako:mcp6001 opamp(iq=.2m)
+.model mcp6004 ako:mcp6001 opamp(iq=.4m)
+.model tessel_comparator opamp(gain=2e5 gbw=200meg slew=200meg rout=20 top=20m bottom=20m imax=20m iq=.5m)
+.model lm393 opamp(open=1 gain=2e5 gbw=200meg slew=60meg ib=-25n rout=30 top=20m bottom=20m imax=16m iq=.6m)
+.model lm339 ako:lm393 opamp()
+.model lm311 ako:lm393 opamp(imax=50m iq=5m)
+.model tessel_555 timer(rout=10 top=1.2 rdis=10)
+.model tessel_7555 timer(rout=40 top=0 rdis=20)
+.model tessel_light d(is=1e-14 n=1.8 rs=2)
+.model tessel_dark npn(is=1e-14 bf=300 vaf=80 cje=5p cjc=10p tf=1n)
+.subckt tessel_555 gnd trig out reset ctrl thr dis vcc
+r1 vcc ctrl 5k
+r2 ctrl mid 5k
+r3 mid gnd 5k
+r4 vcc reset 1g
+u1 trig mid thr ctrl reset out dis vcc gnd tessel_555
+.ends
+.subckt tessel_7555 gnd trig out reset ctrl thr dis vcc
+r1 vcc ctrl 50k
+r2 ctrl mid 50k
+r3 mid gnd 50k
+r4 vcc reset 1g
+u1 trig mid thr ctrl reset out dis vcc gnd tessel_7555
+.ends
+.subckt tessel_opto a k c e params: ctr=1
+v1 a in 0
+d1 in k tessel_light
+f1 e base v1 {ctr/300}
+q1 c base e tessel_dark
+r1 base e 10meg
+.ends

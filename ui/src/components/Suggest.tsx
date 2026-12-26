@@ -10,12 +10,12 @@ import { cap } from "./DesignPanel";
 import { Icons } from "./icons";
 
 /** How much the agent does by itself, beside the message box. */
-export function LevelPick({ level, onLevel, flat }: { level: Level; onLevel: (l: Level) => void; flat: boolean }) {
+export function LevelPick({ level, onLevel, flat, wired }: { level: Level; onLevel: (l: Level) => void; flat: boolean; wired?: boolean }) {
   const now = LEVELS.find(([v]) => v === level) ?? LEVELS[1];
   return (
     <DropdownMenu aria-label="How much the agent does" width={270}
       trigger={({ toggle, triggerProps }) => <button type="button" className="level" title={`How much the agent does by itself. ${now[2]}`} {...triggerProps} onClick={toggle}>{now[1]}<svg width="10" height="10" viewBox="0 0 12 12" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" aria-hidden="true"><path d="m3 4.500 3 3 3-3" /></svg></button>}
-      items={LEVELS.map(([v, label, about]) => ({ label, description: flat && v === "suggest" ? "A drawing goes straight in. One undo takes it back." : flat && v === "advise" ? "Answers only. Never changes the drawing." : about, type: "radio" as const, checked: v === level, onSelect: () => onLevel(v) }))} />
+      items={LEVELS.map(([v, label, about]) => ({ label, description: wired ? { advise: "Answers only. Never changes the circuit.", suggest: "Shows a circuit you can keep, in part or whole.", do: "Changes go straight into your circuit. Undo takes them back." }[v] : flat && v === "suggest" ? "A drawing goes straight in. One undo takes it back." : flat && v === "advise" ? "Answers only. Never changes the drawing." : about, type: "radio" as const, checked: v === level, onSelect: () => onLevel(v) }))} />
   );
 }
 

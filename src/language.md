@@ -165,8 +165,24 @@ ENGINEERING FITS AND MATERIALS (for parts that are machined, moulded or bought, 
                         fir, oak, plywood, MDF, G10, carbon fibre, and the person's own by name. Wood and laminates have no strength test
   material_data("6061")   gives .name .density (g/cm3) .e_gpa .yield_mpa .made, for working out stiffness and strength
   calc("beam", #{ ... })   a quick sum from a textbook, to size a part before it is tested: beam bolt shaft bearing gears spring press belt
-                        oring heatsink. What is left out has a usual value; a wrong name in the map is answered with the right ones.
+                        oring heatsink, and for circuits track via impedance wire led divider filter battery regulator. What is left out has a usual value; a wrong name in the map is answered with the right ones.
                         Gives a map with each figure by name; .withheld lists those it cannot give, and why
+
+THE CIRCUIT BOARD of this project, from its Electronics tab. The model follows when the board changes.
+  place_board([x, y, z])   puts it in the model with its components, to see and to check a case against; they are left out of prints.
+                        The board's underside is at z, its own origin at x, y. Once per script. place_board([x, y, z], [rx, ry, rz]) turns
+                        it about its origin first. Move it here and not with a mate
+  board([x, y, z])      the same figures and solids, with nothing put in the model
+                        Both give .outline (a sketch of its edge, not moved) .width .depth .thickness .middle .bottom .top (heights of its
+                        faces when it lies flat) .tallest (highest part above the front) .below (what sticks out under the back) .solid
+                        .parts   each #{ name, solid, at, height }
+                        .holes   each #{ at, d, screw, way }: at on the underside, screw is the largest that passes, "M3", or ""
+                        .openings   each #{ name, at, way, width, height, cut }: the mouth of a connector; subtract .cut from the walls.
+                        A part's field "opening" is "side", "top" or "none" where the usual is not right
+  let b = place_board([0, 0, 7]);                    a floor of 2 mm, and 5 mm under the board
+  let walls = b.outline.offset(3).extrude(20) - b.outline.offset(1).extrude(20).move(0, 0, 2);
+  for h in b.holes { if h.screw != "" { walls += boss(h.screw, 5, "tap").move(h.at[0], h.at[1], 2); } }
+  for o in b.openings { walls -= o.cut; }
 
 AIR (noses point to -x, the air goes to +x)
   naca("2412", chord)   a sketch, leading edge at x = 0, chord along +x, thickness along y; 4 or 5 digits. Your own section: a list of

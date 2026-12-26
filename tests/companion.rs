@@ -315,3 +315,66 @@ fn a_suggestion_waits_while_another_project_is_open() {
     assert_eq!(far.chat()["id"], json!(id));
     assert_eq!(far.offer(&id)["state"], "dropped");
 }
+
+const WIRED: &str = "A light on 5 V.\n```circuit\nname Lamp\nboard 20 x 10\nJ1 connector_2 \"5 V in\" \"Header 1x2\"\nR1 resistor 330 0805\nD1 led red \"LED 0805\"\nnet VCC: J1.1 R1.1\nnet LED: R1.2 D1.2\nnet GND: J1.2 D1.1\nplace J1 3,5\nplace R1 9,5\nplace D1 15,5\n```";
+
+#[test]
+fn a_circuit_is_suggested_beside_the_model_and_never_for_it() {
+    let d = desk();
+    d.ask("", "suggest", json!({"circuit": {}}));
+    let told = d.told(1);
+    assert!(told.contains("THE CIRCUIT IS EMPTY") && told.contains("SUGGEST"));
+    // Nothing of the model goes along, which saves the person tokens.
+    assert!(!told.contains("THE SCRIPT IN THE EDITOR") && !told.contains("```rhai"));
+    d.say(1, WIRED);
+    let told = d.told(2);
+    assert!(told.contains("3 parts, 3 nets.") && told.contains("PARTS LIST"));
+    assert!(told.contains("view-0.png"), "it sees the board");
+    // One that cannot be read leaves the last one as it was.
+    d.say(2, "```circuit\nnet VCC: R9.1\n```");
+    assert!(d.told(3).contains("there is no part R9"));
+    // Only what is new is sent, and it goes on from its own last one.
+    d.say(3, "Brighter.\n```circuit\nR1 resistor 220\n```");
+    assert!(d.told(4).contains("1 x resistor 220 0805: R1"));
+    d.say(4, "I suggest 220 ohm: (5 - 2) / 220 is 14 mA.");
+    d.done();
+    let c = d.chat();
+    let id = c["id"].as_str().unwrap();
+    assert_eq!((&c["rev"], &c["offer"]), (&json!(0), &Value::Null));
+    assert_eq!(
+        (&c["circuit"]["state"], &c["circuit"]["whole"]),
+        (&json!("open"), &json!(true))
+    );
+    let o = d.call("offer", json!({"id": id, "board": true}));
+    let made: Value = serde_json::from_str(o["script"].as_str().unwrap()).unwrap();
+    assert_eq!(made["parts"][1]["value"], "220");
+    assert!(d.offer(id).is_null());
+
+    // Not taken yet: it hears its own lines, not both circuits whole.
+    d.ask(id, "suggest", json!({"circuit": {"name": "Mine"}}));
+    let told = d.told(5);
+    assert!(told.contains("HAS NOT TAKEN") && told.contains("R1 resistor 220 0805"));
+    d.say(5, "Yes.");
+    d.done();
+    let done = json!({"id": id, "board": true, "rev": o["rev"], "state": "kept", "note": "Kept the circuit."});
+    assert_eq!(d.call("offer_set", done), true);
+    assert_eq!(d.chat()["circuit"]["state"], "kept");
+    assert_eq!(d.call("chat_model", json!({"id": id})), MINE);
+}
+
+#[test]
+fn with_advice_only_no_circuit_is_made_and_danger_is_always_named() {
+    let d = desk();
+    let mains =
+        json!({"parts": [{"id": 1, "name": "J1", "kind": "connector_2", "value": "230 V in"}]});
+    d.ask("", "advise", json!({"circuit": mains}));
+    d.say(1, WIRED);
+    assert!(d.told(2).contains("Nothing was changed"));
+    d.say(2, "Add a fuse.");
+    d.done();
+    let c = d.chat();
+    assert!(c["circuit"].is_null());
+    let last = c["items"].as_array().unwrap().last().unwrap()["text"].clone();
+    let last = last.as_str().unwrap();
+    assert!(last.starts_with("Add a fuse.") && last.contains("qualified person"));
+}

@@ -51,6 +51,17 @@ pub struct Talk {
     pub script: String,
     /// The agent's last suggestion here, until the next one.
     pub offer: Option<Offer>,
+    /// The same for a circuit: its scripts are designs, as JSON.
+    pub circuit: Option<Offer>,
+}
+impl Talk {
+    fn offered(&mut self, board: bool) -> &mut Option<Offer> {
+        if board {
+            &mut self.circuit
+        } else {
+            &mut self.offer
+        }
+    }
 }
 
 impl Talk {
@@ -483,23 +494,30 @@ impl Chats {
         self.store(&t)?;
         Ok(r)
     }
-    /// The agent's last suggestion in a chat.
-    pub fn offer(&mut self, id: &str) -> Result<Option<Offer>, String> {
+    /// The agent's last suggestion in a chat: a model, or a circuit.
+    pub fn offer(&mut self, id: &str, board: bool) -> Result<Option<Offer>, String> {
+        let of = |t: &Talk| if board { &t.circuit } else { &t.offer }.clone();
         for t in [Some(&self.here), self.away.as_ref()].into_iter().flatten() {
             if t.id == id {
-                return Ok(t.offer.clone());
+                return Ok(of(t));
             }
         }
-        self.read(id).map(|t| t.offer)
+        self.read(id).map(|t| of(&t))
     }
     /// What became of a suggestion. False when a newer one took its place,
     /// which this then says nothing about.
-    pub fn settle_offer(&mut self, id: &str, rev: u64, done: &Settled) -> Result<bool, String> {
-        if self.offer(id)?.is_none_or(|o| o.rev != rev) {
+    pub fn settle_offer(
+        &mut self,
+        id: &str,
+        rev: u64,
+        done: &Settled,
+        board: bool,
+    ) -> Result<bool, String> {
+        if self.offer(id, board)?.is_none_or(|o| o.rev != rev) {
             return Ok(false);
         }
         self.change(id, |t| {
-            if let Some(o) = &mut t.offer {
+            if let Some(o) = t.offered(board) {
                 if let Some(s) = &done.state {
                     o.state.clone_from(s);
                 }
@@ -507,7 +525,7 @@ impl Chats {
                     o.skip.clone_from(l);
                 }
             }
-            if let Some(s) = &done.script {
+            if let Some(s) = done.script.as_ref().filter(|_| !board) {
                 t.script.clone_from(s);
             }
             // The agent hears of it with the next message.

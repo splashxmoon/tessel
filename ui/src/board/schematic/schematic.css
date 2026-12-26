@@ -1,0 +1,51 @@
+/* The circuit diagram's own styles. Shared shapes (.panel, .ribbon, .console, .facts) are in styles.css. */
+.circuit { position: absolute; inset: 0; background: radial-gradient(120% 90% at 50% 18%, var(--page-a), var(--page-b)); overflow: hidden; }
+.circuit > canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; cursor: default; touch-action: none; }
+.circuit > canvas:first-child { pointer-events: none; }
+.circuit > canvas:focus-visible { outline: none; }
+.circuit > canvas[data-hand="wire"] { cursor: crosshair; }
+.circuit > canvas[data-hand="move"] { cursor: move; }
+.circuit > canvas[data-hand="pan"] { cursor: grabbing; }
+/* The strip that changes between diagram, board and the rest stands above the tools. */
+.circuit > .ribbon { top: 114px; }
+.circuit-tip { position: absolute; left: 0; top: 0; max-width: 280px; padding: var(--s-2) var(--s-4); border-radius: var(--r-1); background: var(--aui-ink); color: var(--aui-surface); font-size: var(--t-2); pointer-events: none; z-index: 1; }
+.circuit-edit { position: absolute; z-index: 2; translate: 0 -50%; min-width: 90px; padding: var(--s-2) var(--s-4); border: 0; border-radius: var(--r-1); background: var(--aui-surface); box-shadow: 0 0 0 2px var(--aui-focus), var(--lift); outline: none; user-select: text; }
+textarea.circuit-edit { translate: 0 0; min-width: 180px; resize: both; }
+.console > .circuit-tabs { width: fit-content; max-width: 100%; display: flex; align-items: center; gap: var(--s-1); padding: 3px; overflow-x: auto; scrollbar-width: none; border-radius: var(--r-2); }
+.circuit-tabs button[role="tab"] { border: 0; background: none; border-radius: var(--tool-r); padding: 4px 10px; color: var(--aui-muted); white-space: nowrap; }
+.circuit-tabs button[role="tab"]:hover { color: var(--aui-ink); background: var(--hover); }
+.circuit-tabs button[role="tab"][aria-selected="true"] { color: var(--aui-ink); background: var(--press); }
+.circuit-tabs input { width: 110px; border: 0; border-radius: var(--r-1); background: var(--soft); padding: 4px 8px; user-select: text; }
+.console-box.circuit-bar { padding-block: var(--s-3); }
+.circuit-bar .status { border: 0; margin: 0; padding: 0; gap: var(--s-2); }
+.circuit-hint { color: var(--aui-muted); min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.circuit-empty { position: absolute; left: calc(var(--from) + (100% - var(--from) - var(--to)) / 2); top: 50%; translate: -50% -58%; width: min(360px, calc(100% - var(--from) - var(--to) - 28px)); display: flex; flex-direction: column; align-items: center; gap: var(--s-4); padding: var(--s-6); text-align: center; background: var(--panel); border-radius: var(--r-4); box-shadow: var(--lift); }
+.circuit-empty h3 { margin: 0; }
+.circuit-empty p { color: var(--aui-muted); font-size: var(--t-2); }
+.circuit-empty > div { display: flex; gap: var(--s-4); }
+.circuit-side { z-index: 1; }
+.circuit-side .facts input.num { width: 140px; text-align: left; }
+.circuit-side .facts .ui-sel { width: 140px; }
+.circuit-side .facts dd button.link { font-weight: 500; }
+.circuit-side textarea.num { width: 100%; border: 0; border-radius: var(--r-1); background: var(--soft); padding: var(--s-3) var(--s-4); resize: vertical; user-select: text; }
+.circuit-acts { display: flex; gap: var(--s-1); margin: calc(-1 * var(--s-3)) calc(-1 * var(--s-2)); }
+.circuit-pins { display: flex; flex-direction: column; margin: 0 calc(-1 * var(--s-3)); }
+.circuit-pins button { display: grid; grid-template-columns: 3ch minmax(0, 1fr) minmax(0, auto); gap: var(--s-4); width: 100%; border: 0; background: none; border-radius: var(--r-1); padding: var(--s-2) var(--s-3); text-align: left; }
+.circuit-pins[data-nets] button { grid-template-columns: minmax(0, 1fr) auto; }
+.circuit-pins[data-nets] span:first-child { color: inherit; }
+.circuit-pins button:hover { background: var(--hover); }
+.circuit-pins button:focus-visible { outline-offset: -2px; }
+.circuit-pins button[aria-pressed="true"] { background: var(--soft); }
+.circuit-pins span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.circuit-pins span:first-child, .circuit-pins [data-none] { color: var(--aui-muted); }
+.circuit-found { display: flex; flex-direction: column; gap: var(--s-2); }
+.circuit-found .notice { width: 100%; border: 0; text-align: left; align-items: start; }
+.circuit-found .notice:hover { filter: brightness(0.97); }
+.circuit-menu { position: fixed; z-index: 30; width: 210px; padding: 5px; display: flex; flex-direction: column; background: var(--panel); backdrop-filter: blur(24px) saturate(1.4); -webkit-backdrop-filter: blur(24px) saturate(1.4); border-radius: var(--r-3); box-shadow: var(--lift); }
+.circuit-menu button { display: flex; justify-content: space-between; border: 0; background: none; border-radius: 8px; padding: 5px 9px; text-align: left; }
+.circuit-menu button:hover, .circuit-menu button:focus-visible { background: var(--hover); }
+.circuit-menu kbd { font: var(--t-1) var(--mono); color: var(--aui-muted); }
+.circuit-pick { display: flex; flex-direction: column; gap: var(--s-4); }
+.circuit-pick ul { max-height: 46vh; overflow-y: auto; display: flex; flex-direction: column; gap: 1px; }
+.circuit-pick li button { width: 100%; border: 0; background: none; border-radius: var(--r-2); padding: var(--s-3) var(--s-4); text-align: left; }
+.circuit-pick li button:hover { background: var(--hover); }

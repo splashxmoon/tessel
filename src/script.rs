@@ -32,6 +32,8 @@ mod kit;
 #[path = "sheet/lang.rs"]
 mod sheeted;
 use crate::sheet::kept;
+#[path = "board/physical/script.rs"]
+mod boarded;
 #[path = "kit/words.rs"]
 pub mod words;
 
@@ -1443,6 +1445,7 @@ fn engine(state: Arc<Mutex<State>>, set: HashMap<String, f64>, cancel: Arc<Atomi
     moving(&mut e, &state);
     must(&mut e, &state);
     crate::calc::add(&mut e);
+    boarded::add(&mut e, &state);
     // A mark the app puts around a piece to find it in the model again.
     e.register_fn("keep__", |id: i64, d: Dynamic| -> Dynamic {
         let Some(s) = d.clone().try_cast::<Solid>() else {

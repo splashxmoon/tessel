@@ -68,6 +68,7 @@ async fn pick_open(app: AppHandle, kind: String) -> Result<Option<PathBuf>, Stri
         let (name, ends): (&str, &[&str]) = match kind.as_str() {
             "dxf" => ("Drawing", &["dxf"]),
             "cad" => ("Files of other programs", CAD),
+            "board" => ("KiCad boards and diagrams", &["kicad_pcb", "kicad_sch"]),
             "settings" => (
                 "Bambu, Orca or Prusa settings",
                 &[

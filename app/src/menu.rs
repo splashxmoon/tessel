@@ -30,8 +30,9 @@ const EXPORT: &[Row] = &[
 const VIEW: &[Row] = &[
     ("draft", "Draft", "Cmd+1"),
     ("design", "Design", "Cmd+2"),
-    ("print", "Print", "Cmd+3"),
-    ("sim", "Simulate", "Cmd+4"),
+    ("electronics", "Electronics", "Cmd+3"),
+    ("print", "Print", "Cmd+4"),
+    ("sim", "Simulate", "Cmd+5"),
     ("", "", ""),
     ("versions", "Versions", ""),
     ("agent", "Show or Hide the Agent", "Cmd+B"),

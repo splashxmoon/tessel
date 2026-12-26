@@ -1,0 +1,34 @@
+name Microcontroller board
+board 52 x 40 round 2
+holes 3.2 at 3.5,3.5 48.5,3.5 48.5,36.5 3.5,36.5
+rules clearance 0.2 track 0.2 edge 0.5
+class power track 0.5 amps 0.5
+J1 connector_2 "5 V in" "Header 1x2" sim.source="1 2 V 5"
+U1 atmega328p-au ATmega328P TQFP-32
+Y1 crystal 16MHz HC-49
+C1 capacitor 22p 0603
+C2 capacitor 22p 0603
+C3 capacitor 100n 0603
+C4 capacitor 100n 0603
+C5 capacitor 100n 0603
+C6 capacitor 100n 0603
+C7 capacitor "10u 10V" 0805
+R1 resistor 10k 0603
+R2 resistor 1k 0603
+D1 led green "LED 0603"
+J2 connector_6 Programming "Header 2x3"
+J3 connector_4 Serial "Header 1x4"
+net VCC class power: J1.1 C7.1 U1.4 U1.6 U1.18 C3.1 C4.1 C5.1 R1.1 J2.2 J3.1
+net GND class power: J1.2 C7.2 U1.3 U1.5 U1.21 C1.2 C2.2 C3.2 C4.2 C5.2 C6.2 D1.1 J2.6 J3.2
+net AREF: U1.20 C6.1
+net XTAL1: U1.7 Y1.1 C1.1
+net XTAL2: U1.8 Y1.2 C2.1
+net RESET: U1.29 R1.2 J2.5
+net MOSI: U1.15 J2.4
+net MISO: U1.16 J2.1
+net SCK: U1.17 J2.3 R2.1
+net LED: R2.2 D1.2
+net RXD: U1.30 J3.3
+net TXD: U1.31 J3.4
+fill GND back
+fill GND front

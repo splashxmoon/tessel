@@ -8,8 +8,13 @@ use std::collections::BTreeMap;
 use std::io::Write;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-/// What this version writes. A larger number is from a newer Tessel.
-pub const FORMAT: u64 = 1;
+/// The newest this version reads. A larger number is from a newer Tessel.
+pub const FORMAT: u64 = 2;
+/// What a file is marked with. A Tessel that knows no circuits would drop one
+/// as it saves, so only a file that holds one asks for a newer Tessel.
+pub fn format(board: bool) -> u64 {
+    if board { FORMAT } else { 1 }
+}
 /// Entries by name, as "chats/18f0.json".
 pub type Entries = BTreeMap<String, Vec<u8>>;
 

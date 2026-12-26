@@ -1,0 +1,34 @@
+/* The board page. Shared shapes (.panel, .ribbon, .console, .layers, .facts) are in styles.css, the eye in draft.css. */
+.board-canvas { position: absolute; inset: 0; width: 100%; height: 100%; touch-action: none; outline: none; }
+.board-canvas[data-tool="draw"] { cursor: crosshair; }
+.board-canvas[data-hand="over"] { cursor: pointer; }
+.board-canvas[data-hand="move"] { cursor: move; }
+.board-canvas[data-hand="pan"] { cursor: grabbing; }
+/* The strip that names the electronics pages lies from 72 to 104. */
+.board-canvas ~ .ribbon { top: 112px; }
+.board-side { z-index: 1; }
+.board-side > .panel-body > .section + .section { padding-top: var(--s-5); }
+.board-side .section { gap: var(--s-4); }
+.board-side .section > header button:first-child { margin-left: 0; }
+.board-key { font: var(--t-1) var(--mono); color: var(--aui-muted); padding: 0 var(--s-2); }
+.board-list .layer-name small { margin-left: var(--s-4); color: var(--aui-muted); }
+.board-align { display: flex; flex-wrap: wrap; gap: var(--s-1); }
+.board-class > .card-head .layer-name { flex: 1; text-align: left; }
+.board-findings { display: flex; flex-direction: column; gap: 1px; margin: 0 -6px; }
+.board-findings button { width: 100%; display: grid; grid-template-columns: 8px 1fr; gap: var(--s-4); border: 0; background: none; text-align: left; border-radius: var(--r-2); padding: var(--s-3); line-height: 1.4; }
+.board-findings button:hover { background: var(--hover); }
+.board-findings button[aria-pressed="true"] { background: var(--soft); }
+.board-findings i { width: 8px; height: 8px; margin-top: 5px; border-radius: 50%; background: var(--warn); }
+.board-findings [data-bad] i { background: var(--bad); }
+.board-line { display: flex; align-items: center; flex-wrap: wrap; gap: var(--s-3) var(--s-4); min-height: 32px; }
+.board-line > p { flex: 1 1 180px; min-width: 0; }
+.board-line > p b { font-weight: 600; }
+.board-line label { display: flex; align-items: center; gap: var(--s-3); color: var(--aui-muted); }
+.board-line .num { width: 72px; border: 0; background: var(--soft); border-radius: var(--r-1); padding: var(--s-2) var(--s-4); font-variant-numeric: tabular-nums; user-select: text; }
+.board-line .num.board-words { width: 160px; }
+.board-line [data-bad] { color: var(--bad); }
+.board-line .bar { flex: 1 1 100%; }
+.board-line .ui-sel { min-width: 104px; }
+.board-form { display: grid; grid-template-columns: 1fr 1fr; gap: var(--s-5); }
+.board-form > .ui-sw, .board-form > p { grid-column: 1 / -1; }
+.board-side [disabled] { opacity: 0.5; }

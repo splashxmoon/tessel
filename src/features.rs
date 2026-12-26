@@ -63,6 +63,8 @@ pub struct Extra {
     pub(super) marks: Vec<holes::Thread>,
     /// What is bought, noted, grouped, and in which order it goes together.
     pub kept: words::Kept,
+    /// Where place_board() put the circuit board.
+    pub placed: Option<crate::board::physical::Pose>,
     #[serde(skip)]
     pub(super) mates: Vec<Mate>,
     #[serde(skip)]

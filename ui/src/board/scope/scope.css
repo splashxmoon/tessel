@@ -1,0 +1,83 @@
+/* The Test page: its curves, the diagram to read from, and its panel. Shared shapes (.panel, .facts, .notice) are in styles.css.
+   The six colours were checked against each other and both backgrounds, for people who see fewer colours too. */
+.scope { position: absolute; inset: 0; background: radial-gradient(120% 90% at 50% 18%, var(--page-a), var(--page-b));
+  --c0: #2a78d6; --c1: #d95926; --c2: #1baf7a; --c3: #c98500; --c4: #8b5cf6; --c5: #d55181; }
+.dark .scope { --c0: #3987e5; --c1: #d95926; --c2: #199e70; --c3: #c98500; --c4: #9085e9; --c5: #d55181; }
+.scope [data-slot="0"] { --slot: var(--c0); } .scope [data-slot="1"] { --slot: var(--c1); } .scope [data-slot="2"] { --slot: var(--c2); }
+.scope [data-slot="3"] { --slot: var(--c3); } .scope [data-slot="4"] { --slot: var(--c4); } .scope [data-slot="5"] { --slot: var(--c5); }
+.scope-main { position: absolute; top: 116px; bottom: 14px; left: calc(var(--from) + 14px); right: calc(var(--to) + 14px); display: grid; grid-template-rows: minmax(0, 1fr); gap: var(--s-5); }
+.scope-main[data-chart] { grid-template-rows: minmax(0, 3fr) minmax(0, 2fr); }
+.scope-curves { position: relative; border-radius: var(--r-4); background: var(--aui-surface); box-shadow: var(--lift); min-height: 0; }
+.scope-wait { position: absolute; inset: 0; display: grid; place-items: center; padding: var(--s-6); text-align: center; }
+.scope-chart { position: absolute; inset: var(--s-4); cursor: crosshair; touch-action: none; border-radius: var(--r-2); }
+.scope-chart svg { display: block; position: absolute; inset: 0; font-variant-numeric: tabular-nums; }
+.scope-chart text { font-size: 11px; fill: var(--aui-muted); }
+.scope-chart .scope-title { font-size: 12px; font-weight: 600; fill: var(--aui-ink); }
+.scope-chart .scope-name { fill: var(--aui-ink); paint-order: stroke; stroke: var(--aui-surface); stroke-width: 4px; stroke-linejoin: round; }
+.scope-grid { stroke: var(--aui-border); fill: none; }
+.scope-zero { stroke: var(--aui-border-strong); fill: none; }
+.scope-line { stroke: var(--slot); stroke-width: 2; fill: none; stroke-linejoin: round; stroke-linecap: round; }
+.scope-dot { fill: var(--slot); stroke: var(--aui-surface); stroke-width: 2; }
+.scope-over { stroke: var(--aui-muted); fill: none; }
+.scope-pull { fill: color-mix(in srgb, var(--aui-focus) 14%, transparent); }
+.scope-tip { position: absolute; top: 24px; margin: 0; padding: var(--s-3) var(--s-4); border-radius: var(--r-2); background: var(--aui-surface); box-shadow: var(--lift); font-size: var(--t-2); font-variant-numeric: tabular-nums; pointer-events: none; z-index: 2; white-space: nowrap; }
+.scope-tip > div { display: flex; justify-content: space-between; gap: var(--s-5); }
+.scope-tip dt { display: flex; align-items: center; gap: var(--s-3); color: var(--aui-muted); }
+.scope-tip dd { font-weight: 600; }
+.scope-tip i, .scope-reading i { width: 12px; height: 3px; border-radius: var(--r-full); background: var(--slot); flex: none; }
+.scope-cursor { position: absolute; width: 15px; margin-left: -7.5px; cursor: ew-resize; z-index: 1; background: linear-gradient(var(--aui-ink), var(--aui-ink)) center / 1px 100% no-repeat; pointer-events: none; }
+.scope-cursor b { display: grid; place-items: center; width: 15px; height: 15px; border-radius: 4px; background: var(--aui-ink); color: var(--aui-surface); font-size: 10px; }
+
+.scope-diagram { position: relative; min-height: 0; min-width: 0; }
+.scope-main[data-chart] .scope-diagram { border-radius: var(--r-4); background: color-mix(in srgb, var(--aui-surface) 55%, transparent); }
+.scope-diagram svg { display: block; position: absolute; inset: 0; }
+.scope-none { display: grid; place-items: center; text-align: center; padding: var(--s-6); }
+.scope-diagram text { fill: var(--aui-ink); }
+.scope-diagram .quiet { fill: var(--aui-muted); }
+.scope-diagram .hit { fill: transparent; stroke: transparent; }
+.scope-net .hit { fill: none; stroke-width: 2.6; }
+.scope-net .wire { fill: none; stroke: var(--aui-muted); stroke-width: 0.25; stroke-linecap: round; stroke-linejoin: round; }
+.scope-net[role="button"], .scope-part { cursor: pointer; outline: none; }
+.scope-net[role="button"]:is(:hover, :focus-visible) .wire { stroke: var(--aui-ink); stroke-width: 0.45; }
+.scope-net[data-slot] .wire { stroke: var(--slot); stroke-width: 0.5; }
+.scope-net[data-bad] .wire { stroke: var(--bad); stroke-width: 0.6; }
+.scope-part :is(path, circle) { fill: none; stroke: var(--aui-ink); stroke-width: 0.25; stroke-linecap: round; stroke-linejoin: round; }
+.scope-part .hit { stroke: none; }
+.scope-part:is(:hover, :focus-visible) .hit { fill: var(--hover); }
+.scope-part[data-pick] .hit { fill: color-mix(in srgb, var(--aui-focus) 16%, transparent); }
+.scope-part[data-bad] :is(path, circle) { stroke: var(--bad); }
+.scope-diagram .scope-note { fill: var(--aui-muted); font-variant-numeric: tabular-nums; }
+.scope-diagram .scope-part[data-bad] .scope-note { fill: var(--bad); font-weight: 600; }
+.scope-tag { pointer-events: none; font-variant-numeric: tabular-nums; }
+.scope-tag rect { fill: var(--aui-surface); stroke: var(--aui-border-strong); stroke-width: 0.12; }
+.scope-sheets { position: absolute; left: 50%; bottom: var(--s-4); translate: -50% 0; display: flex; gap: var(--s-1); padding: 3px; border-radius: var(--r-2); background: var(--panel); box-shadow: var(--lift); }
+.scope-sheets button { border: 0; background: none; border-radius: var(--tool-r); padding: 4px 10px; color: var(--aui-muted); }
+.scope-sheets [aria-selected="true"] { background: var(--press); color: var(--aui-ink); }
+
+.scope-reading { display: flex; flex-direction: column; gap: var(--s-2); }
+.scope-reading header { display: flex; align-items: center; gap: var(--s-4); min-height: 24px; }
+.scope-reading header b { flex: 1; min-width: 0; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.scope-reading .facts { gap: var(--s-1); font-size: var(--t-2); }
+.scope-two { display: grid; grid-template-columns: 1fr 1fr; gap: var(--s-4); align-items: start; }
+.scope-two[data-one] { grid-template-columns: 1fr; }
+.scope-two > * { min-width: 0; }
+.scope-form { display: flex; flex-direction: column; gap: var(--s-5); }
+.scope-form textarea { font-family: var(--mono); font-size: var(--t-2); }
+.scope-row { display: flex; align-items: center; margin: 0 -6px; border-radius: var(--r-2); }
+.scope-row:hover { background: var(--hover); }
+.scope-go { flex: 1; min-width: 0; display: grid; grid-template-columns: auto 1fr; gap: 0 var(--s-4); border: 0; background: none; padding: var(--s-2) var(--s-3); text-align: left; border-radius: var(--r-2); }
+.scope-go b { font-weight: 600; }
+.scope-go small { grid-column: 1 / -1; color: var(--aui-muted); font-size: var(--t-2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.scope-acts { display: flex; flex-wrap: wrap; gap: var(--s-3); }
+.scope-power { display: flex; flex-direction: column; margin: 0 -6px; }
+.scope-power button { display: grid; grid-template-columns: minmax(3ch, 1fr) auto minmax(84px, auto); gap: 0 var(--s-5); border: 0; background: none; border-radius: var(--r-1); padding: var(--s-2) var(--s-3); text-align: left; font-variant-numeric: tabular-nums; }
+.scope-power button:hover { background: var(--hover); }
+.scope-power button[aria-pressed="true"] { background: var(--soft); }
+.scope-power b { font-weight: 550; overflow: hidden; text-overflow: ellipsis; }
+.scope-power span { text-align: right; color: var(--aui-muted); }
+.scope-power span + span { color: var(--aui-ink); }
+.scope-power small { grid-column: 1 / -1; display: flex; align-items: center; gap: var(--s-2); color: var(--aui-muted); font-size: var(--t-2); }
+.scope-power small svg { width: 13px; height: 13px; }
+.scope-power [data-over] :is(small, span) { color: var(--bad); }
+.scope .notice > :nth-child(n+3) { grid-column: 2; justify-self: start; margin-top: var(--s-2); }
+.scope .panel-head .ui-seg__opt { padding-inline: 10.5px; }

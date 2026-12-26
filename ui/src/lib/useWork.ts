@@ -6,7 +6,7 @@ import type { Viewport } from "./viewport";
 /** What the core tells of the work that is open. */
 export type Told = {
   id: string; name: string; path: string | null; script: string; cut: number | null; at: string;
-  drawing: unknown; settings: Record<string, unknown> | null; versions: V.Version[]; changed: number; dirty: boolean;
+  drawing: unknown; /** The circuit as text, as it was kept, and its versions. */ board?: { text: string; at: string; versions: V.Version[] }; settings: Record<string, unknown> | null; versions: V.Version[]; changed: number; dirty: boolean;
   recovered?: boolean; trouble?: string; notes?: string[]; unsaved?: number; busy?: boolean; same?: boolean; again?: boolean;
 };
 /** Something only the person can decide, or a list they asked for. */
@@ -16,7 +16,7 @@ export type Ask =
 type Hands = {
   /** Puts work on the screen: its script, drawing and settings. `label` names the version, if it needs one. */
   adopt: (w: Told, label: string) => void;
-  settings: () => Record<string, unknown>; doc: () => unknown; locked: boolean; material: string; remember: (path: string) => void; forget: (path: string) => void;
+  settings: () => Record<string, unknown>; doc: () => unknown; /** Keeps the circuit, before anything is saved or opened. */ board: () => Promise<void>; locked: boolean; material: string; remember: (path: string) => void; forget: (path: string) => void;
 };
 const text = (e: unknown) => (e instanceof Error ? e.message : String(e));
 const file = (p: string) => p.split(/[/\\]/).pop() ?? p;
@@ -31,7 +31,7 @@ export function useWork({ script, cut, say, view }: { script: string; cut: numbe
   const [stuck, setStuck] = useState<string | null>(null);
   const [outside, setOutside] = useState<"changed" | "gone" | null>(null);
   const [ask, setAsk] = useState<Ask | null>(null);
-  const hands = useRef<Hands>({ adopt: () => {}, settings: () => ({}), doc: () => null, locked: false, material: "", remember: () => {}, forget: () => {} });
+  const hands = useRef<Hands>({ adopt: () => {}, settings: () => ({}), doc: () => null, board: async () => {}, locked: false, material: "", remember: () => {}, forget: () => {} });
   // Always the latest, for what runs later than the render it was made in.
   const live = useRef({ id: "", path: null as string | null, name: "", script: "", cut: null as number | null, tree: V.EMPTY, dirty: false, sent: "", at: 0, timer: 0, tests: "", testing: 0, putting: Promise.resolve(), waved: false });
   const l = live.current;
@@ -77,7 +77,7 @@ export function useWork({ script, cut, say, view }: { script: string; cut: numbe
   useEffect(touch, [script, cut, tree.at, touch]);
   useEffect(() => {
     // Settings live in many places, so they are looked at instead of told.
-    const t = setInterval(touch, 2000), away = () => void put();
+    const t = setInterval(touch, 2000), away = () => { void hands.current.board(); void put(); };
     addEventListener("pagehide", away); addEventListener("blur", away);
     return () => { clearInterval(t); removeEventListener("pagehide", away); removeEventListener("blur", away); };
   }, [touch, put]);
@@ -87,6 +87,7 @@ export function useWork({ script, cut, say, view }: { script: string; cut: numbe
     if (!l.id) return;
     const doc = hands.current.doc();
     if (doc) await call("keep_drawing", { doc }).catch(() => {});
+    await hands.current.board();
     await put();
     await call("work_tests", { material: hands.current.material }).catch(() => {});
   };
@@ -134,6 +135,7 @@ export function useWork({ script, cut, say, view }: { script: string; cut: numbe
     if (!to) return false;
     const doc = hands.current.doc();
     if (doc) await call("keep_drawing", { doc }).catch(() => {});
+    await hands.current.board();
     const r = await call<{ conflict?: boolean; path: string; notes: string[] }>("work_save", { ...what(), path: to, share: o.share, over: o.over, material: hands.current.material });
     if (r.conflict) { setAsk({ kind: "conflict", path: to }); return false; }
     if (!o.share) {
@@ -154,6 +156,7 @@ export function useWork({ script, cut, say, view }: { script: string; cut: numbe
   const look = useCallback(async () => {
     if (!l.id || !l.path || document.hidden) return;
     // The core decides by what it was last told.
+    await hands.current.board();
     await put();
     const before = l.script;
     const r = await call<{ id: string; dirty: boolean; outside: "changed" | "gone" | null }>("work_watch").catch(() => null);
@@ -219,7 +222,7 @@ export function useWork({ script, cut, say, view }: { script: string; cut: numbe
   };
 
   return {
-    ...work, dirty, tree, stuck, outside, ask, setAsk, hands, begin, create, open, flush, resume, save, goOn, add, shot, hold, has: (id: string) => id !== l.tree.at && !!V.find(l.tree, id), go, rename, lose, tested, touch,
+    ...work, dirty, tree, stuck, outside, ask, setAsk, hands, begin, create, open, flush, resume, save, goOn, add, shot, hold, has: (id: string) => id !== l.tree.at && !!V.find(l.tree, id), go, rename, lose, tested, touch, failed, kept: isDirty,
     /** Work before it is loaded shows nothing, and is not kept. */
     ready: !!work.id, undo: V.back(tree), redo: V.forward(tree), recent: () => recall<string[]>("recent", []),
   };

@@ -1,7 +1,8 @@
 //! Quick sums beside the model: a beam, a bolted joint, a shaft, a bearing, a
-//! gear pair, a spring, a press fit, a belt, an O-ring and a heat sink. Each
-//! says what it needs, works it out with a published formula, and names the
-//! formula and the book it is from. The same sums are there in a script, as
+//! gear pair, a spring, a press fit, a belt, an O-ring and a heat sink. And for
+//! a circuit: tracks, vias, wires, impedance, an LED's resistor, a divider, a
+//! filter, a battery and a regulator. Each says what it needs, works it out
+//! with a published formula, and names the formula and the book it is from. The same sums are there in a script, as
 //! `calc("beam", #{ ... })`.
 //!
 //! They are for sizing a part before it is tested. What a formula does not
@@ -16,10 +17,13 @@ use serde_json::{Map, Value, json};
 use std::collections::BTreeMap;
 
 mod belt;
+mod circuit;
 mod contact;
+mod copper;
 mod fill;
 mod heat;
 mod joint;
+mod line;
 mod seal;
 mod turning;
 pub use fill::fill;
@@ -267,6 +271,28 @@ pub const SUMS: &[Sum] = &[
     belt::BELT,
     seal::ORING,
     heat::SINK,
+    copper::TRACK,
+    copper::VIA,
+    line::IMPEDANCE,
+    copper::WIRE,
+    circuit::LED,
+    circuit::DIVIDER,
+    circuit::FILTER,
+    circuit::BATTERY,
+    circuit::REGULATOR,
+];
+
+/// About a circuit or its board: a mechanical part says nothing of these.
+pub(super) const ELECTRIC: &[&str] = &[
+    "track",
+    "via",
+    "impedance",
+    "wire",
+    "led",
+    "divider",
+    "filter",
+    "battery",
+    "regulator",
 ];
 
 fn find(id: &str) -> Result<&'static Sum, String> {
@@ -413,5 +439,8 @@ pub fn told(id: &str, a: &Answer) -> Result<String, String> {
     Ok(t)
 }
 
+#[cfg(test)]
+#[path = "electric_tests.rs"]
+mod electric;
 #[cfg(test)]
 mod tests;

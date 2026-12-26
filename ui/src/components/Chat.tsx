@@ -26,6 +26,10 @@ const DRAWINGS = [
   "Draw a flange: 100 mm across, a 40 mm bore and six 9 mm bolt holes, with dimensions",
   "Draw a floor plan of a 4 by 3 m room with a door and a window",
 ];
+const CIRCUITS = [
+  "A night light: an LED that comes on when it gets dark, from two AA cells",
+  "A 5 V to 3.3 V supply for 300 mA, with a power light, on a board 30 by 20 mm",
+];
 const EFFORTS = [["", "Model default", "What the model does by itself."], ["low", "Low", "Quick, for small changes."], ["medium", "Medium", "Everyday parts."], ["high", "High", "Parts that fit together."], ["xhigh", "Extra high", "Mechanisms and assemblies. Plans slowly; checks at High."], ["max", "Max", "Slowest, and uses the most. Checks at High."]];
 
 /** A picture for each thing the agent does. */
@@ -44,7 +48,7 @@ type Props = {
   prefs: Prefs;
   setPrefs: (p: Partial<Prefs>) => void;
   /** Working on a drawing rather than a model. */
-  flat: boolean;
+  flat: boolean; /** Working on a circuit. */ wired?: boolean;
   draft: string;
   setDraft: (s: string) => void;
   onAsk: (text: string, files?: Attached[]) => void;
@@ -78,7 +82,7 @@ type Props = {
   onHide: () => void;
 };
 
-export function Chat({ items, chat, accounts, prefs, setPrefs, flat, draft, setDraft, onAsk, files, setFiles, adding, about, onForget, level, onLevel, chosen, beside, onAttach, onShot, skills, onStop, onAccounts, queued: waiting, setQueued, script, onModel, onTurn, say, ideas, onCopy, onHide }: Props) {
+export function Chat({ items, chat, accounts, prefs, setPrefs, flat, wired = false, draft, setDraft, onAsk, files, setFiles, adding, about, onForget, level, onLevel, chosen, beside, onAttach, onShot, skills, onStop, onAccounts, queued: waiting, setQueued, script, onModel, onTurn, say, ideas, onCopy, onHide }: Props) {
   const box = useRef<HTMLDivElement>(null), inner = useRef<HTMLDivElement>(null), top = useRef(0);
   // Follow what is written, until the person scrolls up to read.
   const [stick, setStickState] = useState(true), held = useRef(true);
@@ -186,9 +190,9 @@ export function Chat({ items, chat, accounts, prefs, setPrefs, flat, draft, setD
         <div className="chat-in" ref={inner}>
         {!items.length && (
           <div className="chat-empty">
-            <h2>{flat ? "What should we draw?" : "What should we make?"}</h2>
-            <p>{flat ? "Describe a drawing. The agent draws it with the same commands you use, on its own layers, and one undo takes it back." : "Describe a part or an assembly. The agent models it for the way it is made, measures what you asked for, checks fits and tests airflow when it matters. Export STEP for your other CAD tools, or print it."} It starts from what you have open.</p>
-            {(flat ? DRAWINGS : IDEAS).map((t) => <button key={t} onClick={() => put(t)}>{t}</button>)}
+            <h2>{wired ? "What should it do?" : flat ? "What should we draw?" : "What should we make?"}</h2>
+            <p>{wired ? "Describe a circuit: what it does, what feeds it, how big the board may be. The agent chooses the parts, joins them, lays out the board and checks it. For mains voltage or charging batteries, have a qualified person check the result." : flat ? "Describe a drawing. The agent draws it with the same commands you use, on its own layers, and one undo takes it back." : "Describe a part or an assembly. The agent models it for the way it is made, measures what you asked for, checks fits and tests airflow when it matters. Export STEP for your other CAD tools, or print it."} It starts from what you have open.</p>
+            {(wired ? CIRCUITS : flat ? DRAWINGS : IDEAS).map((t) => <button key={t} onClick={() => put(t)}>{t}</button>)}
             {ideas.map((t) => <button key={t.label} title={t.ask} onClick={() => put(t.ask)}>{t.label}</button>)}
           </div>
         )}
@@ -213,7 +217,7 @@ export function Chat({ items, chat, accounts, prefs, setPrefs, flat, draft, setD
         {busy && chat!.typing && <div className="say say-live" aria-live="off"><Words text={chat!.typing} /></div>}
         {tail.length > 0 && (
           <div className="writing" aria-hidden="true">
-            <header><b>{chat!.kind === "draft" ? "Drawing" : "Writing the model"}</b><span>{lines} {lines === 1 ? "line" : "lines"}</span></header>
+            <header><b>{chat!.kind === "draft" ? "Drawing" : chat!.kind === "circuit" ? "Writing the circuit" : "Writing the model"}</b><span>{lines} {lines === 1 ? "line" : "lines"}</span></header>
             <pre>{tail.map((l, i) => <span key={i}>{l || " "}{"\n"}</span>)}</pre>
           </div>
         )}
@@ -235,7 +239,7 @@ export function Chat({ items, chat, accounts, prefs, setPrefs, flat, draft, setD
           <div className="composer">
             {about && <p className="about"><span>{Icons.pointer}</span><b>{cap(about)}</b><small>is chosen, and goes along</small><button type="button" aria-label="Leave it out" onClick={onForget}>{Icons.close}</button></p>}
             <Files files={files} adding={adding} onOpen={setOpen} onRemove={(id) => setFiles(files.filter((f) => f.id !== id))} />
-            <TextArea id="ask" aria-label="Message to the agent" placeholder={busy ? "Add something for when it is done" : elsewhere ? "Write here. It goes out when the agent is free" : flat ? "Describe a drawing or a change" : "Describe a part or a change"} value={draft} minRows={2} maxRows={9}
+            <TextArea id="ask" aria-label="Message to the agent" placeholder={busy ? "Add something for when it is done" : elsewhere ? "Write here. It goes out when the agent is free" : wired ? "Describe a circuit or a change" : flat ? "Describe a drawing or a change" : "Describe a part or a change"} value={draft} minRows={2} maxRows={9}
               onChange={(e) => { back.current = -1; setDraft(e.target.value); }}
               onPaste={(e) => { const l = [...e.clipboardData.files]; if (l.length && !e.clipboardData.getData("text/plain")) { e.preventDefault(); onAttach(l); } }}
               onKeyDown={(e) => {
@@ -249,7 +253,7 @@ export function Chat({ items, chat, accounts, prefs, setPrefs, flat, draft, setD
             <div className="composer-bar">
               <Tooltip content="Attach photos, sketches, PDFs, STL or text"><IconButton icon={Icons.clip} label="Attach files" size="sm" disabled={files.length + adding >= MOST} onClick={() => pick.current?.click()} /></Tooltip>
               <Tooltip content="Attach what you see now"><IconButton icon={Icons.camera} label="Attach a picture of this view" size="sm" disabled={files.length + adding >= MOST} onClick={onShot} /></Tooltip>
-              <LevelPick level={level} onLevel={onLevel} flat={flat} />
+              <LevelPick level={level} onLevel={onLevel} flat={flat} wired={wired} />
               <span />
               {busy && <Tooltip content="Stop the agent"><IconButton icon={Icons.stop} label="Stop the agent" variant={some ? "secondary" : "primary"} onClick={onStop} /></Tooltip>}
               {(!busy || some) && <IconButton icon={Icons.send} label={busy || elsewhere ? "Send when it is done" : "Send"} variant="primary" disabled={!some || !ready || adding > 0} onClick={send} />}

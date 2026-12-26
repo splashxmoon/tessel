@@ -14,6 +14,7 @@ pub mod fab;
 pub mod library;
 pub mod physical;
 pub mod route;
+pub mod said;
 pub mod spice;
 
 pub type P = [f64; 2];
@@ -27,6 +28,26 @@ pub struct Design {
     pub sheets: Vec<Sheet>,
     pub board: Board,
     pub rules: Rules,
+    /// Footprints and symbols that came with the design, from another program
+    /// or the person's own. They go before the library's of the same name.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub footprints: Vec<library::Footprint>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub symbols: Vec<library::Symbol>,
+}
+
+impl Design {
+    /// What a part looks like on the board: its own first, then the library's.
+    pub fn footprint(&self, name: &str) -> Option<library::Footprint> {
+        let own = self.footprints.iter().find(|f| f.name == name);
+        own.cloned().or_else(|| library::footprint(name))
+    }
+
+    /// What a part looks like on the diagram: its own first, then the library's.
+    pub fn symbol(&self, kind: &str) -> Option<library::Symbol> {
+        let own = self.symbols.iter().find(|s| s.kind == kind);
+        own.cloned().or_else(|| library::symbol(kind))
+    }
 }
 
 /// One component. `id` never changes and is never used again; `name` is what
@@ -238,14 +259,20 @@ pub struct Finding {
     pub layer: Option<u8>,
 }
 
+/// The design a call brings along.
+pub fn read(a: &Value) -> Result<Design, String> {
+    match &a["design"] {
+        Value::Null => Ok(Design::default()),
+        d => serde_json::from_value(d.clone()).map_err(|e| format!("design: {e}")),
+    }
+}
+
 /// Every call from the window: {"area": "check", "do": "...", "design": {...}}.
 /// Each area answers for itself. Long work looks at `stop`.
 pub fn call(a: &Value, stop: &AtomicBool) -> Result<Value, String> {
-    let d: Design = match &a["design"] {
-        Value::Null => Design::default(),
-        d => serde_json::from_value(d.clone()).map_err(|e| format!("design: {e}"))?,
-    };
+    let d = read(a)?;
     match a["area"].as_str().unwrap_or("") {
+        "said" => said::call(&d, a),
         "library" => library::call(&d, a, stop),
         "check" => check::call(&d, a, stop),
         "route" => route::call(&d, a, stop),
