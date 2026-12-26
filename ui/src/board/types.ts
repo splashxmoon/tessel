@@ -20,7 +20,8 @@ export type Board = {
 };
 export type Class = { clearance: number | null; track: number | null; amps: number | null; ohms: number | null };
 export type Rules = { clearance: number; track: number; drill: number; via: number; edge: number; classes: Record<string, Class> };
-export type Design = { name: string; parts: Part[]; nets: Net[]; sheets: Sheet[]; board: Board; rules: Rules };
+export type Design = { name: string; parts: Part[]; nets: Net[]; sheets: Sheet[]; board: Board; rules: Rules;
+  /** Came with the design, from another program or the person's own. They go before the library's of the same name. */ footprints?: Footprint[]; symbols?: Symbol[] };
 
 export type PinKind = "passive" | "input" | "output" | "both" | "open_drain" | "power_in" | "power_out" | "unused";
 export type Symbol = { kind: string; label: string; prefix: string; pins: { pin: string; name: string; at: P; turn: number; does: PinKind }[]; lines: P[][]; circles: [P, number][]; footprints: string[] };
