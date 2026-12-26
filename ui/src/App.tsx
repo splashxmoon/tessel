@@ -48,7 +48,7 @@ import { again, from as linkFrom, group, ordered } from "@/lib/assemble";
 import { useAssembly } from "@/lib/useAssembly";
 import { Configs } from "@/components/Configs";
 import { LayerBar, LiveBar, LOOKS, PaintKey, PAINTS, ViewBar, type Eyes } from "@/components/ViewBar";
-import { beside, fresh, pivot, UNDONE } from "@/lib/edits";
+import { addLines, beside, fresh, pivot, UNDONE } from "@/lib/edits";
 import * as C from "@/lib/configs";
 import { insert } from "@/lib/insert";
 import { heard, load as loadKeys } from "@/lib/keys";
@@ -1403,7 +1403,7 @@ export function App() {
           })} />
       )}
       {wired && <Electronics b={circuit} page={page} setPage={setPage} inset={space} side={panels.showRight} dark={dark} say={say} onCopy={(t) => copy(t, "Circuit")} onGuide={() => setWireGuide(true)}
-        onAsk={account?.ready ? () => write() : null} add={(lines, label) => { change(`${script.trimEnd()}\n\n${lines.trim()}\n`, label); setMode("design"); }} />}
+        onAsk={account?.ready ? () => write() : null} add={(lines, label) => { change(addLines(script, model?.parts.map((p) => p.name) ?? [], lines), label); setMode("design"); }} />}
       <ElectronicsGuide open={wireGuide} onClose={() => setWireGuide(false)} />
       {mode === "design" && sketchOn && model && <Sketching session={sketchOn.session} setSession={(session) => setSketchOn({ session })} script={shown} names={model.parts.map((p) => p.name)} reach={Math.hypot(...[0, 1, 2].map((k) => Math.max(Math.abs(model.min[k]), Math.abs(model.max[k])) * 2))}
         face={tools.spots.findLast((s) => s.kind === "face" && s.flat) ?? null} locked={locked} dark={dark} inset={space} say={say} onDraw={(n) => sketched(-1 - n)} onClose={() => setSketchOn(null)} onChange={(src, label, pick) => { setSketchOn(null); tools.setAim("part"); shape(src, label, pick); }} />}

@@ -149,3 +149,11 @@ test("a body still being made in a rolled-back model is changed by a step", () =
   const two = E.locate("let l = [box(1,1,1), box(2,2,2)];\n", ["l…", "l…"], 1);
   assert.ok(!two.ok && /one of several/.test(two.why));
 });
+
+test("lines with their own parts go after a model that ends in a bare shape", () => {
+  const end = 'let base = box(9, 9, 9);\npart("case", base);';
+  const bare = E.addLines(BARE, ["Model"], end);
+  assert.match(bare, /part\("model", [^\n]*\);\n\nlet base = box\(9, 9, 9\);\npart\("case", base\);\n$/);
+  assert.equal(E.addLines(GEARS, ["driven", "pinion"], end), `${GEARS}\n${end}\n`);
+  assert.equal(E.addLines("", [], end).trim(), end);
+});

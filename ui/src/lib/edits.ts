@@ -351,6 +351,11 @@ export function addPart(src: string, names: string[], base: string, solid: strin
   const name = fresh(base, names), r = room(src, names);
   return { src: insert(r.src, r.at, write(name, solid, COLORS[names.length % COLORS.length])), name };
 }
+/** Several lines with parts of their own at the end; what made the model before stays a part. */
+export function addLines(src: string, names: string[], lines: string): string {
+  const r = room(src, names);
+  return insert(r.src, r.at, `\n${lines.trim()}`);
+}
 /** Where a new part goes on its own: on the bed in front of what is there, on the side the camera starts from. */
 export const beside = (lo: V3 | null, hi: V3 | null, deep: number): V3 => (lo && hi ? [Math.round((lo[0] + hi[0]) / 2), Math.floor(lo[1] - 8 - deep / 2), 0] : [0, 0, 0]);
 export const placedAt = (solid: string, v: V3) => at(solid, v);

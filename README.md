@@ -48,6 +48,13 @@ A 3D model that looks right can still snap, overheat or shake itself apart. Tess
 
 One button puts the results in a report, as a PDF or a web page.
 
+**Electronics**
+- Draw a circuit, or have an agent design it. The parts library has symbols, footprints and real part numbers, and opens KiCad symbols, footprints and boards.
+- Lay out the board by hand, or let Tessel place the parts and draw the tracks. Checks run on both the circuit and the copper.
+- Simulate it: steady voltages, over time, over frequency, sweeps and noise.
+- See the board in 3D and start a case around it. The case follows the board when it changes.
+- Save Gerber, drill, parts and placement files for a board maker, checked against that shop's limits.
+
 **Print**
 - Built-in slicer with tree supports, painted supports and test prints, and a direct link to Bambu Lab printers.
 
@@ -89,6 +96,7 @@ Thin wings and the air behind car shapes are the weak spots. Lift on a thin wing
 
 Other limits worth knowing:
 - The stress check treats a part as solid unless you say how it is printed. Then it gives a range, because how well layers stick differs from print to print.
+- No board designed in Tessel has been made and tested yet. Have someone qualified check anything that runs from the mains or charges batteries.
 - Engine estimates have only been compared with a few real engines, and only at full power.
 - What you see, print and simulate is made of small flat faces. STEP files and measurements use true curves beside them, in a build with OpenCASCADE (see below). A part with a step that can't be followed, such as a hull, a twist or a thread, comes out in facets, and Tessel says which part and why.
 
@@ -147,6 +155,7 @@ Each `param` becomes a slider. The whole language is in [`src/language.md`](src/
 | `src/` | The core in Rust: modelling, solvers, slicer, printer link and agents |
 | `src/cfd/`, `src/gas/` | The wind tunnel, and fast air |
 | `src/stress/`, `src/heat/`, `src/motion/`, `src/engine/` | The other solvers |
+| `src/board/` | Circuits, boards, circuit simulation and board shop files |
 | `app/` | The desktop app, made with Tauri |
 | `ui/` | The interface, in React and three.js |
 | `examples/` | Models to open |
