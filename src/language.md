@@ -266,7 +266,7 @@ FRAMES (standard bars along lines, cut to meet; the lines run through the middle
   part("bench", f, "#5b6b7a");
   made_of("bench", "steel");
 
-MOTION (parts by name, places as built; the Simulate tab and the agent's motion run play it. Without any of this nothing moves)
+MOTION (parts by name, places as built; the Simulate workspace and the agent's motion run play it. Without any of this nothing moves)
   Joints: name, the part it hangs on, the part that moves, a point, an axis. "ground" is the world; fix("base") holds a part still.
   hinge("crank", "base", "wheel", [x, y, z], [0, 0, 1])   slider("bore", "base", "piston", [x, y, z], [1, 0, 0])
   cylindrical("bolt", "base", "bolt", [x, y, z], [0, 0, 1])   turns and slides
