@@ -492,7 +492,11 @@ export class Viewport {
   /** The agent's model is on show, and the person's waits underneath. */
   get living() { return !!this.overlay.svg.dataset.live; }
   /** Another model is only being looked at, a suggestion or an older version: there is nothing of the person's in it to choose. */
-  looking = false;
+  get looking() { return this.elsewhere; }
+  set looking(on: boolean) { if (on !== this.elsewhere) { this.elsewhere = on; this.dress(); } }
+  private elsewhere = false;
+  /** Chosen, and on show: what is chosen in the person's own model says nothing about another one. */
+  private picked(i: number) { return !this.elsewhere && this.chosen.has(i); }
   private get guest() { return this.living || this.looking; }
   /** The parts that clicks and measures land on: what is seen, but the person's own while a tool only tries something. */
   private get solid() { return this.guest ? this.pieces : this.under ?? this.pieces; }
@@ -685,7 +689,7 @@ export class Viewport {
       const m = p.mesh.material, on = !this.hidden.has(i) && !covers.includes(i), thin = this.look === "xray" || this.look === "wire";
       p.mesh.visible = on;
       // A chosen part is outlined in the accent colour, whatever the style.
-      const picked = this.chosen.has(i);
+      const picked = this.picked(i);
       p.line.visible = on && (this.look !== "plain" || picked);
       p.mesh.castShadow = !thin;
       if (m.transparent !== thin) { m.transparent = thin; m.needsUpdate = true; }
@@ -699,9 +703,9 @@ export class Viewport {
     });
     this.dirty = true;
   }
-  private warm(i: number) { const m = this.pieces[i]?.mesh.material; if (m && !this.glow.has(i)) { m.emissive.copy(ACCENT); m.emissiveIntensity = i === this.lit ? 0.3 : this.chosen.has(i) ? 0.24 : i === this.hovered ? 0.12 : 0; } }
+  private warm(i: number) { const m = this.pieces[i]?.mesh.material; if (m && !this.glow.has(i)) { m.emissive.copy(ACCENT); m.emissiveIntensity = i === this.lit ? 0.3 : this.picked(i) ? 0.24 : i === this.hovered ? 0.12 : 0; } }
   /** One part as it is when nothing is said about it. */
-  private tint(i: number) { this.warm(i); const p = this.pieces[i]; if (p) { p.line.material.color.copy(this.chosen.has(i) ? ACCENT : p.ink); if (this.look === "wire" && !this.chosen.has(i)) this.dress(); } }
+  private tint(i: number) { this.warm(i); const p = this.pieces[i]; if (p) { p.line.material.color.copy(this.picked(i) ? ACCENT : p.ink); if (this.look === "wire" && !this.picked(i)) this.dress(); } }
   /** The part under the pointer; the others need no look. */
   private hover(i: number) { if (i === this.hovered) return; const was = this.hovered; this.hovered = i; this.warm(was); this.warm(i); this.want(PICTURE); }
   /** The parts the stress view draws in place of these, as last seen. */
