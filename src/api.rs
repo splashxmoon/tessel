@@ -202,6 +202,8 @@ pub struct App {
     pieces_stop: Mutex<Arc<AtomicBool>>,
     rev: AtomicU64,
     build_stop: Mutex<Arc<AtomicBool>>,
+    /// One switch for each area of the electronics, so that work in one leaves the others alone.
+    board_stop: Mutex<std::collections::BTreeMap<String, Arc<AtomicBool>>>,
     slice: Mutex<Slice>,
     slice_stop: Mutex<Arc<AtomicBool>>,
     flow: Mutex<Flow>,
@@ -330,6 +332,7 @@ impl App {
             pieces_stop: Default::default(),
             rev: Default::default(),
             build_stop: Default::default(),
+            board_stop: Default::default(),
             slice: Default::default(),
             slice_stop: Default::default(),
             flow: Default::default(),
@@ -724,6 +727,22 @@ impl App {
                 )
             }
             "stress" => self.start_stress(a),
+            // The circuit and its board. Work with "long" stops what its area did before.
+            "board" => {
+                let area = a["area"].as_str().unwrap_or("").to_string();
+                let stop = Arc::new(AtomicBool::new(false));
+                if a["long"] == true
+                    && let Some(old) = lock(&self.board_stop).insert(area, stop.clone())
+                {
+                    old.store(true, Ordering::Relaxed);
+                }
+                crate::board::call(a, &stop)
+            }
+            "board_stop" => Ok(json!(
+                (lock(&self.board_stop).get(a["area"].as_str().unwrap_or("")))
+                    .map(|s| s.store(true, Ordering::Relaxed))
+                    .is_some()
+            )),
             "build_stop" => Ok(json!(lock(&self.build_stop).store(true, Ordering::Relaxed))),
             "stress_stop" => Ok(json!(
                 lock(&self.stress_stop).store(true, Ordering::Relaxed)

@@ -7,6 +7,7 @@ pub mod arrange;
 pub mod assembly;
 pub mod attach;
 pub mod bambu;
+pub mod board;
 #[cfg(feature = "exact")]
 pub mod brep;
 pub mod calc;
