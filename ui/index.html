@@ -8,11 +8,7 @@
       const t = localStorage.getItem("theme");
       if (t ? t === "dark" : matchMedia("(prefers-color-scheme: dark)").matches) document.documentElement.classList.add("dark");
     </script>
-    <style>
-      /* Seen only when the page has not come up by itself. */
-      .slow { opacity: 0; margin: 40vh auto 0; max-width: 320px; text-align: center; font: 13px/1.5 -apple-system, system-ui, sans-serif; color: #777; animation: slow 0.2s 8s forwards; }
-      @keyframes slow { to { opacity: 1; } }
-    </style>
+    <link rel="stylesheet" href="/src/slow.css" />
   </head>
   <body><div id="root"><p class="slow">The window is taking long to load. If this stays, close Tessel and open it again. Your work is kept.</p></div><script type="module" src="/src/main.tsx"></script></body>
 </html>
