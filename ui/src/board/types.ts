@@ -48,6 +48,8 @@ export type PageProps = {
   /** Whether the right side panel is shown: a page draws its own there, as `aside.panel.side`. */
   side: boolean;
   dark: boolean; locked: boolean; say: (text: string, bad?: boolean) => void;
+  /** Puts lines at the end of the model's script and shows the model. */
+  add?: (script: string, label: string) => void;
 };
 
 export type Area = "library" | "check" | "route" | "spice" | "fab" | "physical";
