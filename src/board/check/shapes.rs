@@ -223,12 +223,37 @@ pub struct PadOnBoard {
     pub size: P,
     pub turn: f64,
     pub round: f64,
+    /// The hole across, or the short side of an oval one; 0 for none.
     pub drill: f64,
+    /// An oval hole, width and height before turning; zeros for a round one.
+    pub slot: P,
     /// A hole only, with no copper.
     pub bare: bool,
     pub shape: Shape,
     /// The first and last layer its copper is on.
     pub layers: (u8, u8),
+}
+
+impl PadOnBoard {
+    /// The hole itself, round or oval.
+    pub fn hole(&self) -> Shape {
+        hole(self.at, self.drill, self.slot, self.turn)
+    }
+
+    /// The least copper left round the hole.
+    pub fn ring(&self) -> f64 {
+        let across = |k: usize| self.drill.max(self.slot[k]);
+        let round = (self.size[0] - across(0)).min(self.size[1] - across(1));
+        round / 2.0
+    }
+}
+
+fn hole(at: P, drill: f64, slot: P, turn: f64) -> Shape {
+    if slot[0] > 0.0 && slot[1] > 0.0 {
+        Shape::rect(at, slot, turn, slot[0].min(slot[1]) / 2.0)
+    } else {
+        Shape::disc(at, drill / 2.0)
+    }
 }
 
 /// The footprint of every part that has one, each looked up only once.
@@ -290,9 +315,10 @@ pub(super) fn pads_with(d: &Design, feet: &HashMap<&str, Footprint>) -> Vec<PadO
                 turn,
                 round: pad.round,
                 drill: pad.drill,
+                slot: pad.slot,
                 bare: pad.bare,
                 shape: if pad.bare {
-                    Shape::disc(at, pad.drill / 2.0)
+                    hole(at, pad.drill, pad.slot, turn)
                 } else {
                     Shape::rect(at, pad.size, turn, pad.round)
                 },
