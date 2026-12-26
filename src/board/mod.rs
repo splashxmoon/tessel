@@ -27,6 +27,26 @@ pub struct Design {
     pub sheets: Vec<Sheet>,
     pub board: Board,
     pub rules: Rules,
+    /// Footprints and symbols that came with the design, from another program
+    /// or the person's own. They go before the library's of the same name.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub footprints: Vec<library::Footprint>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub symbols: Vec<library::Symbol>,
+}
+
+impl Design {
+    /// What a part looks like on the board: its own first, then the library's.
+    pub fn footprint(&self, name: &str) -> Option<library::Footprint> {
+        let own = self.footprints.iter().find(|f| f.name == name);
+        own.cloned().or_else(|| library::footprint(name))
+    }
+
+    /// What a part looks like on the diagram: its own first, then the library's.
+    pub fn symbol(&self, kind: &str) -> Option<library::Symbol> {
+        let own = self.symbols.iter().find(|s| s.kind == kind);
+        own.cloned().or_else(|| library::symbol(kind))
+    }
 }
 
 /// One component. `id` never changes and is never used again; `name` is what
