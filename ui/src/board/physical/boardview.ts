@@ -4,7 +4,7 @@ import { colourAt, SPEED } from "@/lib/flowmath";
 import type { P } from "../types";
 
 type Text = { text: string; at: P; turn: number; height: number };
-type Face = { bare: P[][]; under: P[][]; zones: P[][]; silk: P[][]; texts: Text[] };
+type Face = { bare: P[][]; under: P[][]; /** Each piece of a poured area: its outline, then its holes. */ zones: P[][][]; silk: P[][]; texts: Text[] };
 /** What `do: "view"` answers. */
 export type Seen = {
   board: number[]; thickness: number; lo: P; hi: P; above: number; below: number; notes: string[];
@@ -191,9 +191,8 @@ function paint(s: Seen, f: Face) {
   const lines = (l: P[][], close: boolean) => { x.beginPath(); for (const p of l) { p.forEach((q, i) => (i ? x.lineTo(q[0], q[1]) : x.moveTo(q[0], q[1]))); if (close) x.closePath(); } };
   x.fillStyle = COAT;
   x.fillRect(s.lo[0], s.lo[1], s.hi[0] - s.lo[0], s.hi[1] - s.lo[1]);
-  x.fillStyle = "#27794f";
-  lines(f.zones, true);
-  x.fill();
+  x.fillStyle = "#2a8057";
+  for (const z of f.zones) { lines(z, true); x.fill("evenodd"); }
   // One by one: lines that turn the other way would cut holes in each other.
   x.fillStyle = COVERED;
   for (const l of f.under) { lines([l], true); x.fill(); }

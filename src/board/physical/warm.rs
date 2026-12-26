@@ -193,18 +193,12 @@ impl Grid {
             .flat_map(|y| (x0..=x1).map(move |x| y * self.nx + x))
             .collect()
     }
-    /// The places in each cell that a shape grown by `grow` covers.
-    fn mark(&self, s: &Shape, grow: f64, bits: &mut [u16], on: bool) {
-        let (lo, hi) = s.bounds();
-        let b = (lo.map(|v| v - grow), hi.map(|v| v + grow));
-        for i in self.around(b) {
+    /// Marks the places in each cell that a shape covers.
+    fn mark(&self, s: &Shape, bits: &mut [u16]) {
+        for i in self.around(s.bounds()) {
             for k in 0..FINE * FINE {
-                if s.gap(&Shape::disc(self.spot(i, k), grow)).0 < 0.0 {
-                    if on {
-                        bits[i] |= 1 << k;
-                    } else {
-                        bits[i] &= !(1 << k);
-                    }
+                if s.gap(&Shape::disc(self.spot(i, k), 0.0)).0 < 0.0 {
+                    bits[i] |= 1 << k;
                 }
             }
         }
@@ -243,33 +237,24 @@ fn grid(d: &Design, b: &shape::Built, cells: usize) -> Grid {
         .collect();
     g.full = there.iter().map(|b| share(*b)).collect();
     let all = check::copper(d, &check::pads_on_board(d));
+    let fills = check::pour(d);
     for layer in 0..d.board.layers.max(1) {
         let mut bits = vec![0u16; there.len()];
-        for z in d.board.zones.iter().filter(|z| z.layer == layer) {
-            // Filled up to its edge, but for the gaps to other nets.
-            let line = [z.outline.clone()];
-            let mut own = vec![0u16; there.len()];
-            if z.outline.len() > 2 {
-                for i in g.around(bounds(&z.outline)) {
-                    own[i] = (0..FINE * FINE)
-                        .filter(|k| inside(&line, g.spot(i, *k)))
-                        .fold(0, |a, k| a | 1 << k);
+        for f in fills.iter().filter(|f| f.layer == layer) {
+            for one in &f.shapes {
+                let mut lines = vec![one.outline.clone()];
+                lines.extend(one.holes.iter().cloned());
+                for i in g.around(bounds(&one.outline)) {
+                    for k in 0..FINE * FINE {
+                        if inside(&lines, g.spot(i, k)) {
+                            bits[i] |= 1 << k;
+                        }
+                    }
                 }
-            }
-            for c in all.iter().filter(|c| c.on(layer) && c.net != z.net) {
-                g.mark(
-                    &c.shape,
-                    check::clearance(d, &z.net, &c.net),
-                    &mut own,
-                    false,
-                );
-            }
-            for (a, o) in bits.iter_mut().zip(own) {
-                *a |= o;
             }
         }
         for c in all.iter().filter(|c| c.on(layer)) {
-            g.mark(&c.shape, 0.0, &mut bits, true);
+            g.mark(&c.shape, &mut bits);
         }
         let of = bits.iter().zip(&there).map(|(a, b)| share(a & b));
         g.copper.push(of.collect());
@@ -537,7 +522,7 @@ pub fn run(d: &Design, ask: &Ask, stop: &AtomicBool) -> Result<Report, String> {
         }
     }
     parts(d, ask, &feet, &over, &mut r);
-    says(d, ask, &left_out, &mut r);
+    says(ask, &left_out, &mut r);
     Ok(r)
 }
 
@@ -628,7 +613,7 @@ fn watt(w: f64) -> String {
     }
 }
 
-fn says(d: &Design, ask: &Ask, left_out: &[String], r: &mut Report) {
+fn says(ask: &Ask, left_out: &[String], r: &mut Report) {
     if r.hottest > BOARD_MAX {
         r.findings.push(Finding {
             bad: true,
@@ -654,12 +639,6 @@ fn says(d: &Design, ask: &Ask, left_out: &[String], r: &mut Report) {
         .collect::<Vec<_>>();
     if !bare.is_empty() {
         r.notes.push(format!("Not known how much warmer {} gets inside than the board under it. Fill in theta_jb from the data sheet.", bare.join(", ")));
-    }
-    if !d.board.zones.is_empty() {
-        r.notes.push(
-            "Filled areas count as copper over their whole outline but for the gaps to other nets."
-                .into(),
-        );
     }
     if ask.film.is_none() {
         r.notes.push("The air is still and free to move round the board. In a closed case it warms up: set the air to what it is inside, not to that of the room.".into());

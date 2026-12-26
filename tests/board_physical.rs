@@ -4,7 +4,7 @@ use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex, MutexGuard};
 use tessel::board::library::{Footprint, Pad};
 use tessel::board::physical::{self, fit, shape, warm};
-use tessel::board::{Design, Finding, P, Part, Place, Track, Via, Zone};
+use tessel::board::{Design, Finding, Net, P, Part, Pin, Place, Track, Via, Zone};
 use tessel::heat;
 use tessel::script::{Model, build_simple};
 
@@ -298,6 +298,14 @@ fn heated(w: f64, h: f64, at: P, size: P) -> Design {
         ..Footprint::default()
     }];
     d.parts = vec![part(1, "Q1", "slab", at, 0.0)];
+    d.nets = vec![Net {
+        name: "GND".into(),
+        pins: vec![Pin {
+            part: 1,
+            pin: "1".into(),
+        }],
+        ..Net::default()
+    }];
     d
 }
 fn asked(watts: f64, film: Option<f64>) -> warm::Ask {
@@ -326,12 +334,12 @@ fn heat_spread_evenly_warms_the_board_by_the_sum_of_its_film() {
 fn a_copper_strip_heated_at_one_end_is_the_textbook_fin() {
     let (l, w) = (60.0, 6.0);
     let mut d = heated(l, w, [0.25, 3.0], [0.5, w]);
-    let line = d.board.outline[0].clone();
-    d.board.zones = [0, 1]
-        .map(|layer| Zone {
-            net: String::new(),
+    d.board.tracks = [0, 1]
+        .map(|layer| Track {
             layer,
-            outline: line.clone(),
+            width: w,
+            path: vec![[0.0, 3.0], [l, 3.0]],
+            ..Track::default()
         })
         .to_vec();
     let mut a = asked(0.2, Some(20.0));
@@ -424,7 +432,7 @@ fn copper_and_vias_cool_a_part_and_too_much_heat_is_said() {
     for layer in [0, 1] {
         let outline = line.clone();
         d.board.zones.push(Zone {
-            net: String::new(),
+            net: "GND".into(),
             layer,
             outline,
         });
@@ -442,6 +450,7 @@ fn copper_and_vias_cool_a_part_and_too_much_heat_is_said() {
     let apart = call(&d, json!({}));
     d.board.vias = (0..9)
         .map(|i| Via {
+            net: "GND".into(),
             at: [19.0 + f64::from(i % 3), 19.0 + f64::from(i / 3)],
             drill: 0.3,
             size: 0.6,

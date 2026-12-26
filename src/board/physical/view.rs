@@ -41,6 +41,7 @@ pub fn view(d: &Design) -> Result<Value, String> {
     let pads = check::pads_on_board(d);
     let all = check::copper(d, &pads);
     let feet = check::footprints(d);
+    let fills = check::pour(d);
     let last = d.board.layers.max(1) - 1;
     let face = |layer: u8, back: bool| {
         let round = |l: Vec<P>| -> Vec<P> {
@@ -56,9 +57,16 @@ pub fn view(d: &Design) -> Result<Value, String> {
                 _ => under.push(line),
             }
         }
-        let zones: Vec<_> = (d.board.zones.iter())
-            .filter(|z| z.layer == layer)
-            .map(|z| &z.outline)
+        // Each piece as its outline and then its holes.
+        let zones: Vec<Vec<Vec<P>>> = (fills.iter())
+            .filter(|f| f.layer == layer)
+            .flat_map(|f| &f.shapes)
+            .map(|s| {
+                let holes = s.holes.iter().cloned().map(round);
+                std::iter::once(round(s.outline.clone()))
+                    .chain(holes)
+                    .collect()
+            })
             .collect();
         let mut silk = Vec::new();
         for p in &d.parts {
