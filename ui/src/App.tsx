@@ -483,9 +483,11 @@ export function App() {
 
   const wide = mode === "design" && (tab === "script" || tab === "help");
   // The model always keeps some room: panels give way in a small window.
-  const room = vw - 484 - 52, left = panels.showRight ? Math.max(290, Math.min(panels.left, room - 298)) : panels.left;
+  // A sketch's panel holds Finish and Cancel, so it stays even when the side panel is hidden.
+  const inSketch = mode === "design" && !!sketchOn?.session, rightOn = panels.showRight || inSketch;
+  const room = vw - 484 - 52, left = rightOn ? Math.max(290, Math.min(panels.left, room - 298)) : panels.left;
   const right = Math.max(298, Math.min(wide ? panels.wide : panels.right, room - (panels.showLeft ? left : 0)));
-  const space = { left: panels.showLeft ? left + 26 : 0, right: panels.showRight ? right + 26 : 0 };
+  const space = { left: panels.showLeft ? left + 26 : 0, right: rightOn ? right + 26 : 0 };
   const setPanels = (p: Partial<typeof PANELS>, done = true) => setPanelsState((o) => { const n = { ...o, ...p }; if (done) keep("panels", n); return n; });
   useEffect(() => { view.current?.setInset(space.left, space.right); }, [space.left, space.right]);
   const setEyes = (e: Partial<Eyes>) => setEyesState((o) => ({ ...o, ...(e.cutting !== undefined && { cut: e.cutting ? 0.5 : 1, by: null }), ...e }));
@@ -1346,11 +1348,11 @@ export function App() {
   const mainAccount = accounts?.find((a) => a.id === "claude:");
 
   return (
-    <div className="app" data-mac={(inApp && isMac) || undefined} data-sizing={sizing || undefined} data-left={panels.showLeft || undefined} data-right={panels.showRight || undefined} data-sketch={(mode === "design" && !!sketchOn?.session) || undefined}
+    <div className="app" data-mac={(inApp && isMac) || undefined} data-sizing={sizing || undefined} data-left={panels.showLeft || undefined} data-right={rightOn || undefined} data-sketch={inSketch || undefined}
       style={{ "--left": `${space.left}px`, "--right": `${space.right}px`, "--chat": `${left}px`, "--side": `${right}px` } as React.CSSProperties}>
       <div className="stage" ref={host} style={flat ? { visibility: "hidden" } : undefined} />
       {flat && (
-        <DraftView engine={engine} ghost={ghost && { ...ghost, name: live.current.name }} dark={dark} inset={space} say={say} onSave={() => void saveDrawing()} onOpen={() => void openDrawing()} onNew={newDrawing}
+        <DraftView engine={engine} ghost={ghost && { ...ghost, name: live.current.name }} dark={dark} inset={space} side={panels.showRight} say={say} onSave={() => void saveDrawing()} onOpen={() => void openDrawing()} onNew={newDrawing}
           onPdf={(pdf) => void attempt(async () => { const to = await pickSave(`${plain(plan) ?? "drawing"}.pdf`); if (!to) return; await call("save", { path: to, kind: "bytes", text: pdf }); say(`Saved ${fileName(to)}`, false, to); })}
           onSolid={(kind, ents, value, axis) => { const src = toSolid(kind, ents, value, axis); load(src, "Made from a drawing"); setMode("design"); return "Made a solid. It is in Design."; }}
           onViews={() => void attempt(async () => {
@@ -1427,7 +1429,7 @@ export function App() {
               { label: "Accounts and sign-in", icon: Icons.person, onSelect: () => setShowAccounts(true) },
               { label: "Problem report", icon: Icons.warn, onSelect: io.report },
             ]} />
-          <Tooltip content={panels.showRight ? "Hide the side panel" : "Show the side panel"} shortcut="⌥⌘B"><IconButton icon={Icons.rightSide} label="Side panel" size="sm" pressed={panels.showRight} onClick={() => setPanels({ showRight: !panels.showRight })} /></Tooltip>
+          <Tooltip content={inSketch ? "Stays open while you sketch" : panels.showRight ? "Hide the side panel" : "Show the side panel"} shortcut={inSketch ? undefined : "⌥⌘B"}><IconButton icon={Icons.rightSide} label="Side panel" size="sm" pressed={rightOn} disabled={inSketch} onClick={() => setPanels({ showRight: !panels.showRight })} /></Tooltip>
         </div>
       </nav>
 
@@ -1437,7 +1439,7 @@ export function App() {
           <Hints s={companion} onShow={(h) => h.place && showAt(h.place.name, h.place.at, [h.place.lo, h.place.hi])} onAsk={(t) => { setDraft(t); write(); }} /></>}
         about={!locked ? chosenNow()?.label ?? null : null} onForget={() => { setSize(null); tools.close(); tools.setAim("part"); setPart(-1); }} onAttach={addFiles} onShot={shoot} skills={skills} onStop={stop} onAccounts={() => setShowAccounts(true)} queued={queued} setQueued={setQueued} script={script} onTurn={turned} say={say} onModel={(src, title) => { load(src, `From the chat "${title}"`); setMode("design"); say("The model from that chat is back. Undo returns to the one you had."); }} ideas={ideas} onCopy={(t) => copy(bare(t), "Message")} onHide={() => setPanels({ showLeft: false })} /></Point.Provider>
         <Edge side="left" width={left} min={290} max={Math.min(560, vw - space.right - 460)} usual={PANELS.left} onWidth={(left, done) => { setSizing(!done); setPanels({ left }, done); }} /></>}
-      {panels.showRight && <Edge side="right" width={right} min={wide ? 340 : 298} max={Math.min(760, vw - space.left - 460)} usual={wide ? PANELS.wide : PANELS.right} onWidth={(w, done) => { setSizing(!done); setPanels(wide ? { wide: w } : { right: w }, done); }} />}
+      {rightOn && <Edge side="right" width={right} min={wide ? 340 : 298} max={Math.min(760, vw - space.left - 460)} usual={wide ? PANELS.wide : PANELS.right} onWidth={(w, done) => { setSizing(!done); setPanels(wide ? { wide: w } : { right: w }, done); }} />}
 
       {panels.showRight && mode === "design" && asm.shop && <Catalogue model={model} script={shown} rev={rev} locked={locked} spot={tools.spots.at(-1) ?? null} onSpot={(s) => tools.setSpots(s ? [s] : [])} beside={beside(model?.min ?? null, model?.max ?? null, 40)} spotAt={(x, y) => view.current?.faceUnder(x, y) ?? null} trial={trial} restore={restore} change={shape} say={say} onClose={() => asm.setShop(false)} />}
       <Bill open={asm.bill} onClose={() => asm.setBill(false)} model={model} script={shown} rev={rev} name={plain(path) ?? "Model"} locked={locked} onChange={shape} onPick={(l) => { tools.setAim("part"); setSel(l); }} say={say} />

@@ -25,7 +25,7 @@ type Drag = { x: number; y: number; moved: boolean } & ({ kind: "pan" } | { kind
 export type DraftProps = {
   engine: Engine; dark: boolean;
   /** A drawing an agent is in the middle of, shown in place of the real one. */
-  ghost: { engine: Engine; name: string; line: string } | null; inset: { left: number; right: number };
+  ghost: { engine: Engine; name: string; line: string } | null; inset: { left: number; right: number }; /** Whether the side panel is shown. */ side: boolean;
   onSave: () => void; onOpen: () => void; onNew: () => void;
   onPdf: (pdf: string) => void; onSolid: (kind: "extrude" | "revolve", ents: Ent[], value: number, axis?: [P, P]) => string; onViews: () => void; say: (t: string, bad?: boolean) => void;
 };
@@ -38,7 +38,7 @@ function Choice({ of: o, plain }: { of: string; plain: boolean }) {
   return from < 0 || plain ? <>{w}</> : <>{w.slice(0, from)}<u>{w.slice(from, to + 1)}</u>{w.slice(to + 1)}</>;
 }
 
-export function DraftView({ engine, ghost, dark, inset, onSave, onOpen, onNew, onPdf, onSolid, onViews, say }: DraftProps) {
+export function DraftView({ engine, ghost, dark, inset, side, onSave, onOpen, onNew, onPdf, onSolid, onViews, say }: DraftProps) {
   const [, redraw] = useReducer((n: number) => n + 1, 0);
   const canvas = useRef<HTMLCanvasElement>(null), tip = useRef<HTMLDivElement>(null), coords = useRef<HTMLSpanElement>(null), input = useRef<HTMLInputElement & HTMLTextAreaElement>(null), logBox = useRef<HTMLDivElement>(null);
   const [text, setText] = useState(""), [picked, setPicked] = useState(0), [print, setPrint] = useState<Print | null>(null), [styles, setStyles] = useState(false), [making, setMaking] = useState(false), [titling, setTitling] = useState(false), [tall, setTall] = useState(false), [snaps, setSnaps] = useState<P | null>(null);
@@ -298,7 +298,7 @@ export function DraftView({ engine, ghost, dark, inset, onSave, onOpen, onNew, o
 
       {!doc.ents.length && !doc.sheets.length && !doc.edit && !ask && !ghost && <div className="draft-empty" style={{ "--from": `${inset.left}px`, "--to": `${inset.right}px` } as CSSProperties} role="group" aria-label="Start a drawing"><h3>Draw this model for the workshop</h3><p>Views, sizes, sections and a title block, joined to the 3D model.</p><div><Button icon={ART.MAKEDRAWING} onClick={() => { engine.start("MAKEDRAWING"); engine.type("Make"); after(); }}>Make a drawing</Button><Button variant="secondary" onClick={() => setMaking(true)}>Choose how</Button></div><p>Or draw by hand with the tools above.</p></div>}
 
-      <aside className="panel side draft-panel" aria-label="Layers and properties"><div className="panel-body"><Side engine={engine} run={run} onStyles={() => setStyles(true)} onTitle={() => setTitling(true)} /></div></aside>
+      {side && <aside className="panel side draft-panel" aria-label="Layers and properties"><div className="panel-body"><Side engine={engine} run={run} onStyles={() => setStyles(true)} onTitle={() => setTitling(true)} /></div></aside>}
 
       <div className="console" ref={consoleBox}>
         {found.length > 0 && <ul className="suggest" role="listbox" aria-label="Commands">{found.map((f, i) => <li key={f.name} role="option" aria-selected={i === picked} onPointerDown={(e) => { e.preventDefault(); run(f.name); }}><b>{f.name}</b><span>{f.about}</span>{f.short && <kbd>{f.short}</kbd>}</li>)}</ul>}

@@ -571,6 +571,7 @@ li:hover .on-hover, li:focus-within .on-hover, .on-hover[aria-expanded="true"] {
 .axis-field input { flex: 1; min-width: 0; width: 100%; border: 0; background: none; outline: none; padding: 0; text-align: right; font-variant-numeric: tabular-nums; user-select: text; }
 .axis-field i { font-style: normal; color: var(--aui-muted); font-size: var(--t-2); }
 .menu-at { position: fixed; width: 0; height: 0; z-index: 30; }
+.menu-at .ui-dm__panel { max-height: min(420px, calc(100vh - 16px)); }
 .menu-at-anchor { display: block; width: 0; height: 0; outline: none; }
 .colour-pick { display: flex; align-items: center; gap: var(--s-5); }
 .colour-pick input { width: 52px; height: 36px; border: 0; padding: 0; background: none; border-radius: var(--r-2); cursor: pointer; }

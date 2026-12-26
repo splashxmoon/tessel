@@ -158,13 +158,15 @@ export function DropdownMenu({
     showLayer(el);
     const update = () => anchor.current && place(el, anchor.current.getBoundingClientRect(), side, align, 6);
     update();
+    // Its own scrolling moves nothing, and placing it again would send the list back to the top
+    const follow = (e: Event) => !el.contains(e.target as Node) && update();
     window.addEventListener("resize", update);
-    window.addEventListener("scroll", update, true);
+    window.addEventListener("scroll", follow, true);
     const ro = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(update);
     ro?.observe(el);
     return () => {
       window.removeEventListener("resize", update);
-      window.removeEventListener("scroll", update, true);
+      window.removeEventListener("scroll", follow, true);
       ro?.disconnect();
       hideLayer(el);
     };
@@ -407,6 +409,7 @@ function MenuLevel({ id, items, empty, labelledBy, label, onPick, onClose, onBac
         onKeyDown={onKeyDown}
         onFocus={onFocus}
         onBlur={onBlur}
+        onScroll={() => sub && setSub(null)}
         onPointerLeave={() => {
           stopTimer();
           // The pointer left: the highlight goes, the keys start again from the menu
@@ -533,11 +536,13 @@ function SubMenu({
       if (r) place(el, new DOMRect(r.left - 4, r.top - 4, r.width + 8, r.height + 8), "right", "start", 4);
     };
     update();
+    // Its own scrolling moves nothing, and placing it again would send the list back to the top
+    const follow = (e: Event) => !el.contains(e.target as Node) && update();
     window.addEventListener("resize", update);
-    window.addEventListener("scroll", update, true);
+    window.addEventListener("scroll", follow, true);
     return () => {
       window.removeEventListener("resize", update);
-      window.removeEventListener("scroll", update, true);
+      window.removeEventListener("scroll", follow, true);
       hideLayer(el);
     };
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
@@ -734,6 +739,8 @@ const css = /* css */ `
   position: relative;
   display: grid;
   grid-template-columns: minmax(0, 1fr);
+  /* Short of room the list scrolls: no row gives up its second line */
+  grid-auto-rows: max-content;
   align-content: start;
   gap: 1px;
   flex: 1 1 auto;

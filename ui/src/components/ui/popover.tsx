@@ -79,13 +79,15 @@ export function Popover({
       if (a) place(el, a.getBoundingClientRect(), side, align, offset);
     };
     update();
+    // Its own scrolling moves nothing, and placing it again would send it back to the top
+    const follow = (e: Event) => !el.contains(e.target as Node) && update();
     window.addEventListener("resize", update);
-    window.addEventListener("scroll", update, true);
+    window.addEventListener("scroll", follow, true);
     const ro = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(update);
     ro?.observe(el);
     return () => {
       window.removeEventListener("resize", update);
-      window.removeEventListener("scroll", update, true);
+      window.removeEventListener("scroll", follow, true);
       ro?.disconnect();
       hideLayer(el);
     };
