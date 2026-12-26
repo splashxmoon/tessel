@@ -258,13 +258,18 @@ pub struct Finding {
     pub layer: Option<u8>,
 }
 
+/// The design a call brings along.
+pub fn read(a: &Value) -> Result<Design, String> {
+    match &a["design"] {
+        Value::Null => Ok(Design::default()),
+        d => serde_json::from_value(d.clone()).map_err(|e| format!("design: {e}")),
+    }
+}
+
 /// Every call from the window: {"area": "check", "do": "...", "design": {...}}.
 /// Each area answers for itself. Long work looks at `stop`.
 pub fn call(a: &Value, stop: &AtomicBool) -> Result<Value, String> {
-    let d: Design = match &a["design"] {
-        Value::Null => Design::default(),
-        d => serde_json::from_value(d.clone()).map_err(|e| format!("design: {e}"))?,
-    };
+    let d = read(a)?;
     match a["area"].as_str().unwrap_or("") {
         "library" => library::call(&d, a, stop),
         "check" => check::call(&d, a, stop),

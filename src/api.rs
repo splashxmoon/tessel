@@ -736,6 +736,11 @@ impl App {
                 {
                     old.store(true, Ordering::Relaxed);
                 }
+                // How it sits in the case needs the model as it is built now.
+                if a["area"] == "physical" && a["do"] == "fit" {
+                    let d = crate::board::read(a)?;
+                    return crate::board::physical::fit(&d, self.model().ok().as_deref());
+                }
                 crate::board::call(a, &stop)
             }
             "board_stop" => Ok(json!(
