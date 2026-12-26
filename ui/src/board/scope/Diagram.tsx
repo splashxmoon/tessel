@@ -1,5 +1,8 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { ask, type Design, type P, type Part, type Pick, type Symbol } from "../types";
+import { arrange } from "../schematic/auto.ts";
+import { Book } from "../schematic/symbols.ts";
+import { agree } from "../schematic/wiring.ts";
 import { isGround } from "./circuit";
 
 type Props = {
@@ -19,11 +22,13 @@ function put(s: NonNullable<Part["symbol"]>, [x, y]: P): P {
 const line = (l: P[]) => l.map((p, i) => `${i ? "L" : "M"}${p[0].toFixed(2)} ${p[1].toFixed(2)}`).join("");
 
 /** The diagram to read from: click a net to show its volts as a curve, or a part to choose it. */
-export function Diagram({ design, pick, slots, nets, parts, trouble, onNet, onPart }: Props) {
+export function Diagram({ design: given, pick, slots, nets, parts, trouble, onNet, onPart }: Props) {
   const [symbols, setSymbols] = useState<Record<string, Symbol>>({}), [sheet, setSheet] = useState(0), box = useRef<HTMLDivElement>(null), [size, setSize] = useState<[number, number]>([600, 300]);
-  const kinds = [...new Set(design.parts.map((p) => p.kind))].sort().join();
-  useEffect(() => { let on = true; ask<{ symbols: Symbol[] }>("library", "symbols", design, { kinds: kinds.split(",") }).then((r) => on && setSymbols(Object.fromEntries(r.symbols.map((s) => [s.kind, s]))), () => {}); return () => { on = false; }; }, [kinds]); // eslint-disable-line react-hooks/exhaustive-deps
+  const kinds = [...new Set(given.parts.map((p) => p.kind))].sort().join();
+  useEffect(() => { let on = true; ask<{ symbols: Symbol[] }>("library", "symbols", given, { kinds: kinds.split(",") }).then((r) => on && setSymbols(Object.fromEntries(r.symbols.map((s) => [s.kind, s]))), () => {}); return () => { on = false; }; }, [kinds]); // eslint-disable-line react-hooks/exhaustive-deps
   useLayoutEffect(() => { const e = box.current; if (!e) return; const fit = () => setSize([e.clientWidth, e.clientHeight]), o = new ResizeObserver(fit); fit(); o.observe(e); return () => o.disconnect(); }, []);
+  // Parts without a place yet stand where the diagram page would put them.
+  const design = useMemo(() => { const l = Object.values(symbols); if (!l.length) return given; const book = new Book(l); book.with(given); return arrange(agree(given, book), book); }, [given, symbols]);
   const at = Math.min(sheet, Math.max(0, design.sheets.length - 1)), page = design.sheets[at];
 
   const drawn = useMemo<Drawn[]>(() => design.parts.filter((p) => p.symbol && p.symbol.sheet === at && p.kind !== "sim_source").map((part) => {
