@@ -399,6 +399,8 @@ impl App {
         d.served.clear();
         d.versus = None;
         d.era += 1;
+        drop(d);
+        self.hand_circuit();
         Ok(())
     }
     fn free(&self) -> Result<(), String> {
@@ -413,7 +415,8 @@ impl App {
         let d = lock(&self.desk);
         let w = d.work.as_ref().ok_or("Nothing is open.")?;
         let mut v = json!({"id": w.id, "name": w.s.name, "path": w.s.path, "script": w.s.script, "cut": w.s.cut,
-            "at": w.s.at, "drawing": w.drawing, "settings": w.settings, "versions": w.versions,
+            "at": w.s.at, "drawing": w.drawing, "settings": w.settings, "versions": *w.versions,
+            "board": {"text": w.board, "at": w.s.board_at, "versions": *w.boards},
             "changed": w.s.changed, "dirty": w.unsaved(), "chats": w.s.chats.len(), "era": d.era});
         for (k, x) in more.as_object().into_iter().flatten() {
             v[k] = x.clone();
@@ -483,6 +486,7 @@ impl App {
         d.work = Some(w);
         d.era += 1;
         drop(d);
+        self.hand_circuit();
         std::thread::spawn(move || desk::tidy(&root, &here));
         self.told(more)
     }
@@ -552,6 +556,7 @@ impl App {
                 d.served.clear();
                 d.era += 1;
                 drop(d);
+                self.hand_circuit();
                 return self.told(json!({"notes": notes, "again": true}));
             }
             if let Some(id) = desk::of_file(&root, &path) {
@@ -608,11 +613,16 @@ impl App {
                 || all.get("model.rhai").is_some_and(|b| b == s.as_bytes())
                 || w.versions.iter().any(|v| v.script == s)
         };
-        if w.unsaved() && (!known(&w.s.script) || (drawn(&w.drawing) && w.drawing != doc)) {
+        // A script file says nothing of a circuit, so that one stays where it is.
+        let wired = all.get("board.json").map_or(&[][..], Vec::as_slice);
+        let other = is_project(path) && !w.board.is_empty() && w.board.as_bytes() != wired;
+        if w.unsaved() && (!known(&w.s.script) || (drawn(&w.drawing) && w.drawing != doc) || other)
+        {
             let name = format!("{} (not saved)", w.s.name);
             let mut other = Work::fresh(&self.root(), &name, &w.s.script)?;
             other.draw(w.drawing.clone())?;
             other.set(w.settings.clone())?;
+            other.wire(w.board.clone(), "")?;
             // It counts as changed from the start, so nothing tidies it away.
             other.s.first.clear();
             (other.s.cut, other.s.closed) = (w.s.cut, true);
@@ -647,6 +657,11 @@ impl App {
                 .into();
             w.draw(entry(&all, "drawing.json"))?;
             w.set(entry(&all, "settings.json"))?;
+            let at = about["board_at"].as_str().filter(|i| plain(i));
+            w.wire(
+                String::from_utf8_lossy(wired).into_owned(),
+                at.unwrap_or(""),
+            )?;
             w.tests.clear();
             for (kind, t) in entry(&all, "tests.json").as_object().into_iter().flatten() {
                 let bins = t["bins"].as_array().into_iter().flatten();
@@ -657,19 +672,26 @@ impl App {
                 w.test(kind, t.clone(), &bins)?;
             }
             for (n, b) in &all {
-                let Some(id) = inside(n, "versions/", ".json") else {
+                let circuit = inside(n, "boards/", ".json");
+                let Some(id) = circuit.or_else(|| inside(n, "versions/", ".json")) else {
                     continue;
                 };
                 match serde_json::from_slice::<Version>(b) {
                     Ok(v) if v.id == id && plain(id) => {
                         let png = all.get(&format!("versions/{id}.png"));
-                        w.bring(v, png.map(Vec::as_slice))?;
+                        let png = png.filter(|_| circuit.is_none());
+                        let line = w.line(circuit.is_some()).0;
+                        line.bring(v, png.map(Vec::as_slice))?;
                     }
                     _ => lost.push(n.clone()),
                 }
             }
-            w.versions.sort_by(|a, b| (a.at, &a.id).cmp(&(b.at, &b.id)));
-            w.thin();
+            for board in [false, true] {
+                let at = w.line(board).1.to_string();
+                let line = w.line(board).0;
+                line.sort();
+                line.thin(&at);
+            }
             for (n, b) in &all {
                 if let Some(f) = n.strip_prefix("files/")
                     && !files::bring(&self.dir, f, b)
@@ -746,12 +768,15 @@ impl App {
         let d = lock(&self.desk);
         let w = d.work.as_ref().ok_or("Nothing is open.")?;
         let (mut all, mut notes) = (Entries::new(), Vec::new());
-        let about = json!({"format": pack::FORMAT, "version": env!("CARGO_PKG_VERSION"), "app": "Tessel",
+        let about = json!({"format": pack::format(!w.board.is_empty()), "board_at": if share { "" } else { &w.s.board_at }, "version": env!("CARGO_PKG_VERSION"), "app": "Tessel",
             "saved": now(), "at": if share { "" } else { &w.s.at }, "cut": w.s.cut});
         all.insert("tessel.json".into(), about.to_string().into_bytes());
         all.insert("model.rhai".into(), w.s.script.clone().into_bytes());
         if drawn(&w.drawing) {
             all.insert("drawing.json".into(), w.drawing.to_string().into_bytes());
+        }
+        if !w.board.is_empty() {
+            all.insert("board.json".into(), w.board.clone().into_bytes());
         }
         if w.settings.is_object() {
             all.insert("settings.json".into(), w.settings.to_string().into_bytes());
@@ -773,7 +798,11 @@ impl App {
         }
         let mut names = files::named(&w.s.script);
         if !share {
-            for v in &w.versions {
+            for v in w.boards.iter() {
+                let b = serde_json::to_vec(v).map_err(|e| e.to_string())?;
+                all.insert(format!("boards/{}.json", v.id), b);
+            }
+            for v in w.versions.iter() {
                 let b = serde_json::to_vec(v).map_err(|e| e.to_string())?;
                 all.insert(format!("versions/{}.json", v.id), b);
                 if let Some(p) = w.picture(&v.id) {
@@ -875,6 +904,13 @@ impl App {
             let src: String = arg(a, "script")?;
             disk::write(&path, src.as_bytes())?;
             state = files::saved(&path, &src).err();
+            if lock(&self.desk)
+                .work
+                .as_ref()
+                .is_some_and(|w| !w.board.is_empty())
+            {
+                notes.push("This kind of file holds the script only, not the circuit. Save as a project (.tessel) to keep both together.".into());
+            }
         }
         notes.extend(state);
         disk::sweep(path.parent().unwrap_or(Path::new(".")));
@@ -1030,6 +1066,23 @@ impl App {
         Ok(out)
     }
 
+    // ---- The circuit ----
+
+    /// The circuit and board of the project that is open.
+    pub fn circuit(&self) -> Result<crate::board::Design, String> {
+        let d = lock(&self.desk);
+        let text = d.work.as_ref().map_or("", |w| w.board.as_str());
+        if text.is_empty() {
+            return Err("This project has no circuit yet.".into());
+        }
+        serde_json::from_str(text).map_err(|e| format!("The circuit could not be read: {e}."))
+    }
+    /// Told whenever the circuit on show is another one, for a model script that places the board.
+    /// Never while the desk is held: it takes a look at it.
+    fn hand_circuit(&self) {
+        crate::board::physical::hand(self.circuit().ok().map(Arc::new));
+    }
+
     // ---- When something goes wrong ----
 
     /// What a person may want to send along with a problem. They read it
@@ -1084,6 +1137,7 @@ impl App {
             // Said about work that was put away since.
             w.map_or(Ok(()), f).map(|_| Value::Null)
         };
+        let board = a["board"] == true;
         match name {
             "work_start" => self.start_work(),
             "work_keep" => self.keep_work(a),
@@ -1119,15 +1173,28 @@ impl App {
                     std::fs::read(p).ok().map(|b| crate::project::base64(&b))
                 ))
             }
+            // The circuit and its board, as text. "board": true below speaks of
+            // its versions instead of the script's.
+            "work_board" => {
+                let (text, at): (String, String) = (arg(a, "text")?, arg(a, "at")?);
+                desk(&|w| w.wire(text.clone(), &at))?;
+                self.hand_circuit();
+                let d = lock(&self.desk);
+                Ok(json!({"dirty": d.work.as_ref().is_some_and(Work::unsaved)}))
+            }
             "work_version" => {
                 let v: Version = arg(a, "version")?;
-                desk(&|w| w.add(v.clone()))
+                desk(&|w| {
+                    let (line, at) = w.line(board);
+                    let at = at.to_string();
+                    line.add(v.clone(), &at)
+                })
             }
             "work_name" => {
                 let (id, name, note): (String, String, String) =
                     (id()?, arg(a, "name")?, arg(a, "note")?);
                 desk(&|w| {
-                    w.change(&id, |v| {
+                    w.line(board).0.change(&id, |v| {
                         v.name = name.trim().chars().take(120).collect();
                         v.note = note.trim().chars().take(4000).collect();
                     })?;
@@ -1141,7 +1208,11 @@ impl App {
             }
             "work_lose" => {
                 let id = id()?;
-                desk(&|w| w.lose(&id))
+                desk(&|w| {
+                    let (line, at) = w.line(board);
+                    let at = at.to_string();
+                    line.lose(&id, &at)
+                })
             }
             "work_compare" => self.compare(a),
             "work_report" => Ok(json!(self.report())),

@@ -11,6 +11,9 @@ use std::sync::atomic::{AtomicU32, Ordering};
 /// and past this many bytes. Named ones stay until a person deletes them.
 pub const MOST_VERSIONS: usize = 300;
 pub const MOST_BYTES: usize = 40_000_000;
+/// A circuit is written whole for each version, so fewer are kept.
+pub const MOST_BOARDS: usize = 100;
+pub const MOST_BOARD_BYTES: usize = 15_000_000;
 const DAY: u64 = 24 * 3600 * 1000;
 /// How long deleted work can be brought back, and how long the folder of a
 /// file that was saved stays after its last use.
@@ -69,13 +72,35 @@ pub struct Session {
     pub dropped: u64,
     pub chats: Vec<String>,
     pub searches: Vec<String>,
+    /// The version of the circuit on show.
+    pub board_at: String,
+}
+
+/// Versions of one thing, each in a file of its own: the script's, and those
+/// of the circuit, which go back and forth by themselves.
+pub struct Line {
+    dir: PathBuf,
+    list: Vec<Version>,
+    most: usize,
+    bytes: usize,
+}
+impl std::ops::Deref for Line {
+    type Target = Vec<Version>;
+    fn deref(&self) -> &Vec<Version> {
+        &self.list
+    }
 }
 
 pub struct Work {
     pub id: String,
     pub home: PathBuf,
     pub s: Session,
-    pub versions: Vec<Version>,
+    pub versions: Line,
+    /// The circuit and its board as text, or empty. It is kept as it came, so
+    /// that one that cannot be read is not lost either.
+    pub board: String,
+    /// Every version of it, with that text as its script.
+    pub boards: Line,
     pub drawing: Value,
     pub settings: Value,
     /// Finished tests by kind: what was asked, the answer, the model it is of.
@@ -153,7 +178,9 @@ impl Work {
         let id = new_id();
         let home = root.join(&id);
         let bad = |e: std::io::Error| format!("Could not keep your work: {}.", disk::why(&e));
-        std::fs::create_dir_all(home.join("versions")).map_err(bad)?;
+        std::fs::create_dir_all(&home).map_err(bad)?;
+        let (versions, boards) = (Line::of_script(&home), Line::of_board(&home));
+        std::fs::create_dir_all(&versions.dir).map_err(bad)?;
         let lock = soon(&home).map_err(bad)?;
         let mut w = Work {
             id,
@@ -165,7 +192,9 @@ impl Work {
                 changed: now(),
                 ..Default::default()
             },
-            versions: Vec::new(),
+            versions,
+            board: String::new(),
+            boards,
             drawing: Value::Null,
             settings: Value::Null,
             tests: Map::new(),
@@ -194,16 +223,10 @@ impl Work {
             return Ok(None);
         };
         disk::sweep(&home);
-        let _ = std::fs::create_dir_all(home.join("versions"));
-        let mut versions: Vec<Version> = std::fs::read_dir(home.join("versions"))
-            .into_iter()
-            .flatten()
-            .flatten()
-            .filter(|f| f.path().extension().is_some_and(|e| e == "json"))
-            .filter_map(|f| json_at::<Version>(&f.path()))
-            .filter(|v| plain(&v.id))
-            .collect();
-        versions.sort_by(|a, b| (a.at, &a.id).cmp(&(b.at, &b.id)));
+        let (mut versions, mut boards) = (Line::of_script(&home), Line::of_board(&home));
+        let _ = std::fs::create_dir_all(&versions.dir);
+        versions.read();
+        boards.read();
         // The disk lost the session itself: the last version is the next best.
         let s = json_at::<Session>(&home.join("session.json")).or_else(|| {
             let v = versions.last()?;
@@ -220,6 +243,11 @@ impl Work {
             id: id.into(),
             s: s.ok_or("That work could not be read.")?,
             versions,
+            // Not looked into here: what is in it, the window can say.
+            board: std::fs::read(home.join("board.json"))
+                .map(|b| String::from_utf8_lossy(&b).into_owned())
+                .unwrap_or_default(),
+            boards,
             drawing: json_at(&home.join("drawing.json")).unwrap_or_default(),
             settings: json_at(&home.join("settings.json")).unwrap_or_default(),
             tests: json_at(&home.join("tests.json")).unwrap_or_default(),
@@ -237,6 +265,7 @@ impl Work {
             self.part("drawing.json", &self.drawing)?;
             self.part("settings.json", &self.settings)?;
             self.part("tests.json", &Value::Object(self.tests.clone()))?;
+            self.put_board()?;
         }
         disk::write(&self.home.join("session.json"), &b)?;
         self.due = false;
@@ -255,6 +284,27 @@ impl Work {
             self.keep()?;
         }
         Ok(())
+    }
+    fn put_board(&self) -> Result<(), String> {
+        let to = self.home.join("board.json");
+        if self.board.is_empty() && !to.exists() {
+            return Ok(());
+        }
+        disk::write(&to, self.board.as_bytes())
+    }
+    /// The circuit as it is now, and which of its versions that is.
+    pub fn wire(&mut self, text: String, at: &str) -> Result<(), String> {
+        if text != self.board {
+            self.board = text;
+            self.s.changed = now();
+            let done = self.put_board();
+            self.due |= done.is_err();
+            done?;
+        } else if !self.due && at == self.s.board_at {
+            return Ok(());
+        }
+        self.s.board_at = at.into();
+        self.keep()
     }
     pub fn set(&mut self, settings: Value) -> Result<(), String> {
         if settings.is_object() && settings != self.settings {
@@ -308,11 +358,14 @@ impl Work {
             if drawn(&self.drawing) {
                 all += &self.drawing.to_string();
             }
+            if !self.board.is_empty() {
+                all += &format!("\nboard {}", self.board);
+            }
             for (k, t) in &self.tests {
                 all += &format!("\n{k} {} {}", t["at"], t["of"]);
             }
             let own = |v: &&Version| !v.name.is_empty() || !v.note.is_empty();
-            for v in self.versions.iter().filter(own) {
+            for v in self.versions.iter().chain(self.boards.iter()).filter(own) {
                 all += &format!("\n{} {:?} {:?}", v.id, v.name, v.note);
             }
         }
@@ -352,103 +405,24 @@ impl Work {
 
     // ---- Versions ----
 
-    fn store(&self, v: &Version) -> Result<(), String> {
-        let b = serde_json::to_vec(v).map_err(|e| e.to_string())?;
-        disk::write(
-            &self.home.join("versions").join(format!("{}.json", v.id)),
-            &b,
-        )
-    }
     pub fn picture(&self, id: &str) -> Option<Vec<u8>> {
         plain(id)
             .then(|| std::fs::read(self.home.join("versions").join(format!("{id}.png"))).ok())?
-    }
-
-    /// Versions out of a project file, where they still are.
-    /// A name or a note given here stays when the file has none.
-    pub fn bring(&mut self, mut v: Version, picture: Option<&[u8]>) -> Result<(), String> {
-        if let Some(o) = self.versions.iter().find(|o| o.id == v.id) {
-            for (new, old) in [(&mut v.name, &o.name), (&mut v.note, &o.note)] {
-                if new.is_empty() {
-                    new.clone_from(old);
-                }
-            }
-        }
-        let at = |end: &str| self.home.join("versions").join(format!("{}.{end}", v.id));
-        let b = serde_json::to_vec(&v).map_err(|e| e.to_string())?;
-        disk::quick(&at("json"), &b)?;
-        if let Some(p) = picture {
-            disk::quick(&at("png"), p)?;
-        }
-        match self.versions.iter_mut().find(|o| o.id == v.id) {
-            Some(o) => *o = v,
-            None => self.versions.push(v),
-        }
-        Ok(())
-    }
-
-    /// Adds a version, or writes over the one of the same id.
-    pub fn add(&mut self, v: Version) -> Result<(), String> {
-        if !plain(&v.id) {
-            return Err("That version has no proper name.".into());
-        }
-        self.store(&v)?;
-        match self.versions.iter_mut().find(|o| o.id == v.id) {
-            Some(o) => *o = v,
-            None => self.versions.push(v),
-        }
-        self.thin();
-        Ok(())
-    }
-    pub fn change(&mut self, id: &str, f: impl FnOnce(&mut Version)) -> Result<(), String> {
-        let v = self.versions.iter_mut().find(|v| v.id == id);
-        let v = v.ok_or("That version is gone.")?;
-        f(v);
-        let v = v.clone();
-        self.store(&v)
     }
     pub fn show(&mut self, id: &str, png: &[u8]) -> Result<(), String> {
         let webp = png.starts_with(b"RIFF") && png.get(8..12) == Some(b"WEBP");
         if !png.starts_with(b"\x89PNG") && !webp || png.len() > 2_000_000 {
             return Err("That is not a picture.".into());
         }
-        self.change(id, |v| v.picture = true)?;
+        self.versions.change(id, |v| v.picture = true)?;
         disk::write(&self.home.join("versions").join(format!("{id}.png")), png)
     }
-    /// Takes a version out. Those made from it now come from the one before.
-    pub fn lose(&mut self, id: &str) -> Result<(), String> {
-        if id == self.s.at {
-            return Err("That version is on show. Go to another one first.".into());
-        }
-        let i = self.versions.iter().position(|v| v.id == id);
-        let old = self.versions.remove(i.ok_or("That version is gone.")?);
-        let mut turned = Vec::new();
-        for v in self.versions.iter_mut().filter(|v| v.parent == id) {
-            v.parent = old.parent.clone();
-            turned.push(v.clone());
-        }
-        // The children first: a crash here leaves one version too many, not a gap.
-        turned.iter().try_for_each(|v| self.store(v))?;
-        for end in ["json", "png"] {
-            let _ = std::fs::remove_file(self.home.join("versions").join(format!("{id}.{end}")));
-        }
-        Ok(())
-    }
-    pub fn thin(&mut self) {
-        loop {
-            let own = |v: &&Version| v.name.is_empty() && v.note.is_empty() && v.id != self.s.at;
-            let free = self.versions.iter().filter(own).count();
-            let bytes: usize = self.versions.iter().map(|v| v.script.len() + 12_000).sum();
-            // The newest twenty stay whatever they weigh.
-            if free <= 20 || (free <= MOST_VERSIONS && bytes <= MOST_BYTES) {
-                return;
-            }
-            let Some(id) = self.versions.iter().find(own).map(|v| v.id.clone()) else {
-                return;
-            };
-            if self.lose(&id).is_err() {
-                return;
-            }
+    /// The script's versions, or the circuit's, and the one of them on show.
+    pub fn line(&mut self, board: bool) -> (&mut Line, &str) {
+        if board {
+            (&mut self.boards, &self.s.board_at)
+        } else {
+            (&mut self.versions, &self.s.at)
         }
     }
 
@@ -457,6 +431,125 @@ impl Work {
         json!({"id": self.id, "name": self.s.name, "changed": self.s.changed, "dropped": self.s.dropped,
             "path": self.s.path, "lines": self.s.script.lines().count(),
             "picture": self.versions.iter().rev().find(|v| v.picture).map(|v| &v.id)})
+    }
+}
+
+impl Line {
+    fn of_script(home: &Path) -> Line {
+        Line::new(home.join("versions"), MOST_VERSIONS, MOST_BYTES)
+    }
+    fn of_board(home: &Path) -> Line {
+        Line::new(home.join("boards"), MOST_BOARDS, MOST_BOARD_BYTES)
+    }
+    fn new(dir: PathBuf, most: usize, bytes: usize) -> Line {
+        Line {
+            dir,
+            list: Vec::new(),
+            most,
+            bytes,
+        }
+    }
+    fn read(&mut self) {
+        self.list = std::fs::read_dir(&self.dir)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter(|f| f.path().extension().is_some_and(|e| e == "json"))
+            .filter_map(|f| json_at::<Version>(&f.path()))
+            .filter(|v| plain(&v.id))
+            .collect();
+        self.sort();
+    }
+    pub fn sort(&mut self) {
+        self.list.sort_by(|a, b| (a.at, &a.id).cmp(&(b.at, &b.id)));
+    }
+    fn file(&self, id: &str, end: &str) -> PathBuf {
+        self.dir.join(format!("{id}.{end}"))
+    }
+    fn store(&self, v: &Version) -> Result<(), String> {
+        let b = serde_json::to_vec(v).map_err(|e| e.to_string())?;
+        let _ = std::fs::create_dir_all(&self.dir);
+        disk::write(&self.file(&v.id, "json"), &b)
+    }
+    fn put(&mut self, v: Version) {
+        match self.list.iter_mut().find(|o| o.id == v.id) {
+            Some(o) => *o = v,
+            None => self.list.push(v),
+        }
+    }
+
+    /// Versions out of a project file, where they still are.
+    /// A name or a note given here stays when the file has none.
+    pub fn bring(&mut self, mut v: Version, picture: Option<&[u8]>) -> Result<(), String> {
+        if let Some(o) = self.list.iter().find(|o| o.id == v.id) {
+            for (new, old) in [(&mut v.name, &o.name), (&mut v.note, &o.note)] {
+                if new.is_empty() {
+                    new.clone_from(old);
+                }
+            }
+        }
+        let b = serde_json::to_vec(&v).map_err(|e| e.to_string())?;
+        let _ = std::fs::create_dir_all(&self.dir);
+        disk::quick(&self.file(&v.id, "json"), &b)?;
+        if let Some(p) = picture {
+            disk::quick(&self.file(&v.id, "png"), p)?;
+        }
+        self.put(v);
+        Ok(())
+    }
+
+    /// Adds a version, or writes over the one of the same id. `at` is the one on show.
+    pub fn add(&mut self, v: Version, at: &str) -> Result<(), String> {
+        if !plain(&v.id) {
+            return Err("That version has no proper name.".into());
+        }
+        self.store(&v)?;
+        self.put(v);
+        self.thin(at);
+        Ok(())
+    }
+    pub fn change(&mut self, id: &str, f: impl FnOnce(&mut Version)) -> Result<(), String> {
+        let v = self.list.iter_mut().find(|v| v.id == id);
+        let v = v.ok_or("That version is gone.")?;
+        f(v);
+        let v = v.clone();
+        self.store(&v)
+    }
+    /// Takes a version out. Those made from it now come from the one before.
+    pub fn lose(&mut self, id: &str, at: &str) -> Result<(), String> {
+        if id == at {
+            return Err("That version is on show. Go to another one first.".into());
+        }
+        let i = self.list.iter().position(|v| v.id == id);
+        let old = self.list.remove(i.ok_or("That version is gone.")?);
+        let mut turned = Vec::new();
+        for v in self.list.iter_mut().filter(|v| v.parent == id) {
+            v.parent = old.parent.clone();
+            turned.push(v.clone());
+        }
+        // The children first: a crash here leaves one version too many, not a gap.
+        turned.iter().try_for_each(|v| self.store(v))?;
+        for end in ["json", "png"] {
+            let _ = std::fs::remove_file(self.file(id, end));
+        }
+        Ok(())
+    }
+    pub fn thin(&mut self, at: &str) {
+        loop {
+            let own = |v: &&Version| v.name.is_empty() && v.note.is_empty() && v.id != at;
+            let free = self.list.iter().filter(own).count();
+            let bytes: usize = self.list.iter().map(|v| v.script.len() + 12_000).sum();
+            // The newest twenty stay whatever they weigh.
+            if free <= 20 || (free <= self.most && bytes <= self.bytes) {
+                return;
+            }
+            let Some(id) = self.list.iter().find(own).map(|v| v.id.clone()) else {
+                return;
+            };
+            if self.lose(&id, at).is_err() {
+                return;
+            }
+        }
     }
 }
 
@@ -511,7 +604,9 @@ pub fn tidy(root: &Path, here: &str) {
         let age = now().saturating_sub(w.s.changed.max(w.s.opened));
         let there = w.s.path.as_ref().is_some_and(|p| p.exists());
         let gone = w.s.dropped > 0 && now().saturating_sub(w.s.dropped) > TRASH;
-        if gone || w.untouched() || (there && age > IDLE && !w.unsaved()) {
+        // A script file has no room for a circuit: this folder is all there is of it.
+        let only = w.is_script() && !w.board.is_empty();
+        if gone || w.untouched() || (there && age > IDLE && !w.unsaved() && !only) {
             drop_home(w);
         }
     }

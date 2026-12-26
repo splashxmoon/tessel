@@ -774,3 +774,94 @@ fn going_back_to_the_file_takes_nothing_away() {
     assert_eq!(other["drawing"], doc);
     assert_eq!(other["script"], "box(1, 1, 1)");
 }
+
+/// Draws a circuit, as the window sends it.
+fn wire(a: &Arc<App>, id: &Value, text: &str, at: &str) -> Value {
+    call(a, "work_board", json!({"id": id, "text": text, "at": at}))
+}
+const LAMP: &str = r#"{"name":"Lamp","parts":[{"id":1,"name":"R1","kind":"resistor","later":7}]}"#;
+
+#[test]
+fn a_circuit_is_kept_beside_the_script_and_goes_into_the_file() {
+    let dir = scratch("circuit");
+    let (a, file) = (app(&dir.join("one")), dir.join("lamp.tessel"));
+    let w = start(&a);
+    assert_eq!(w["board"]["text"], "", "a project without one");
+    assert!(a.circuit().is_err());
+    // Without a circuit older versions of Tessel open the file as before.
+    save(&a, &w["id"], "box(1, 1, 1)", &file);
+    let was = std::fs::read(&file).unwrap();
+
+    assert_eq!(wire(&a, &w["id"], LAMP, "b1")["dirty"], true);
+    assert_eq!(a.circuit().unwrap().parts[0].name, "R1");
+    let mut v = version("b1", "", 5, LAMP);
+    v["name"] = json!("First light");
+    call(
+        &a,
+        "work_version",
+        json!({"id": w["id"], "version": v, "board": true}),
+    );
+    // Closed without a word, and started again.
+    drop(a);
+    let a = app(&dir.join("one"));
+    let again = start(&a);
+    assert_eq!(again["id"], w["id"]);
+    assert_eq!(
+        (&again["board"]["text"], &again["board"]["at"]),
+        (&json!(LAMP), &json!("b1"))
+    );
+    assert_eq!(again["dirty"], true);
+
+    assert_eq!(
+        save(&a, &w["id"], "box(1, 1, 1)", &file)["notes"],
+        json!([])
+    );
+    assert_ne!(std::fs::read(&file).unwrap(), was);
+    // On another computer it is all there, letter for letter: what a newer
+    // Tessel wrote into it too.
+    let b = app(&dir.join("two"));
+    start(&b);
+    let w = open(&b, &file, "");
+    assert_eq!(w["board"]["text"], LAMP);
+    assert_eq!(w["board"]["versions"][0]["name"], "First light");
+    assert_eq!(w["dirty"], false);
+    // Other work, other circuit.
+    let w = call(
+        &b,
+        "work_new",
+        json!({"name": "x", "script": "box(2, 2, 2)"}),
+    );
+    assert_eq!(w["board"]["text"], "");
+    assert!(b.circuit().is_err());
+}
+
+#[test]
+fn a_circuit_that_cannot_be_read_is_still_there() {
+    let dir = scratch("odd-circuit");
+    let (a, file) = (app(&dir.join("one")), dir.join("odd.tessel"));
+    let w = start(&a);
+    let odd = "{\"parts\": [oh no";
+    wire(&a, &w["id"], odd, "");
+    assert!(a.circuit().unwrap_err().contains("could not be read"));
+    save(&a, &w["id"], "box(1, 1, 1)", &file);
+    let b = app(&dir.join("two"));
+    start(&b);
+    assert_eq!(open(&b, &file, "")["board"]["text"], odd);
+}
+
+#[test]
+fn a_script_file_says_that_the_circuit_is_not_in_it() {
+    let dir = scratch("script-circuit");
+    let (a, file) = (app(&dir.join("one")), dir.join("plain.rhai"));
+    let w = start(&a);
+    wire(&a, &w["id"], LAMP, "");
+    let r = save(&a, &w["id"], "box(1, 1, 1)", &file);
+    assert!(r["notes"].to_string().contains("circuit"), "{r}");
+    // It stays with the app, and is there when the file is opened again.
+    call(
+        &a,
+        "work_new",
+        json!({"name": "x", "script": "box(2, 2, 2)"}),
+    );
+    assert_eq!(open(&a, &file, "")["board"]["text"], LAMP);
+}

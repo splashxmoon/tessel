@@ -1,0 +1,30 @@
+name 5 V regulator board
+board 44 x 28 round 2
+holes 3.2 at 3.5,3.5 40.5,3.5 40.5,24.5 3.5,24.5
+rules clearance 0.2 track 0.25 edge 0.5
+class power track 1.2 amps 0.8
+J1 connector_2 "7 to 12 V in" "Header 1x2" sim.source="1 2 V 9"
+D1 schottky SS14 SMA
+U1 regulator_gov AMS1117-5.0 SOT-223
+C1 capacitor "10u 25V" 1206
+C2 capacitor "22u 10V" 1206
+C3 capacitor 100n 0805
+R1 resistor 1k 0805
+D2 led green "LED 0805"
+J2 connector_2 "5 V out" "Header 1x2"
+net INPUT class power: J1.1 D1.2
+net VIN class power: D1.1 U1.3 C1.1
+net 5V class power: U1.2 C2.1 C3.1 R1.1 J2.1
+net GND class power: J1.2 J2.2 U1.1 C1.2 C2.2 C3.2 D2.1
+net LED: R1.2 D2.2
+place J1 3.5,14 turn 270
+place D1 10,19
+place C1 14,10 turn 90
+place U1 21.5,15
+place C2 29.5,10 turn 90
+place C3 33,10 turn 90
+place R1 32,20
+place D2 32,23.5
+place J2 40.5,14 turn 270
+fill GND back
+fill GND front

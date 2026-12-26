@@ -164,6 +164,7 @@ fn run() -> Result<(), String> {
                 level: agent::Level::Do,
                 offer: None,
                 drawing: None,
+                circuit: None,
                 history: &[],
                 files: &[],
                 web: flag("--web"),
@@ -180,6 +181,7 @@ fn run() -> Result<(), String> {
                 agent::Event::StepDone(_, ok, s, d) => {
                     eprintln!("{} {}", if ok { "✓" } else { "✗" }, if ok { s } else { d })
                 }
+                agent::Event::Circuit(_) => {}
                 agent::Event::Script(s) => *last.borrow_mut() = Some(s),
             });
             if let Some(s) = last.take() {

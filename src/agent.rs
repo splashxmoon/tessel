@@ -3,6 +3,7 @@
 //! API key to store. An agent can only answer with text: Tessel builds the
 //! model, checks it, and shows the agent the result, until it is right.
 use crate::attach::{self, Attachment};
+use crate::board::said::{kinds, parts};
 use crate::goals::{self, Goal, Standing, Verdict};
 use crate::script::LANGUAGE;
 use crate::skills::Skill;
@@ -151,6 +152,8 @@ pub enum Event {
     Live(&'static str, String),
     /// A new working model for the person to see.
     Script(String),
+    /// A new circuit for the person to see: the whole design, as JSON.
+    Circuit(String),
 }
 
 /// What the app lets an agent do.
@@ -183,6 +186,19 @@ pub trait Workshop: Sync {
     /// Run commands in the drawing window; also saves a picture of it.
     fn draw(&self, _commands: &str, _picture: &Path) -> Result<String, String> {
         Err("There is no drawing window here.".into())
+    }
+    /// Put lines into the circuit, check it and lay it out; also saves a
+    /// picture. Gives the design as JSON, what to tell, and whether there is a picture.
+    fn wire(&self, _lines: &str, _picture: &Path) -> Result<(String, String, bool), String> {
+        Err("There is no circuit here.".into())
+    }
+    /// Simulate the circuit, as asked for in JSON.
+    fn measure(&self, _ask: &str) -> Result<String, String> {
+        Err("There is no circuit here.".into())
+    }
+    /// What the person must be told of the circuit, when this does not say it.
+    fn caution(&self, _said: &str) -> Option<&'static str> {
+        None
     }
     /// What a shop would say of the last built model, as asked for in JSON.
     fn making(&self, _ask: &str) -> Result<String, String> {
@@ -258,6 +274,9 @@ pub struct Job<'a> {
     pub offer: Option<&'a str>,
     /// The drawing in words, when the request is about a drawing.
     pub drawing: Option<&'a str>,
+    /// The circuit in lines, when the request is about one, and what it
+    /// suggested for it last that the person has not taken yet.
+    pub circuit: Option<(&'a str, &'a str)>,
     /// Earlier turns of this chat.
     pub history: &'a [(Who, String)],
     /// What the person attached, now and earlier.
@@ -626,7 +645,7 @@ fn clock(base: &str, doing: &str, secs: u64, thought: u64) -> (String, String) {
 
 /// Split an unfinished answer into its words and the block being written.
 fn writing(text: &str) -> (&str, Option<(&'static str, &str)>) {
-    for kind in ["rhai", "draft"]
+    for kind in ["rhai", "draft", "circuit", "parts", "sim"]
         .into_iter()
         .chain(TESTS.iter().map(|t| t.kind))
     {
@@ -1169,6 +1188,44 @@ fn told(w: &Attachment, path: &Path, claude: bool, pictures: &mut Vec<PathBuf>) 
     s
 }
 
+/// Circuits are written in short lines; `board::said` reads them.
+const ELECTRICIAN: &str = r#"You are the electronics engineer inside Tessel, a desktop app for CAD. You design circuits and their boards by writing short lines. Millimetres, x right, y up from the board's lower left corner, degrees turning left.
+
+How to answer. Each reply does exactly one of these:
+1. Look parts up: one sentence, then a ```parts block with plain words, one search a line (up to 8). You get kinds, pins and footprints. Do it before you use a kind you are not sure of.
+2. Change the circuit: one or two sentences, then the lines in a ```circuit block. Tessel checks the circuit, lists the parts, places what has no place, draws the copper, checks the board and shows a picture. If a line is wrong nothing is kept: send the block again, corrected.
+3. Simulate it as it is now: one sentence, then a ```sim block with JSON: {"run": "still"} for steady voltages and currents, {"run": "time", "seconds": 0.01, "nets": ["OUT"]}, {"run": "frequency", "from": 10, "to": 1e6, "source": "J1", "nets": ["OUT"]}.
+4. Finish: plain text without a block. Say what it does, the values that matter with the sum behind them, and what to check. At most six short sentences.
+
+The lines. Send ONLY what is new or different: all else stays as it is. A value of several words goes in "quotes".
+  name LED blinker
+  board 50 x 30 round 2 layers 2
+  holes 3.2 at 3.5,3.5 46.5,26.5
+  rules clearance 0.2 track 0.25 drill 0.3 via 0.6 edge 0.5
+  class power track 1 clearance 0.3 amps 2
+  R1 resistor 4.7k 0805                  a part: NAME KIND VALUE FOOTPRINT, then key=value for more, such as part=RC0805FR-074K7L
+  net VCC class power: U1.VCC C1.1 R1.2  all pins of a net, by name or number. Naming a net again replaces its pins
+  join GND: C5.2                         adds pins to a net
+  fill GND back                          copper over the whole side
+  place U1 25,15 turn 90 back            only where the place matters: connectors, holes, controls, the loop of a switching supply
+  remove R1 C3      remove net OLD      remove fill GND
+
+Good practice:
+- 100 nF from every supply pin of every chip to ground, beside it, and 10 uF or so where power comes in. The capacitors a regulator's data sheet asks for.
+- Pull-ups on I2C (4.7k), reset and open drain outputs; no input left open. A resistor for every LED: (supply - LED voltage) / current. A diode across every relay or motor coil. A fuse and protection against reversed power where a person plugs it in.
+- Ground copper on the back of every two layer board, tracks as wide as their current needs: on usual copper about 0.3 mm for 1 A and 0.8 mm for 2 A. Give power nets a class with amps.
+- Near mains keep 6 mm or more between it and all that can be touched, 3 mm between live and neutral, no ground copper beneath, and use certified isolated parts.
+- Take limits (voltage, current, heat) from data sheets, never from memory when it matters: look it up, or say that it must be looked up. A regulator burns (in - out) x current: work it out.
+
+What to be honest about:
+- Fix what the checks call WRONG, or say why it stands. A clean check is not proof that a circuit works. Say what was not done, not simulated or not checked. Never say that a board is safe, certified, ready to sell or meets a standard for interference.
+- A simulation uses simple models of parts. Say which figure is simulated, which is worked out and which is assumed.
+- If mains voltage or charging a battery is involved, say clearly in your finish that a qualified person must check the design and the finished board before it is connected.
+- Keep what the person has: names, values, places. Parts "held by the person" cannot be moved. If the request is only a question, answer it without a block."#;
+
+/// Fresh eyes on a circuit.
+const CIRCUIT_REVIEWER: &str = "You review a colleague's circuit before the board is made. You get the request, the circuit as lines, Tessel's checks and a picture. Hold it against the request, then look for what the checks cannot see: wrong pin use, missing decoupling, pull-ups, current limits or protection, parts beyond their voltage, current or heat, values that do not give what was asked, connectors in the wrong place, and mains or battery dangers not pointed out. Work a value out before you call it wrong. If all is well answer with APPROVED alone. Otherwise list at most five problems, the worst first, each with its fix in one line.";
+
 /// What the person attached, in words, with copies the agent may open.
 fn attached(job: &Job, dir: &Path, pictures: &mut Vec<PathBuf>) -> Result<String, String> {
     if job.files.is_empty() {
@@ -1194,12 +1251,28 @@ fn attached(job: &Job, dir: &Path, pictures: &mut Vec<PathBuf>) -> Result<String
 
 /// How much it may do just now, which the person chose.
 fn bounds(job: &Job) -> &'static str {
+    if job.circuit.is_some() && job.level != Level::Advise {
+        return match job.level {
+            Level::Suggest => {
+                "
+
+HOW MUCH YOU DO NOW: SUGGEST
+Your circuit is not put in the project. The person sees it as a suggestion, change by change, and keeps all, some or none of it, while they go on working. Write \"I suggest\", not \"I changed\"."
+            }
+            _ => {
+                "
+
+HOW MUCH YOU DO NOW: DO IT
+Each block that is accepted goes into the project at once. The person may be working on the same circuit meanwhile; where both changed the same thing theirs stays."
+            }
+        };
+    }
     match (job.level, job.drawing.is_some()) {
         (Level::Advise, _) => {
             "
 
 HOW MUCH YOU DO NOW: ADVISE
-The person chose advice only. You cannot change anything: Tessel does not run a ```rhai or a ```draft block now, so do not send one. Inspect and test what is there as you need, then answer in plain words: what you would change, on which part and where, from which size to which, and why. Short code inside a sentence is fine. If they want it done, say that Suggest or Do it can be chosen beside the message box."
+The person chose advice only. You cannot change anything: Tessel does not run a ```rhai, a ```draft or a ```circuit block now, so do not send one. Inspect and test what is there as you need, then answer in plain words: what you would change, on which part and where, from which size to which, and why. Short code inside a sentence is fine. If they want it done, say that Suggest or Do it can be chosen beside the message box."
         }
         (Level::Suggest, false) => {
             "
@@ -1300,7 +1373,14 @@ fn work(
     tell: &dyn Fn(Event),
     dir: &Path,
 ) -> Result<String, String> {
-    let mut system = if job.drawing.is_some() {
+    let mut system = if job.circuit.is_some() {
+        let known: String = kinds().chars().take(4000).collect();
+        if known.is_empty() {
+            ELECTRICIAN.to_string()
+        } else {
+            format!("{ELECTRICIAN}\n\nKINDS OF PARTS\n{known}")
+        }
+    } else if job.drawing.is_some() {
         DRAFTER.to_string()
     } else {
         designer()
@@ -1315,7 +1395,18 @@ fn work(
         }
         talk.push('\n');
     }
-    if let Some(d) = job.drawing {
+    if let Some((now, last)) = job.circuit {
+        talk.push_str(&if now.contains("\nnet ") || now.lines().count() > 3 {
+            format!("THE CIRCUIT NOW\n{now}\n")
+        } else {
+            "THE CIRCUIT IS EMPTY: nothing was designed yet.\n\n".into()
+        });
+        if !last.is_empty() {
+            talk.push_str(&format!(
+                "YOUR LAST SUGGESTION, WHICH THE PERSON HAS NOT TAKEN SO FAR, AS THE LINES THAT DIFFER\n{last}\nWhen the request goes on from it, send these lines again with the change. Otherwise start from the circuit as it is now.\n\n"
+            ));
+        }
+    } else if let Some(d) = job.drawing {
         talk.push_str(&format!("THE DRAWING NOW\n{d}\n\n"));
     } else if !job.script.trim().is_empty() {
         talk.push_str(&format!(
@@ -1335,12 +1426,14 @@ fn work(
     talk.push_str(&format!("REQUEST\n{}\n", job.request));
     let mut good: Option<(String, String, PathBuf)> = None; // script, report, picture
     let mut picture: Option<PathBuf> = None;
+    // The last circuit that was kept: what was said of it, and its picture.
+    let mut wired: Option<(String, Option<PathBuf>)> = None;
     let mut reviews = 0;
     let step = Cell::new(0);
     let mut gets = 0;
     // The kinds of block that change something.
     let advise = job.level == Level::Advise;
-    let changes = |kind: &str| matches!(kind, "rhai" | "draft");
+    let changes = |kind: &str| matches!(kind, "rhai" | "draft" | "circuit");
     let mut refused = 0;
     // The goals that stood before belong to the person.
     let before = std::cell::OnceCell::new();
@@ -1449,7 +1542,11 @@ fn work(
             continue;
         }
         // Not left to its goodwill: with advice only, nothing it writes is run.
-        if advise && let Some((_, said)) = fenced(&reply, "rhai").or(fenced(&reply, "draft")) {
+        if advise
+            && let Some((_, said)) = ["rhai", "draft", "circuit"]
+                .iter()
+                .find_map(|k| fenced(&reply, k))
+        {
             refused += 1;
             if refused < 3 {
                 talk.push_str(&format!("\nTESSEL\n{ADVISE_ONLY}\n"));
@@ -1460,6 +1557,73 @@ fn work(
             } else {
                 said
             });
+        }
+        if job.circuit.is_some()
+            && let Some((kind, (text, said))) = ["circuit", "parts", "sim"]
+                .iter()
+                .find_map(|k| Some((*k, fenced(&reply, k)?)))
+        {
+            if !said.is_empty() {
+                tell(Event::Say(Who::Designer, said));
+            }
+            let (name, line, status) = match kind {
+                "circuit" => ("Circuit", "Checking and laying out", "Checking the circuit"),
+                "parts" => ("Find parts", "Looking in the library", "Looking for parts"),
+                _ => (
+                    "Simulate",
+                    "Simulating the circuit",
+                    "Simulating the circuit",
+                ),
+            };
+            tell(Event::Step(step, name, line.into(), text.clone()));
+            tell(Event::Status(status.into()));
+            let file = dir.join(format!("view-{turn}.png"));
+            let r = match kind {
+                "circuit" => shop.wire(&text, &file).map(|(d, told, shown)| {
+                    tell(Event::Circuit(d));
+                    if shown {
+                        picture = Some(file.clone());
+                    }
+                    wired = Some((told.clone(), shown.then(|| file.clone())));
+                    (told, shown)
+                }),
+                "parts" => parts(&text).map(|t| (t, false)),
+                _ => shop.measure(&text).map(|t| (t, false)),
+            };
+            if job.cancel.load(Ordering::Relaxed) {
+                return Err("Stopped.".into());
+            }
+            match r {
+                Ok((told, shown)) => {
+                    let first = match kind {
+                        "circuit" => told.lines().next().unwrap_or("").to_string(),
+                        "parts" => "Found".into(),
+                        _ => "Simulated".into(),
+                    };
+                    tell(Event::StepDone(step, true, first, told.clone()));
+                    let see = if shown {
+                        look(&job.account.tool, &file)
+                    } else {
+                        String::new()
+                    };
+                    talk.push_str(&format!("\nTESSEL\n{told}\n{see}\n"));
+                }
+                Err(e) => {
+                    let first = if kind == "circuit" {
+                        "Nothing was changed"
+                    } else {
+                        "It did not work"
+                    };
+                    tell(Event::StepDone(step, false, first.into(), e.clone()));
+                    let kept = if kind == "circuit" {
+                        "Nothing in that block was kept.\n"
+                    } else {
+                        ""
+                    };
+                    talk.push_str(&format!("\nTESSEL\n{kept}{e}\n"));
+                }
+            }
+            continue;
         }
         if let (Some(_), Some((script, said))) = (job.drawing, fenced(&reply, "draft")) {
             if !said.is_empty() {
@@ -1503,6 +1667,12 @@ fn work(
             }
             continue;
         }
+        // What is asked of a model has no place in talk about a circuit.
+        let fenced = |reply: &str, kind: &str| {
+            (job.circuit.is_none())
+                .then(|| fenced(reply, kind))
+                .flatten()
+        };
         if let Some((script, said)) = fenced(&reply, "rhai") {
             if !said.is_empty() {
                 tell(Event::Say(Who::Designer, said));
@@ -1696,13 +1866,58 @@ fn work(
                 "Approved. It matches the request and should print.".into(),
             ));
         }
+        if let (true, Some((told, file)), 0, Some((now, _))) =
+            (job.review, &wired, reviews, job.circuit)
+        {
+            reviews += 1;
+            tell(Event::Status("A second agent is reviewing it".into()));
+            let lines = talk.rfind("```circuit").map_or("", |i| &talk[i..]);
+            let q = format!(
+                "{theirs}REQUEST\n{}\n\nTHE CIRCUIT BEFORE\n{now}\n\nWHAT WAS CHANGED LAST, AND ALL THAT FOLLOWED\n{lines}\n\nCHECKS\n{told}\n\n{}",
+                job.request,
+                file.as_ref()
+                    .map_or(String::new(), |f| look(&job.account.tool, f))
+            );
+            let mut seen = pictures[..given].to_vec();
+            seen.extend(file.clone());
+            let effort = lighter(job.effort);
+            let verdict = ask(
+                job,
+                effort,
+                CIRCUIT_REVIEWER,
+                &q,
+                dir,
+                &seen,
+                false,
+                &|_| {},
+            )?;
+            if !verdict.trim().starts_with("APPROVED") {
+                tell(Event::Say(Who::Reviewer, verdict.trim().to_string()));
+                talk.push_str(&format!("\nREVIEWER\n{}\nFix what is right in this, or finish and say why it is fine as it is.\n", verdict.trim()));
+                continue;
+            }
+            tell(Event::Say(
+                Who::Reviewer,
+                "Nothing wrong found in the circuit. That is a second look, not a test.".into(),
+            ));
+        }
         let mut said = reply.trim().to_string();
+        // Not left to its goodwill either: what can hurt someone is said.
+        let told = |(who, t): &(Who, String)| *who == Who::Designer && t.contains("qualified");
+        if (wired.is_some() || !job.history.iter().any(told))
+            && job.circuit.is_some()
+            && let Some(more) = shop.caution(&said)
+        {
+            said.push_str(&format!("\n\n{more}"));
+        }
         if built && let Some(more) = goals::closing(&differ(before(), &mine), &stand) {
             said.push_str(&format!("\n\n{more}"));
         }
         return Ok(said);
     }
-    Err(match (good.is_some(), job.level) {
+    Err(match (good.is_some() || wired.is_some(), job.level) {
+        (true, Level::Suggest) if wired.is_some() => "The agent used all its turns without finishing. Its last circuit is suggested below; ask it to carry on.",
+        (true, _) if wired.is_some() => "The agent used all its turns without finishing. Its last circuit is in the project; ask it to carry on.",
         (true, Level::Suggest) => "The agent used all its turns without finishing. Its last version that built is suggested below; ask it to carry on.",
         (true, _) => "The agent used all its turns without finishing. The last model that built is in the editor; ask it to carry on.",
         (false, _) => "The agent used all its turns without finishing. Ask it to carry on, or for a smaller step.",
@@ -1739,6 +1954,7 @@ mod tests {
                 level,
                 offer: None,
                 drawing,
+                circuit: None,
                 history: &[],
                 files: &[],
                 web: false,
@@ -1829,6 +2045,7 @@ mod tests {
                 level: Level::Do,
                 offer: None,
                 drawing: None,
+                circuit: None,
                 history: &[],
                 files: &files,
                 web: true,

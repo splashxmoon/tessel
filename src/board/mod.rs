@@ -14,6 +14,7 @@ pub mod fab;
 pub mod library;
 pub mod physical;
 pub mod route;
+pub mod said;
 pub mod spice;
 
 pub type P = [f64; 2];
@@ -266,6 +267,7 @@ pub fn call(a: &Value, stop: &AtomicBool) -> Result<Value, String> {
         d => serde_json::from_value(d.clone()).map_err(|e| format!("design: {e}"))?,
     };
     match a["area"].as_str().unwrap_or("") {
+        "said" => said::call(&d, a),
         "library" => library::call(&d, a, stop),
         "check" => check::call(&d, a, stop),
         "route" => route::call(&d, a, stop),

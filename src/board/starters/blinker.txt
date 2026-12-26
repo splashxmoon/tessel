@@ -1,0 +1,31 @@
+name LED blinker
+board 36 x 26 round 2
+rules clearance 0.2 track 0.25 edge 0.5
+class power track 0.5 amps 0.5
+J1 connector_2 "5 V in" "Header 1x2" sim.source="1 2 V 5"
+U1 timer_555 NE555D SOIC-8
+R1 resistor 1k 0805
+R2 resistor 68k 0805
+R3 resistor 330 0805
+C1 capacitor 10u 0805
+C2 capacitor 10n 0805
+C3 capacitor 100n 0805
+D1 led red "LED 0805"
+net VCC class power: J1.1 U1.8 U1.4 R1.1 C3.1
+net GND class power: J1.2 U1.1 C1.2 C2.2 C3.2 D1.1
+net DISCHARGE: U1.7 R1.2 R2.1
+net TIMING: U1.2 U1.6 R2.2 C1.1
+net CONTROL: U1.5 C2.1
+net OUT: U1.3 R3.1
+net LED: R3.2 D1.2
+place J1 3.5,13 turn 270
+place U1 17,13
+place C3 17,19.5
+place R1 24.5,17
+place R2 24.5,13.5
+place C1 24.5,10
+place C2 17,6.5
+place R3 9.5,7
+place D1 31.5,13.5 turn 90
+fill GND back
+text "about 1 blink a second" at 18,2 high 1

@@ -3,6 +3,7 @@
 use crate::agent::{self, Account, Event, Who, Workshop};
 use crate::arrange::{self, Body, Lay, Plan, Plate};
 use crate::attach::{self, Attachment};
+use crate::board::{Design, said};
 use crate::chats::Chats;
 use crate::files;
 use crate::goals;
@@ -146,6 +147,8 @@ struct Strain {
 struct Turn {
     level: agent::Level,
     base: String,
+    /// The circuit it started from, when it was asked about one.
+    circuit: Option<String>,
     doc: String,
     name: String,
     asked: String,
@@ -816,11 +819,11 @@ impl App {
                 .map(|_| Value::Null),
             "chat_delete" => lock(&self.chat).chats.delete(&id()?).map(|_| Value::Null),
             "chat_restore" => lock(&self.chat).chats.restore(&id()?).map(|_| Value::Null),
-            "offer" => (lock(&self.chat).chats.offer(&id()?)).map(|o| json!(o)),
+            "offer" => (lock(&self.chat).chats.offer(&id()?, a["board"] == true)).map(|o| json!(o)),
             "offer_set" => {
                 let done = serde_json::from_value(a.clone()).map_err(|e| e.to_string())?;
                 (lock(&self.chat).chats)
-                    .settle_offer(&id()?, arg(a, "rev")?, &done)
+                    .settle_offer(&id()?, arg(a, "rev")?, &done, a["board"] == true)
                     .map(|b| json!(b))
             }
             "compare" => {
@@ -1378,6 +1381,13 @@ impl App {
         let about: Option<String> = arg(a, "about").unwrap_or(None);
         let script: String = arg(a, "script")?;
         let drawing: Option<String> = arg(a, "drawing").unwrap_or(None);
+        let circuit: Option<Design> = match &a["circuit"] {
+            Value::Null => None,
+            v => Some(
+                serde_json::from_value(v.clone())
+                    .map_err(|e| format!("The circuit could not be read: {e}."))?,
+            ),
+        };
         let level: agent::Level = arg(a, "level").unwrap_or_default();
         let offer: Option<String> = arg(a, "offer").unwrap_or(None);
         let account: Account = arg(a, "account")?;
@@ -1401,7 +1411,7 @@ impl App {
             Some(what) => format!("{request}\n\n(Chosen on screen as they asked: {what}.)"),
             None => request.clone(),
         };
-        let (history, files, run) = {
+        let (history, files, run, wired) = {
             let mut c = lock(&self.chat);
             if c.running {
                 return Err("The agent is still working on the last request.".into());
@@ -1410,6 +1420,7 @@ impl App {
             c.turn = Turn {
                 level,
                 base: script.clone(),
+                circuit: circuit.as_ref().map(|d| json!(d).to_string()),
                 doc: arg(a, "doc").unwrap_or_default(),
                 name: arg(a, "name").unwrap_or_default(),
                 asked: request.lines().next().unwrap_or("").into(),
@@ -1418,6 +1429,17 @@ impl App {
             let k = c.chats.work();
             k.script = script.clone();
             let old = k.talk.clone();
+            // The circuit in words, with what it suggested and still stands.
+            let wired = circuit.as_ref().map(|d| {
+                let last = k.circuit.as_ref().filter(|o| {
+                    o.state == "open"
+                        && o.level == agent::Level::Suggest
+                        && a["doc"] == json!(o.doc)
+                });
+                let last = last.and_then(|o| serde_json::from_str::<Design>(&o.script).ok());
+                let last = last.map_or(String::new(), |l| said::news(d, &l));
+                (said::write(d), last)
+            });
             // What came with earlier messages can still be asked about.
             let mut files: Vec<_> = k
                 .files()
@@ -1448,7 +1470,7 @@ impl App {
             c.run += 1;
             c.status = "Starting".into();
             let run = c.run;
-            (old, files, run)
+            (old, files, run, wired)
         };
         let stop = renew(&self.chat_stop);
         let app = self.clone();
@@ -1466,6 +1488,7 @@ impl App {
                 material: mat,
                 cancel: &stop,
                 built: Mutex::new(shape),
+                wired: Mutex::new(circuit.unwrap_or_default()),
             };
             let job = agent::Job {
                 account: &account,
@@ -1476,6 +1499,9 @@ impl App {
                 level,
                 offer: offer.as_deref(),
                 drawing: drawing.as_deref(),
+                circuit: wired
+                    .as_ref()
+                    .map(|(now, last)| (now.as_str(), last.as_str())),
                 history: &history,
                 files: &files,
                 web,
@@ -1524,8 +1550,8 @@ impl App {
             c.clock.clear();
             let made = c.turn.made;
             let k = c.chats.work();
-            if let Some(o) = k.offer.as_mut().filter(|o| r.is_ok() && o.rev == made) {
-                o.whole = true;
+            for o in [&mut k.offer, &mut k.circuit].into_iter().flatten() {
+                o.whole |= r.is_ok() && o.rev == made;
             }
             match r {
                 Ok(text) => {
@@ -1599,7 +1625,7 @@ impl App {
                 }
                 match kind {
                     "rhai" => live.write(&body),
-                    "draft" => c.sketching = body,
+                    "draft" | "circuit" => c.sketching = body,
                     _ => {}
                 }
             }
@@ -1628,7 +1654,24 @@ impl App {
                 }
             }
             // The agent's own part refuses this already; nothing gets by here either.
-            Event::Script(_) if c.turn.level == agent::Level::Advise => {}
+            Event::Script(_) | Event::Circuit(_) if c.turn.level == agent::Level::Advise => {}
+            Event::Circuit(s) => {
+                let rev = now_ms().max(c.turn.made + 1);
+                c.turn.made = rev;
+                let t = c.turn.clone();
+                c.chats.work().circuit = Some(crate::chats::Offer {
+                    rev,
+                    base: t.circuit.unwrap_or_default(),
+                    script: s,
+                    doc: t.doc,
+                    name: t.name,
+                    level: t.level,
+                    state: "open".into(),
+                    asked: t.asked,
+                    ..Default::default()
+                });
+                let _ = c.chats.keep();
+            }
             Event::Script(s) => {
                 let rev = now_ms().max(c.turn.made + 1);
                 c.turn.made = rev;
@@ -1722,6 +1765,7 @@ impl App {
                 .unwrap_or(here.items.len());
             let from = seen.min(changing).min(here.items.len());
             json!({"level": c.turn.level, "scriptOf": c.script_of, "offer": here.offer.as_ref().map(|o| json!({"rev": o.rev, "state": o.state, "whole": o.whole})),
+                   "circuit": here.circuit.as_ref().map(|o| json!({"rev": o.rev, "state": o.state, "whole": o.whole, "level": o.level, "doc": o.doc})),
                    "running": c.running, "status": c.status, "clock": c.clock, "from": from, "items": here.items[from..],
                    "id": here.id, "title": here.name(), "work": c.chats.working(), "news": c.chats.news(),
                    "rev": c.script_rev, "script": if c.script_rev > 0 { Some(&c.script) } else { None },
@@ -2053,6 +2097,8 @@ struct Shop<'a> {
     material: String,
     cancel: &'a Arc<AtomicBool>,
     built: Mutex<Option<Arc<Model>>>,
+    /// The circuit as the agent has it so far.
+    wired: Mutex<Design>,
 }
 
 impl Shop<'_> {
@@ -2222,6 +2268,21 @@ impl Workshop for Shop<'_> {
             .map_or_else(Default::default, |m| {
                 (m.goals.clone(), self.app.goals.list(m, &self.material))
             })
+    }
+
+    fn wire(&self, lines: &str, picture: &Path) -> Result<(String, String, bool), String> {
+        let now = lock(&self.wired).clone();
+        let (d, told, shown) = said::work(&now, lines, picture, self.cancel)?;
+        let text = json!(d).to_string();
+        *lock(&self.wired) = d;
+        Ok((text, told, shown))
+    }
+    fn measure(&self, ask: &str) -> Result<String, String> {
+        let d = lock(&self.wired).clone();
+        said::simulate(&d, ask, self.cancel)
+    }
+    fn caution(&self, said: &str) -> Option<&'static str> {
+        said::caution(&lock(&self.wired), said)
     }
 
     /// The drawing lives in the window, so leave the commands there and wait.
@@ -2798,6 +2859,7 @@ mod tests {
             material: String::new(),
             cancel: &cancel,
             built: Mutex::new(None),
+            wired: Mutex::default(),
         };
         let ask = r#"{"direction": "+x", "speed": 10, "cells": 60000, "sweep": {"kind": "speed", "from": 5, "to": 40, "steps": 12}}"#;
         let said = std::thread::scope(|s| {
@@ -2823,6 +2885,7 @@ mod tests {
             material: String::new(),
             cancel: &cancel,
             built: Mutex::new(None),
+            wired: Mutex::default(),
         };
         let (idle, going) = (
             || false,
@@ -2911,6 +2974,7 @@ mod tests {
             material: String::new(),
             cancel: &cancel,
             built: Mutex::new(None),
+            wired: Mutex::default(),
         };
         for _ in 0..2 {
             let r = shop
@@ -3005,6 +3069,7 @@ mod tests {
             material: "PLA".into(),
             cancel: &cancel,
             built: Mutex::new(None),
+            wired: Mutex::default(),
         };
         for _ in 0..2 {
             let r = shop.stress(HELD_BAR).unwrap();
@@ -3047,6 +3112,7 @@ mod tests {
             material: "PLA".into(),
             cancel: &cancel,
             built: Mutex::new(None),
+            wired: Mutex::default(),
         };
         let picture = a.dir.join("view.png");
         let next =
@@ -3247,6 +3313,7 @@ mod tests {
             material: String::new(),
             cancel: &cancel,
             built: Mutex::new(None),
+            wired: Mutex::default(),
         };
         let file = std::env::temp_dir().join("tessel-test-draw.png");
         std::thread::scope(|s| {
