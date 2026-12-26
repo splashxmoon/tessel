@@ -25,7 +25,7 @@ export type Design = { name: string; parts: Part[]; nets: Net[]; sheets: Sheet[]
 
 export type PinKind = "passive" | "input" | "output" | "both" | "open_drain" | "power_in" | "power_out" | "unused";
 export type Symbol = { kind: string; label: string; prefix: string; pins: { pin: string; name: string; at: P; turn: number; does: PinKind }[]; lines: P[][]; circles: [P, number][]; footprints: string[] };
-export type Footprint = { name: string; pads: { pin: string; at: P; size: P; turn: number; round: number; drill: number; bare: boolean }[]; silk: P[][]; court: P[]; body: [number, number, number] };
+export type Footprint = { name: string; pads: { pin: string; at: P; size: P; turn: number; round: number; drill: number; /** The hole's width and height when it is oval. */ slot?: P; bare: boolean }[]; silk: P[][]; court: P[]; body: [number, number, number] };
 export type Finding = { /** Stops it from working or being made. */ bad: boolean; rule: string; says: string; parts: number[]; nets: string[]; at: P | null; layer: number | null };
 
 export const EMPTY: Design = {
