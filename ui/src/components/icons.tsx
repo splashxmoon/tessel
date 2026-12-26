@@ -6,6 +6,7 @@ const icon = (d: ReactNode) => (
 export const Icons = {
   pen: icon(<><path d="M4 20l1.200-4.800L16.500 4a2 2 0 0 1 2.800 0l.7.7a2 2 0 0 1 0 2.800L8.800 18.800z" /><path d="m14.500 6 3.500 3.500" /></>),
   cube: icon(<><path d="m12 3 8 4.5v9L12 21l-8-4.5v-9z" /><path d="m4 7.5 8 4.5 8-4.5M12 12v9" /></>),
+  circuit: icon(<><rect x="8" y="8" width="8" height="8" rx="1.500" /><path d="M10 8V4M14 8V4M10 20v-4M14 20v-4M8 10H4M8 14H4M20 10h-4M20 14h-4" /></>),
   layers: icon(<><path d="m12 4 9 4.5-9 4.5-9-4.5z" /><path d="m3 12.5 9 4.5 9-4.5M3 16.5 12 21l9-4.5" /></>),
   wind: icon(<><path d="M3 8h11a2.5 2.5 0 1 0-2.4-3.2M3 12h16a2.5 2.5 0 1 1-2.4 3.2M3 16h8a2.3 2.3 0 1 1-2.2 3" /></>),
   test: icon(<><path d="M4 19h16M4 19V5" /><path d="m7 15 3.500-4 3 2.500L19 7" /></>),

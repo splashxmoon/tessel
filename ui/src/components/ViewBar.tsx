@@ -118,8 +118,8 @@ export function LiveBar({ poll, name, items, onStop, watching, onWatch }: { /** 
   useEffect(() => { const t = setInterval(() => tick((n) => n + 1), 1000); return () => clearInterval(t); }, []);
   const c = poll.chat, step = items.findLast((i) => i.kind === "step" && i.state === "running");
   const busy = atWork(poll.sims);
-  const test = poll.flow.running ? { what: "Running the wind tunnel", at: poll.flow.progress } : poll.stress.running ? { what: "Checking the stress", at: poll.stress.progress } : busy ? { what: SIMS[busy].what, at: poll.sims[busy].progress } : null, drawing = c.kind === "draft";
-  const what = test ? test.what : c.live ? "Building" : drawing ? "Drawing" : step ? step.name! : c.status || "Working";
+  const test = poll.flow.running ? { what: "Running the wind tunnel", at: poll.flow.progress } : poll.stress.running ? { what: "Checking the stress", at: poll.stress.progress } : busy ? { what: SIMS[busy].what, at: poll.sims[busy].progress } : null, drawing = c.kind === "draft" || c.kind === "circuit";
+  const what = test ? test.what : c.live ? "Building" : drawing ? (c.kind === "draft" ? "Drawing" : "Designing the circuit") : step ? step.name! : c.status || "Working";
   const line = test ? `${Math.round(test.at * 100)}%` : c.live ? c.live.line : drawing ? c.sketching.trimEnd().split("\n").at(-1) : step?.summary;
   return (
     <div className="float live-bar" role="status">

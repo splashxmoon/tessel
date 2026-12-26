@@ -1,0 +1,23 @@
+/* Electronics: the page fills the window under the panels, and the strip with the pages lies over its top. */
+.board { position: absolute; inset: 0; }
+.board-page { position: absolute; inset: 0; }
+.board-strip { position: absolute; top: 72px; left: calc(var(--from) + 14px); right: calc(var(--to) + 14px); display: flex; justify-content: center; align-items: center; gap: var(--s-2); pointer-events: none; z-index: 1; }
+.board-strip > * { pointer-events: auto; }
+.board-middle, .board-page > .note:only-child { position: absolute; top: 124px; bottom: 24px; left: calc(var(--from) + 14px); right: calc(var(--to) + 14px); display: grid; place-items: safe center; overflow-y: auto; scrollbar-width: thin; }
+.board-start { max-width: 660px; display: flex; flex-direction: column; align-items: center; gap: var(--s-5); text-align: center; padding: var(--s-5); }
+.board-start h2 { margin: 0; font-size: var(--t-5); font-weight: 600; }
+.board-start p { margin: 0; max-width: 52ch; color: var(--aui-muted); }
+.board-start ul { list-style: none; margin: var(--s-4) 0; padding: 0; width: 100%; display: grid; grid-template-columns: repeat(auto-fit, minmax(168px, 1fr)); gap: var(--s-4); }
+.board-start li { display: grid; }
+.board-start li button { display: flex; flex-direction: column; gap: var(--s-2); padding: var(--s-6); border: 0; border-radius: var(--r-3); background: var(--panel); box-shadow: var(--lift); color: inherit; font: inherit; text-align: left; cursor: pointer; }
+.board-start li button:hover:not(:disabled) { background: var(--aui-surface); }
+.board-start li button:disabled { opacity: 0.6; cursor: default; }
+.board-start li b { font-weight: 600; }
+.board-start li span { color: var(--aui-muted); font-size: var(--t-2); line-height: 1.45; }
+.board-start .row { display: flex; flex-wrap: wrap; justify-content: center; gap: var(--s-3); }
+.board-guide { display: flex; flex-direction: column; gap: var(--s-6); }
+.board-guide h3 { margin: 0 0 var(--s-2); font-size: var(--t-3); font-weight: 600; }
+.board-guide p, .board-guide ul { margin: 0; line-height: 1.5; }
+.board-guide ul { padding-left: 18px; list-style: disc; }
+.board-guide li + li { margin-top: var(--s-2); }
+.board-guide .care { padding: var(--s-5); border-radius: var(--r-2); background: var(--warn-soft); }

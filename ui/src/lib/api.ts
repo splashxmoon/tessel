@@ -164,10 +164,12 @@ export type Poll = {
     /** The chat on show, the one the agent works in, and one with an answer not seen yet. */
     /** How much the agent may do in this run, whose model came in last, and the suggestion of the chat on show. */
     level: Level; scriptOf: string; offer: { rev: number; state: Offer["state"]; whole: boolean } | null;
+    /** The same for a circuit. */
+    circuit: { rev: number; state: Offer["state"]; whole: boolean; level: Level; doc: string } | null;
     id: string; title: string; work: { id: string; title: string } | null; news: { id: string; title: string } | null;
     running: boolean; status: string; clock?: string; from: number; items: ChatItem[]; rev: number; script: string | null; draw: { id: number; script: string } | null;
     /** The answer being written, the kind of block it is in, and a drawing's commands so far. */
-    typing: string; kind: "" | "rhai" | "draft" | "flow" | "stress" | "goals" | SimId; sketching: string;
+    typing: string; kind: "" | "rhai" | "draft" | "circuit" | "flow" | "stress" | "goals" | SimId; sketching: string;
     /** The model being written: its text, the step on show, and the number of the picture of it. */
     live: { script: string; line: string; row: number; rev: number } | null };
   printer: PrinterState;
