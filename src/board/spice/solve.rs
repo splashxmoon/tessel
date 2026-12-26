@@ -303,7 +303,7 @@ impl<'a> Solver<'a> {
                 break;
             }
             if round == 11 {
-                return Err("A switch or timer keeps clicking over, so this circuit has no still point. Run it over time instead.".into());
+                return Err("A switch or timer keeps clicking over, so this circuit has no still point. Run it over time to see it.".into());
             }
         }
         Ok(())

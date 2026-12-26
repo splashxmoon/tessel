@@ -862,3 +862,19 @@ fn too_many_swings_stay_true() {
         a["warnings"]
     );
 }
+
+#[test]
+fn a_blinker_runs_over_time_without_being_told_how() {
+    let d = json!({"area": "said", "do": "starter", "name": "LED blinker"});
+    let d = crate::board::call(&d, &AtomicBool::new(false)).unwrap();
+    let d: Design = serde_json::from_value(d).unwrap();
+    let a = ask(&d, json!({"do": "time"}));
+    let row = |v: &Value| -> Vec<f64> {
+        (v.as_array().unwrap().iter())
+            .map(|x| x.as_f64().unwrap())
+            .collect()
+    };
+    let m = super::answer::measure(&row(&a["at"]), &row(&a["volts"]["OUT"]));
+    assert!(m.hz.is_some_and(|f| (0.7..1.5).contains(&f)), "{:?}", m.hz);
+    assert!(a["notes"].to_string().contains("power off"), "{a:.300}");
+}

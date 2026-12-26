@@ -17,10 +17,13 @@ pub struct Report {
     /// Every join of the circuit is there.
     pub finished: bool,
     /// Joins the circuit needs, and those that are there.
+    #[serde(rename = "total")]
     pub joins: usize,
+    #[serde(rename = "joined")]
     pub done: usize,
     pub missing: Vec<Missing>,
     /// All the track on the board, and the vias.
+    #[serde(rename = "length")]
     pub length_mm: f64,
     pub vias: usize,
     pub stopped: bool,

@@ -304,6 +304,10 @@ fn the_calls_answer_as_agreed() {
     assert!(v["says"].is_string());
     let v = ask(json!({"area": "route", "do": "route", "design": v["design"]}));
     assert_eq!(v["report"]["finished"], true, "{}", v["report"]);
+    // The names the window reads.
+    let r = &v["report"];
+    assert_eq!(r["joined"], r["total"], "{r}");
+    assert!(r["length"].as_f64().unwrap() > 0.0 && r["vias"].is_u64() && r["missing"].is_array());
     assert_eq!(v["says"], v["report"]["says"]);
     let v = ask(json!({"area": "route", "do": "progress"}));
     assert!(v["running"].is_boolean() && v["done"].is_number() && v["says"].is_string());

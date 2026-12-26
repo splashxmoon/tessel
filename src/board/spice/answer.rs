@@ -3,6 +3,7 @@ use super::build::{self, Built, Trouble, list};
 use super::expr::value;
 use super::parts::{Kind, Shape};
 use super::solve::{Over, STOPPED, Solver, Trace};
+use super::text::Circuit;
 use crate::board::{Design, Part};
 use serde_json::{Map, Value, json};
 use std::collections::HashMap;
@@ -311,8 +312,49 @@ fn still(d: &Design, a: &Value, stop: &AtomicBool) -> Result<Found, Trouble> {
     Ok(finish(d, b, t, false, m))
 }
 
+/// How long the slowest capacitor takes to follow the resistors at it.
+fn sluggish(c: &Circuit) -> f64 {
+    let ohms = |n: usize| -> f64 {
+        (c.elems.iter())
+            .filter(|e| n != 0 && e.nodes.contains(&n))
+            .filter_map(|e| match e.kind {
+                Kind::R { ohms } if ohms < 1e8 => Some(ohms),
+                _ => None,
+            })
+            .fold(0.0, f64::max)
+    };
+    (c.elems.iter())
+        .filter_map(|e| match e.kind {
+            Kind::C { farads, .. } => Some(farads * e.nodes.iter().map(|n| ohms(*n)).sum::<f64>()),
+            _ => None,
+        })
+        .fold(0.0, f64::max)
+}
+
+/// A circuit that swings by itself has nothing to start from but the power off.
 fn time(d: &Design, a: &Value, watch: bool, stop: &AtomicBool) -> Result<Found, Trouble> {
     let cold = a["cold"] == true;
+    match over(d, a, cold, watch, stop) {
+        Err(t) if !cold && t.says.to_lowercase().contains("no still point") => {
+            let mut b = over(d, a, true, watch, stop).map_err(|_| t)?;
+            let note = "This circuit never settles, so it was started with the power off.";
+            if let Some(l) = b.value["notes"].as_array_mut() {
+                l.push(note.into());
+            }
+            b.b.notes.push(note.into());
+            Ok(b)
+        }
+        r => r,
+    }
+}
+
+fn over(
+    d: &Design,
+    a: &Value,
+    cold: bool,
+    watch: bool,
+    stop: &AtomicBool,
+) -> Result<Found, Trouble> {
     let mut b = build::build(d, celsius(a), cold)?;
     // Left out: a few swings of the slowest source that repeats.
     let slow =
@@ -327,7 +369,12 @@ fn time(d: &Design, a: &Value, watch: bool, stop: &AtomicBool) -> Result<Found, 
                 _ => None,
             })
             .fold(0.0, f64::max);
-    let seconds = num(a, "seconds").unwrap_or(if slow > 0.0 { 5.0 * slow } else { 0.01 });
+    let slow = if slow > 0.0 { slow } else { sluggish(&b.c) };
+    let seconds = num(a, "seconds").unwrap_or(if slow > 0.0 {
+        (5.0 * slow).clamp(1e-6, 60.0)
+    } else {
+        0.01
+    });
     let o = Over {
         seconds,
         step: num(a, "step").unwrap_or(0.0),

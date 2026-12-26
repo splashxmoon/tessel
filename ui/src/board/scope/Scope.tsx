@@ -28,7 +28,7 @@ const RUNS: { value: Run; label: string; hint: string; button: string; doing: st
 ];
 const MOST = 6;
 type Settings = { seconds: string; from: string; cold: boolean; gear: boolean; low: string; high: string; source: string; swept: string; start: string; end: string; points: string; log: boolean; net: string; celsius: string };
-const USUAL: Settings = { seconds: "10m", from: "0", cold: false, gear: false, low: "10", high: "1M", source: "", swept: "", start: "0", end: "5", points: "101", log: false, net: "", celsius: "27" };
+const USUAL: Settings = { seconds: "", from: "0", cold: false, gear: false, low: "10", high: "1M", source: "", swept: "", start: "0", end: "5", points: "101", log: false, net: "", celsius: "27" };
 type Kept = { a: Answer; of: string };
 /** What was found stays while another page is open. */
 const kept: Partial<Record<Run, Kept>> = {};
@@ -68,6 +68,8 @@ export function Scope({ design, change, pick, setPick, inset, side, locked, say 
   useEffect(() => { here.current = true; if (!found.still && design.parts.some(isSource)) void start("still"); return () => { here.current = false; }; }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
   const got = found[run], live = busy?.run === run ? part.a : null, a = live ?? (got && !got.a.problem ? got.a : null), problem = busy?.run === run ? undefined : got?.a.problem, old = !!got && got.of !== now && !busy;
+  /** It never stands still, which is no fault: over time it can be seen. */
+  const swings = run === "still" && /no still point/i.test(problem?.says ?? "");
   const names = design.nets.filter((n) => n.pins.length && !isGround(n.name)).map((n) => n.name);
   const chosen = shownOf(design), guess = chosen.length ? [] : guessed(names), shown: Key[] = chosen.length ? chosen : guess;
   // A curve keeps its colour for as long as it is shown.
@@ -108,7 +110,7 @@ export function Scope({ design, change, pick, setPick, inset, side, locked, say 
             <p className="note small">{about.hint}.</p>
             {run !== "still" && <Setup run={run} set={set} put={put} design={design} names={names} />}
             {problem && (
-              <Notice level="bad" action={problem.leave && !locked ? <Button size="sm" variant="secondary" onClick={() => { const next = setField(design, problem.parts, "sim.skip", "yes"); change(next, "Left parts out of the run"); void start(run, next); }}>{problem.parts.length > 1 ? "Leave them out and run" : "Leave it out and run"}</Button> : undefined}>
+              <Notice level={swings ? "warn" : "bad"} action={swings ? <Button size="sm" variant="secondary" onClick={() => { choose("time"); void start("time"); }}>Run it over time</Button> : problem.leave && !locked ? <Button size="sm" variant="secondary" onClick={() => { const next = setField(design, problem.parts, "sim.skip", "yes"); change(next, "Left parts out of the run"); void start(run, next); }}>{problem.parts.length > 1 ? "Leave them out and run" : "Leave it out and run"}</Button> : undefined}>
                 {problem.says}{problem.parts.length > 0 && <> <button className="link" onClick={() => setPick({ parts: problem.parts, nets: problem.nets })}>Show where</button></>}
               </Notice>
             )}
@@ -203,7 +205,7 @@ function Power({ l, pick, onPick }: { l: PartAnswer[]; pick: number[]; onPick: (
 }
 
 function Setup({ run, set, put, design, names }: { run: Run; set: Settings; put: (s: Partial<Settings>) => void; design: Design; names: string[] }) {
-  const field = (k: keyof Settings, label: string, unit?: string) => <TextField size="sm" label={label} suffix={unit} value={String(set[k])} onChange={(e) => put({ [k]: e.target.value })} />;
+  const field = (k: keyof Settings, label: string, unit?: string) => <TextField size="sm" label={label} suffix={unit} value={String(set[k])} placeholder={k === "seconds" ? "Worked out" : undefined} onChange={(e) => put({ [k]: e.target.value })} />;
   const sources = design.parts.filter(isSource).map((p) => p.name), values = design.parts.filter((p) => /resistor|capacitor|inductor/.test(p.kind)).map((p) => p.name);
   const swept = [...sources, ...values, "Temperature"], now = swept.includes(set.swept) ? set.swept : (swept[0] ?? "");
   const input = <Select label="The input is" size="sm" value={sources.includes(set.source) ? set.source : "*"} onChange={(v) => put({ source: v === "*" ? "" : v })} options={[{ value: "*", label: "Found by itself" }, ...sources.map((s) => ({ value: s, label: s }))]} />;
