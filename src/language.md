@@ -165,7 +165,7 @@ ENGINEERING FITS AND MATERIALS (for parts that are machined, moulded or bought, 
                         fir, oak, plywood, MDF, G10, carbon fibre, and the person's own by name. Wood and laminates have no strength test
   material_data("6061")   gives .name .density (g/cm3) .e_gpa .yield_mpa .made, for working out stiffness and strength
   calc("beam", #{ ... })   a quick sum from a textbook, to size a part before it is tested: beam bolt shaft bearing gears spring press belt
-                        oring heatsink. What is left out has a usual value; a wrong name in the map is answered with the right ones.
+                        oring heatsink, and for circuits track via impedance wire led divider filter battery regulator. What is left out has a usual value; a wrong name in the map is answered with the right ones.
                         Gives a map with each figure by name; .withheld lists those it cannot give, and why
 
 AIR (noses point to -x, the air goes to +x)

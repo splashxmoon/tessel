@@ -37,6 +37,9 @@ pub fn fill(s: &Sum, m: &Model, part: Option<usize>, printing: &str) -> Result<F
     let i = part
         .or_else(|| m.parts.iter().position(|p| !p.aid))
         .unwrap_or(0);
+    if super::ELECTRIC.contains(&s.id) {
+        return Ok(Filled::default());
+    }
     let p = m.parts.get(i).ok_or("That part is gone.")?;
     let f = inspect::facts(&Model {
         parts: vec![p.clone()],
