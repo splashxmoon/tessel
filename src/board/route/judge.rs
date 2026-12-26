@@ -2,7 +2,7 @@
 //! comes too close. It reads the finished design, not what the router meant.
 use super::geo::*;
 use super::grid::Grid;
-use crate::board::{Design, P};
+use crate::board::{Design, P, check};
 
 /// A piece of copper, or something copper must keep away from.
 #[derive(Clone, Debug)]
@@ -264,27 +264,61 @@ pub fn gaps(d: &Design, pads: &[PadOn]) -> (usize, Vec<Gap>) {
             }
         }
         poured.join(net, &items, &mut g);
-        // The nearest pads of what is left apart, one join at a time.
-        loop {
-            let mut best: Option<(f64, usize, usize)> = None;
-            for i in 0..own.len() {
-                for j in 0..i {
-                    if g.of(i) != g.of(j) {
-                        let l = far(pads[own[i]].at, pads[own[j]].at);
-                        if best.is_none_or(|b| l < b.0) {
-                            best = Some((l, j, i));
-                        }
-                    }
+        spans(net, pads, &own, |i| g.of(i), &mut out);
+    }
+    (wanted, out)
+}
+
+/// The nearest pads of what is left apart in a net, one join at a time.
+/// `group` tells what the pad at a place in `own` hangs together with.
+fn spans(
+    net: usize,
+    pads: &[PadOn],
+    own: &[usize],
+    mut group: impl FnMut(usize) -> usize,
+    out: &mut Vec<Gap>,
+) {
+    let mut of: Vec<usize> = (0..own.len()).map(&mut group).collect();
+    loop {
+        let mut best: Option<(f64, usize, usize)> = None;
+        for i in 0..own.len() {
+            for j in (0..i).filter(|&j| of[i] != of[j]) {
+                let l = far(pads[own[i]].at, pads[own[j]].at);
+                if best.is_none_or(|b| l < b.0) {
+                    best = Some((l, j, i));
                 }
             }
-            let Some((_, a, b)) = best else { break };
-            g.join(a, b);
-            out.push(Gap {
-                net,
-                a: own[a],
-                b: own[b],
-            });
         }
+        let Some((_, a, b)) = best else { return };
+        let (to, from) = (of[a], of[b]);
+        of.iter_mut().filter(|g| **g == from).for_each(|g| *g = to);
+        out.push(Gap {
+            net,
+            a: own[a],
+            b: own[b],
+        });
+    }
+}
+
+/// The same, as the board check sees it: with the copper areas really poured.
+/// It takes longer, so it has the last word but is not asked on the way.
+pub fn gaps_for_certain(d: &Design, pads: &[PadOn]) -> (usize, Vec<Gap>) {
+    let all = check::pads_on_board(d);
+    let copper = check::copper(d, &all);
+    let group = check::joined(d, &all, &copper);
+    let mut of = vec![usize::MAX; pads.len()];
+    for (c, g) in copper.iter().zip(&group) {
+        if let check::Owner::Pad(i) = c.owner {
+            of[i] = *g;
+        }
+    }
+    let (mut wanted, mut out) = (0, vec![]);
+    for net in 0..d.nets.len() {
+        let own: Vec<usize> = (0..pads.len())
+            .filter(|&i| pads[i].net == Some(net))
+            .collect();
+        wanted += own.len().saturating_sub(1);
+        spans(net, pads, &own, |i| of[own[i]], &mut out);
     }
     (wanted, out)
 }

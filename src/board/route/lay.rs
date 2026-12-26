@@ -790,7 +790,7 @@ pub fn route(d: &Design, again: bool, stop: &AtomicBool) -> Result<(Design, Repo
     let (mut t, mut v) = (ok.tracks.iter(), ok.vias.iter());
     (out.board.tracks).retain(|x| *t.next().unwrap() || x.fixed);
     (out.board.vias).retain(|x| *v.next().unwrap() || x.fixed);
-    let (joins, left) = gaps(&out, &pads);
+    let (joins, left) = gaps_for_certain(&out, &pads);
     r.joins = joins;
     r.done = joins - left.len();
     if !left.is_empty() {

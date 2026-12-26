@@ -232,14 +232,6 @@ pub struct Need {
     pub clear: f64,
 }
 
-/// Width for a current by IPC-2221, 10 degrees warmer than the air.
-fn amps_width(amps: f64, copper: f64, inner: bool) -> f64 {
-    let k = if inner { 0.024 } else { 0.048 };
-    let mil = 0.0254;
-    let area = (amps.max(0.0) / (k * 10f64.powf(0.44))).powf(1.0 / 0.725);
-    area * mil * mil / copper.max(0.001)
-}
-
 pub fn need(d: &Design, net: Option<usize>) -> Need {
     let r = &d.rules;
     let class = net.and_then(|n| r.classes.get(&d.nets[n].class));
@@ -251,7 +243,7 @@ pub fn need(d: &Design, net: Option<usize>) -> Need {
         n.clear = n.clear.max(c.clearance.unwrap_or(0.0));
         n.width = n.width.max(c.track.unwrap_or(0.0));
         if let Some(a) = c.amps {
-            let w = amps_width(a, d.board.copper, layers(d) > 2);
+            let w = check::width_for(a, d.board.copper, layers(d) < 3);
             n.width = n.width.max((w * 100.0).ceil() / 100.0);
         }
     }
@@ -273,11 +265,5 @@ mod tests {
         assert!(pad.to(&Shape::line([-3.0, 0.0], [3.0, 0.0], 0.1)) < 0.0);
         let corner = pad.to(&Shape::dot([2.0, 1.5], 0.0));
         assert!((corner - 2f64.sqrt()).abs() < 1e-12);
-    }
-
-    #[test]
-    fn a_current_asks_for_its_width() {
-        // The usual figure: 1 A on 1 oz outer copper, 10 degrees, about 0.3 mm.
-        assert!((amps_width(1.0, 0.035, false) - 0.3).abs() < 0.03);
     }
 }

@@ -77,15 +77,11 @@ fn apart(d: &Design) {
     }
 }
 
-/// What the board check says. It lives in src/board/check; where that is not
-/// built yet there is nothing to ask.
+/// What the board check says.
 fn finds(d: &Design) -> Vec<Finding> {
     let a = json!({"area": "check", "do": "board", "design": d});
-    match call(&a, &go()) {
-        Ok(v) => serde_json::from_value(v["findings"].clone()).unwrap(),
-        Err(e) if e.contains("not here yet") => vec![],
-        Err(e) => panic!("{e}"),
-    }
+    let v = call(&a, &go()).unwrap();
+    serde_json::from_value(v["findings"].clone()).unwrap()
 }
 
 #[test]
@@ -111,6 +107,26 @@ fn a_controller_with_sixty_parts() {
     sound(&o);
     assert_eq!(r.joins, 151);
     assert!(r.finished, "{r:?}");
+    let f = finds(&o);
+    assert!(f.is_empty(), "{f:?}");
+    // And the check does see it when a track goes.
+    let mut less = o.clone();
+    less.board.tracks.remove(0);
+    assert!(!finds(&less).is_empty());
+}
+
+#[test]
+fn a_current_gets_the_width_it_needs() {
+    let mut d = regulator();
+    let c = Class {
+        amps: Some(2.0),
+        ..Default::default()
+    };
+    d.rules.classes.insert("power".into(), c);
+    let (o, _, r) = both(&d);
+    assert!(r.finished, "{r:?}");
+    let t = o.board.tracks.iter().find(|t| t.net == "VIN").unwrap();
+    assert!(t.width > 0.7, "{}", t.width);
     let f = finds(&o);
     assert!(f.is_empty(), "{f:?}");
 }
