@@ -523,3 +523,6 @@ export function taking(r: Reading | null, p: Picked): { taken: Change[]; bad: bo
     keeping: r?.fresh ? "Use it" : !taken.length || all.length === 1 ? "Keep" : taken.length === all.length ? "Keep all" : `Keep ${taken.length}`,
   };
 }
+
+/** Which new model has come on show: `was` for as long as it is the same one, whatever the person does meanwhile. */
+export const arrives = (was: string | null, key: string | null, fits: boolean, idle: () => boolean) => (key !== null && (was === key || (fits && idle())) ? key : null);

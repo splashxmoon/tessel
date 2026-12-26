@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { merge, read, same, take, wrong } from "./suggest.ts";
+import { arrives, merge, read, same, take, wrong } from "./suggest.ts";
 
 const BASE = `// A bracket for a shelf.
 let width = param("width", 40.0, 10.0, 120.0);
@@ -246,4 +246,14 @@ test("random edits on both sides merge without losing one of the person's", () =
     // Merging again changes nothing.
     assert.equal(merge(`${base.join("\n")}\ns0\n`, r.src, t.src).src, r.src);
   }
+});
+
+test("a new model comes on show once and does not leave under a click", () => {
+  const idle = () => true, busy = () => false;
+  assert.equal(arrives(null, "a|1", true, busy), null, "not while the person is at work");
+  assert.equal(arrives(null, "a|1", false, idle), null, "not when it was made for something else");
+  assert.equal(arrives(null, "a|1", true, idle), "a|1");
+  assert.equal(arrives("a|1", "a|1", true, busy), "a|1", "a click makes the person busy, and changes nothing");
+  assert.equal(arrives("a|1", "a|2", true, busy), null, "another one waits its turn");
+  assert.equal(arrives("a|1", null, true, idle), null);
 });

@@ -2,7 +2,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { bin, call, keep as store, recall, type Poll } from "./api";
 import type { Compared } from "./differ";
-import { belongs, chosen, follow, kept, NOTHING, read, same, taking, type Offer, type Picked, type Reading } from "./suggest";
+import { arrives, belongs, chosen, follow, kept, NOTHING, read, same, taking, type Offer, type Picked, type Reading } from "./suggest";
 import type { Viewport } from "./viewport";
 
 /** Yours alone, yours with the changes drawn on it, or as it would be. */
@@ -112,7 +112,11 @@ export function useCompanion(h: Host) {
     return () => { on = false; clearTimeout(t); };
   }, [some, src, h.rev, h.cut, h.material]);
   // Something altogether new is looked at by itself: drawn over the old one, neither can be made out.
-  const fresh = !!reading?.fresh, shown: Sight = fresh && sight === "both" ? (offer && h.idle() && same(offer.base, h.script) ? "theirs" : "yours") : sight;
+  const fresh = !!reading?.fresh, fits = !!offer && same(offer.base, h.script), key = offer ? `${offer.doc}|${offer.rev}` : null;
+  // It comes on show once, when the person's hands are free, and then stays: a click must land on the model it was aimed at.
+  const come = useRef<string | null>(null);
+  come.current = arrives(come.current, key, fresh && fits, h.idle);
+  const shown: Sight = fresh && sight === "both" ? (fits && come.current !== null ? "theirs" : "yours") : sight;
   const drawn = shown === "both" && ready && h.design && !h.apart && h.cut === null;
   useEffect(() => { h.view?.showDiff(drawn ? diff!.data : null, drawn ? diff!.c : null); }, [drawn, diff, h.view]);
   const peeking = some && shown === "theirs" && h.design && h.cut === null && !problem;
