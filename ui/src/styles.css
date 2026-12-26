@@ -88,25 +88,22 @@ code { font: var(--t-2) var(--mono); background: var(--soft); border-radius: var
    Everything on it that is not a control moves the window. */
 .drag { position: absolute; inset: 0 0 auto; height: 68px; }
 
-.top { position: absolute; top: 14px; height: 54px; left: max(calc(var(--left) + 10px), 14px); right: calc(var(--right) + 14px); display: grid; grid-template-columns: minmax(0, 1fr) auto minmax(max-content, 1fr); align-items: center; gap: var(--s-5); pointer-events: none; }
+.top { position: absolute; top: 14px; height: 54px; left: max(calc(var(--left) + 10px), 14px); right: calc(var(--right) + 14px); display: grid; grid-template-columns: minmax(0, 1fr) max-content; align-items: center; gap: var(--s-5); pointer-events: none; }
 .top > * { pointer-events: auto; justify-self: start; }
 .top-end { justify-self: end; display: flex; gap: var(--s-1); }
-.top-start { display: flex; align-items: center; gap: var(--s-3); min-width: 0; max-width: 100%; }
+.top-start { display: flex; align-items: center; gap: var(--s-2); min-width: 0; max-width: 100%; }
 .top-start .ui-dm { min-width: 0; }
 /* With the agent hidden, the window's own buttons stand here. */
 [data-mac]:not([data-left]) .top { left: 100px; }
-.file-name { max-width: 150px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.file-name { max-width: 260px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .unsaved { width: 7px; height: 7px; border-radius: 50%; background: var(--accent); margin-left: var(--s-4); display: inline-block; vertical-align: 1px; }
 .top { container-type: inline-size; }
-/* As room goes, the tabs give up their icons, never their words; then the file its name, then undo its buttons (its keys stay). */
-@container (max-width: 660px) { .top .ui-seg { --ui-seg-px: 10px; } .top .ui-seg__icon { display: none; } }
-@container (max-width: 500px) {
-  .top { gap: var(--s-2); }
-  .top-start .file-name { display: none; }
-  .top-start .ui-button { padding-inline: var(--s-4); }
-  .top-start .unsaved { margin-left: 0; }
-}
-@container (max-width: 440px) { .top .ui-seg { --ui-seg-px: 8px; } .top-end > :nth-child(-n + 2) { display: none; } }
+/* As room goes, the file name shortens first, then undo loses its buttons (its keys stay). The workspace keeps its name. */
+.workspace { flex: none; }
+:has(> .chev) { display: flex; align-items: center; }
+.workspace .chev { display: grid; margin-left: 2px; color: var(--aui-muted); } .workspace .chev svg { width: 14px; height: 14px; }
+.crumb { color: var(--aui-border-strong); }
+@container (max-width: 440px) { .top { gap: var(--s-2); } .top-end > :nth-child(-n + 2) { display: none; } }
 
 .panel { position: absolute; top: 14px; bottom: 14px; display: flex; flex-direction: column; background: var(--panel); backdrop-filter: blur(24px) saturate(1.4); -webkit-backdrop-filter: blur(24px) saturate(1.4); border-radius: var(--r-4); box-shadow: var(--lift); overflow: hidden; }
 .chat { left: 14px; width: var(--chat); }

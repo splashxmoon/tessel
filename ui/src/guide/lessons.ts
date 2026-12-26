@@ -100,7 +100,7 @@ export const LESSONS: Lesson[] = [
     id: "holds", title: "Does it hold?", about: "Hold a bracket, push on it, read the answer", minutes: 2, start: { example: "Shelf bracket" },
     end: "A safety factor of 2 means it could take about twice that push. It is a sum on a solid part and no proof, so test anything that matters.",
     steps: [
-      { say: "Go to Simulate, then Stress.", at: [`.side ${named("Simulation")}`, named("Workspace")], done: (n) => n.mode === "stress" },
+      { say: "Open the workspace menu at the top, choose Simulate, then Stress.", at: [`.side ${named("Simulation")}`, ".workspace"], done: (n) => n.mode === "stress" },
       { say: "Under Holds and pushes, press Choose a held face, then click the flat back, where the wall is.", more: "Turn the view to reach the back.", at: SETUP, done: (n) => n.holds > 0 },
       { say: "Say where it is pushed: press Add a push, then click the top near the front.", more: "Type how hard. 100 N is about 10 kg.", at: SETUP, done: (n) => n.pushes > 0 },
       { say: "Press the button at the foot of the panel, and wait for the answer.", at: [".side .panel-foot"], done: (n, t) => n.stress === "done" && n.answer !== t.answer },
@@ -111,10 +111,10 @@ export const LESSONS: Lesson[] = [
     id: "print", title: "Print or export", about: "From the model to layers, or to a file", minutes: 2, start: { example: "Phone stand" },
     end: "3MF is best for slicers, STEP for other CAD programs. With a Bambu Lab printer you can also send it from here.",
     steps: [
-      { say: "Go to Print.", at: [named("Workspace")], done: (n) => n.mode === "print" },
+      { say: "Open the workspace menu at the top and choose Print.", at: [".workspace"], done: (n) => n.mode === "print" },
       { say: "Check that the printer and material are yours, then press Slice.", at: [".side.print .next"], done: (n) => n.slice === "done" },
       { say: "Drag the slider below to look through the layers.", at: [".layer-bar"], done: (n) => n.layers > 0 && n.layer < n.layers },
-      { say: "Save it: open the menu with the file name and choose Export 3MF.", more: "Nothing is sent to a printer in this lesson.", at: [".top-start .ui-button"], done: (n, t) => n.saved > t.saved },
+      { say: "Save it: open the menu with the file name and choose Export 3MF.", more: "Nothing is sent to a printer in this lesson.", at: [".file-menu .ui-button"], done: (n, t) => n.saved > t.saved },
     ],
   },
   {

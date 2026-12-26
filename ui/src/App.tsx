@@ -4,7 +4,6 @@ import { Dialog } from "@/components/ui/dialog";
 import { DropdownMenu } from "@/components/ui/dropdown-menu";
 import { EmptyState } from "@/components/ui/empty-state";
 import { IconButton } from "@/components/ui/icon-button";
-import { SegmentedControl } from "@/components/ui/segmented-control";
 import { Spinner } from "@/components/ui/spinner";
 import { TextField } from "@/components/ui/text-field";
 import { Tooltip } from "@/components/ui/tooltip";
@@ -75,6 +74,7 @@ import { FAST, fastAsk, type FastAnswer } from "@/lib/fast";
 import { flowStore } from "@/lib/flowview";
 import { useSim } from "@/lib/useSim";
 import { bin, bye, bytes, call, DEFAULTS, handed, inApp, keep, openUrl, recall, pickOpen, pickSave, reveal, tone, type Account, type Attached, type ChatItem, type Check, type ModelInfo, type Param, type Poll, type Prefs, type Skill, type Start } from "@/lib/api";
+import { WORKSPACES } from "@/lib/workspaces";
 import { Viewport, type Camera, type From, type Handle, type Mode, type Unit } from "@/lib/viewport";
 import type { DropdownMenuItem } from "@/components/ui/dropdown-menu";
 import { blank, COMMANDS, Engine, type Doc } from "@/draft/commands.ts";
@@ -484,6 +484,7 @@ export function App() {
   const wide = mode === "design" && (tab === "script" || tab === "help");
   // The model always keeps some room: panels give way in a small window.
   // A sketch's panel holds Finish and Cancel, so it stays even when the side panel is hidden.
+  const here = WORKSPACES.find((w) => w.value === (isTest(mode) ? "sim" : mode))!;
   const inSketch = mode === "design" && !!sketchOn?.session, rightOn = panels.showRight || inSketch;
   const room = vw - 484 - 52, left = rightOn ? Math.max(290, Math.min(panels.left, room - 298)) : panels.left;
   const right = Math.max(298, Math.min(wide ? panels.wide : panels.right, room - (panels.showLeft ? left : 0)));
@@ -1370,8 +1371,12 @@ export function App() {
       <nav className="top" data-tauri-drag-region="deep">
         <div className="top-start">
         {!panels.showLeft && <Tooltip content="Show the agent" shortcut="⌘B"><IconButton icon={Icons.left} label="Show the agent" size="sm" onClick={() => setPanels({ showLeft: true })} /></Tooltip>}
-        <DropdownMenu aria-label="File" width={230}
-          trigger={({ toggle, triggerProps }) => <Button variant="secondary" size="sm" icon={Icons.file} title="New, open, save and export" {...triggerProps} onClick={toggle}><span className="file-name">{flat ? plain(plan) ?? "Untitled" : plain(path) ?? (proj.name || "Untitled")}</span>{!flat && proj.dirty && <i className="unsaved" title={path ? "Changed since you saved it" : "In no file yet. Tessel keeps it for you"} />}</Button>}
+        <DropdownMenu aria-label="Workspaces" width={290} className="workspace"
+          trigger={({ toggle, triggerProps }) => <Button variant="secondary" size="sm" icon={Icons[here.icon]} title="Switch workspace" {...triggerProps} onClick={toggle}>{here.label}<i className="chev" aria-hidden="true">{Icons.down}</i></Button>}
+          items={WORKSPACES.map((w) => ({ label: w.label, description: w.about, icon: Icons[w.icon], shortcut: w.shortcut, checked: w === here, onSelect: () => setMode(w.value === "sim" ? test : w.value) }))} />
+        <span className="crumb" aria-hidden="true">/</span>
+        <DropdownMenu aria-label="File" width={230} className="file-menu"
+          trigger={({ toggle, triggerProps }) => <Button variant="ghost" size="sm" title="New, open, save and export" {...triggerProps} onClick={toggle}><span className="file-name">{flat ? plain(plan) ?? "Untitled" : plain(path) ?? (proj.name || "Untitled")}</span>{!flat && proj.dirty && <i className="unsaved" title={path ? "Changed since you saved it" : "In no file yet. Tessel keeps it for you"} />}</Button>}
           items={flat ? [
             { label: "New drawing", icon: Icons.file, disabled: held, onSelect: newDrawing },
             { label: "Open DXF", icon: Icons.open, shortcut: "⌘O", disabled: held, onSelect: openDrawing },
@@ -1405,8 +1410,6 @@ export function App() {
             { label: "Materials", icon: Icons.layers, onSelect: () => showAside("materials") },
           ]} />
         </div>
-        <SegmentedControl aria-label="Workspace" value={isTest(mode) ? "sim" : mode} onChange={(m) => setMode(m === "sim" ? test : m)}
-          options={[{ value: "draft", label: "Draft", ariaLabel: "Draft", hint: "Draft", shortcut: "⌘1", icon: Icons.pen }, { value: "design", label: "Design", ariaLabel: "Design", hint: "Design", shortcut: "⌘2", icon: Icons.cube }, { value: "print", label: "Print", ariaLabel: "Print", hint: "Print", shortcut: "⌘3", icon: Icons.layers }, { value: "sim", label: "Simulate", ariaLabel: "Simulate", hint: "Simulate", shortcut: "⌘4", icon: Icons.test }]} />
         <div className="top-end">
           <Tooltip content="Undo" shortcut="⌘Z"><IconButton icon={Icons.undo} label="Undo" size="sm" disabled={held || (board ? !board.canUndo : !proj.undo)} onClick={() => (board ? board.undo() : travel(-1))} /></Tooltip>
           <Tooltip content="Redo" shortcut="⇧⌘Z"><IconButton icon={Icons.redo} label="Redo" size="sm" disabled={held || (board ? !board.canRedo : !proj.redo)} onClick={() => (board ? board.redo() : travel(1))} /></Tooltip>

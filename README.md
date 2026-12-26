@@ -56,7 +56,7 @@ One button puts the results in a report, as a PDF or a web page.
 
 <table>
   <tr>
-    <td width="50%"><img src="docs/design.png" alt="A bracket in the Design tab with sliders for its sizes"></td>
+    <td width="50%"><img src="docs/design.png" alt="A bracket in the Design workspace with sliders for its sizes"></td>
     <td width="50%"><img src="docs/heat.png" alt="A phone stand coloured by temperature"></td>
   </tr>
   <tr>
