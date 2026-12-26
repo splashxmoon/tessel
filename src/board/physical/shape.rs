@@ -4,7 +4,7 @@
 //! A part is made about its own middle, standing on z = 0 with the board
 //! under it. `seat` says where that is on the board. The board lies with its
 //! underside on z = 0 and its front at its thickness.
-use crate::board::check::{area, dist, footprints, on_board};
+use crate::board::check::{Shape, area, dist, footprints, on_board};
 use crate::board::library::Footprint;
 use crate::board::{Design, P, Part, Place};
 use manifold_rust::cross_section::CrossSection;
@@ -174,7 +174,13 @@ pub fn body(part: &Part, f: &Footprint, thickness: f64) -> Vec<Piece> {
             vec![
                 end(-half, -half + cap, 0.0, z, METAL),
                 end(half - cap, half, 0.0, z, METAL),
-                end(-half + cap - 0.01, half - cap + 0.01, z * 0.04, z * 0.97, color),
+                end(
+                    -half + cap - 0.01,
+                    half - cap + 0.01,
+                    z * 0.04,
+                    z * 0.97,
+                    color,
+                ),
             ]
         }
         Look::Can => vec![
@@ -236,7 +242,11 @@ pub fn body(part: &Part, f: &Footprint, thickness: f64) -> Vec<Piece> {
             let mut l = vec![bx([-x, -y, 0.0], [x, y, base], BLACK)];
             for p in &f.pads {
                 let [a, b] = p.at;
-                l.push(bx([a - 0.32, b - 0.32, base / 2.0], [a + 0.32, b + 0.32, z], GOLD));
+                l.push(bx(
+                    [a - 0.32, b - 0.32, base / 2.0],
+                    [a + 0.32, b + 0.32, z],
+                    GOLD,
+                ));
             }
             l
         }
@@ -252,7 +262,11 @@ pub fn body(part: &Part, f: &Footprint, thickness: f64) -> Vec<Piece> {
             let slab = z.min(1.0) * 0.8;
             vec![
                 bx([-x, -y, 0.0], [x, y, slab], GREEN),
-                bx([-x * 0.86, -y * 0.92, slab / 2.0], [x * 0.86, y * 0.55, z], METAL),
+                bx(
+                    [-x * 0.86, -y * 0.92, slab / 2.0],
+                    [x * 0.86, y * 0.55, z],
+                    METAL,
+                ),
             ]
         }
     };
@@ -264,7 +278,11 @@ pub fn body(part: &Part, f: &Footprint, thickness: f64) -> Vec<Piece> {
             let [a, b] = p.at;
             let over = (a.abs() - x).max(b.abs() - y);
             // Up into the body, or as high as the shoulder of a leg beside it.
-            let top = if over > 0.0 { z * 0.5 } else { (z * 0.3).min(1.0) };
+            let top = if over > 0.0 {
+                z * 0.5
+            } else {
+                (z * 0.3).min(1.0)
+            };
             out.push(bx(
                 [a - s, b - s, -thickness - TAIL],
                 [a + s, b + s, top],
@@ -279,10 +297,9 @@ pub fn body(part: &Part, f: &Footprint, thickness: f64) -> Vec<Piece> {
                 ));
             }
         } else if plain {
-            out.extend(leg(p.at, turned(p.size, p.turn), [x, y], z).map(|f| Piece {
-                form: f,
-                color,
-            }));
+            out.extend(
+                leg(p.at, turned(p.size, p.turn), [x, y], z).map(|f| Piece { form: f, color }),
+            );
         }
     }
     out
@@ -357,8 +374,7 @@ impl Form {
                 let ball = Manifold::sphere(r, n);
                 let half = Manifold::cube(Vec3::new(3.0 * r, 3.0 * r, 2.0 * r), true)
                     .translate(Vec3::new(0.0, 0.0, r));
-                ball.intersection(&half)
-                    .translate(Vec3::new(p[0], p[1], z))
+                ball.intersection(&half).translate(Vec3::new(p[0], p[1], z))
             }
             Form::Pill(x, y, a, b) => {
                 let r = y.min(x);
@@ -408,7 +424,10 @@ pub fn round(ring: &[P]) -> Option<(P, f64)> {
     let n = ring.len() as f64;
     let c = [0, 1].map(|k| ring.iter().map(|p| p[k]).sum::<f64>() / n);
     let r = ring.iter().map(|p| dist(*p, c)).sum::<f64>() / n;
-    (ring.iter().all(|p| (dist(*p, c) - r).abs() < 0.01 * r + 1e-3)).then_some((c, 2.0 * r))
+    (ring
+        .iter()
+        .all(|p| (dist(*p, c) - r).abs() < 0.01 * r + 1e-3))
+    .then_some((c, 2.0 * r))
 }
 
 /// A hole for a screw.
@@ -469,11 +488,19 @@ pub struct Built {
 }
 
 fn screw(d: f64) -> &'static str {
-    let all = [("M5", 5.0), ("M4", 4.0), ("M3", 3.0), ("M2.5", 2.5), ("M2", 2.0)];
-    all.iter().find(|m| m.1 + 0.1 <= d + 1e-6).map_or("", |m| m.0)
+    let all = [
+        ("M5", 5.0),
+        ("M4", 4.0),
+        ("M3", 3.0),
+        ("M2.5", 2.5),
+        ("M2", 2.0),
+    ];
+    all.iter()
+        .find(|m| m.1 + 0.1 <= d + 1e-6)
+        .map_or("", |m| m.0)
 }
 fn circle(c: P, d: f64) -> Vec<P> {
-    let n = facets(d / 2.0).max(16);
+    let n = facets(d / 2.0).max(24);
     (0..n)
         .map(|i| {
             let a = std::f64::consts::TAU * f64::from(i) / f64::from(n);
@@ -605,7 +632,12 @@ pub fn built(d: &Design) -> Result<Built, String> {
             .contains("mounting hole");
         for pad in f.pads.iter().filter(|p| p.drill > 0.0) {
             let c = on_board(at, pad.at);
-            out.cuts.push(circle(c, pad.drill));
+            out.cuts.push(if pad.slot[0] > 0.0 {
+                let own = if at.back { -pad.turn } else { pad.turn };
+                Shape::rect(c, pad.slot, at.turn + own, f64::MAX).outline(0.0)
+            } else {
+                circle(c, pad.drill)
+            });
             if mount || (pad.bare && pad.drill >= 2.0) {
                 out.holes.push(Hole {
                     at: c,

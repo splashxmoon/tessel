@@ -214,9 +214,8 @@ fn share(bits: u16) -> f64 {
     f64::from(bits.count_ones()) / (FINE * FINE) as f64
 }
 fn bounds(l: &[P]) -> (P, P) {
-    let get = |f: fn(f64, f64) -> f64, from: f64| {
-        [0, 1].map(|k| l.iter().map(|p| p[k]).fold(from, f))
-    };
+    let get =
+        |f: fn(f64, f64) -> f64, from: f64| [0, 1].map(|k| l.iter().map(|p| p[k]).fold(from, f));
     (get(f64::min, f64::MAX), get(f64::max, f64::MIN))
 }
 
@@ -258,7 +257,12 @@ fn grid(d: &Design, b: &shape::Built, cells: usize) -> Grid {
                 }
             }
             for c in all.iter().filter(|c| c.on(layer) && c.net != z.net) {
-                g.mark(&c.shape, check::clearance(d, &z.net, &c.net), &mut own, false);
+                g.mark(
+                    &c.shape,
+                    check::clearance(d, &z.net, &c.net),
+                    &mut own,
+                    false,
+                );
             }
             for (a, o) in bits.iter_mut().zip(own) {
                 *a |= o;
@@ -377,7 +381,13 @@ pub fn run(d: &Design, ask: &Ask, stop: &AtomicBool) -> Result<Report, String> {
         down: vec![0.0; n * sheets],
         air: vec![0.0; n * sheets],
     };
-    let both = |a: f64, b: f64| if a > 0.0 && b > 0.0 { 2.0 * a * b / (a + b) } else { 0.0 };
+    let both = |a: f64, b: f64| {
+        if a > 0.0 && b > 0.0 {
+            2.0 * a * b / (a + b)
+        } else {
+            0.0
+        }
+    };
     for l in 0..sheets {
         for i in 0..n {
             let at = l * n + i;
@@ -394,8 +404,11 @@ pub fn run(d: &Design, ask: &Ask, stop: &AtomicBool) -> Result<Report, String> {
     }
     // Copper down the walls of vias and plated holes.
     let pads = check::pads_on_board(d);
-    let holes = (d.board.vias.iter().map(|v| (v.at, v.drill)))
-        .chain((pads.iter()).filter(|p| p.drill > 0.0 && !p.bare).map(|p| (p.at, p.drill)));
+    let holes = (d.board.vias.iter().map(|v| (v.at, v.drill))).chain(
+        (pads.iter())
+            .filter(|p| p.drill > 0.0 && !p.bare)
+            .map(|p| (p.at, p.drill)),
+    );
     for (at, drill) in holes.filter(|_| g.copper.len() > 1) {
         let wall = std::f64::consts::PI * drill * PLATED;
         let i = g.around((at, at))[0];
@@ -450,7 +463,11 @@ pub fn run(d: &Design, ask: &Ask, stop: &AtomicBool) -> Result<Report, String> {
     let (lo, hi) = b.bounds();
     let (w, h) = (hi[0] - lo[0], hi[1] - lo[1]);
     // Upright: the height. Lying: area over edge length, as for plates.
-    let long = if ask.upright { h } else { w * h / (2.0 * (w + h)) } * 1e-3;
+    let long = if ask.upright {
+        h
+    } else {
+        w * h / (2.0 * (w + h))
+    } * 1e-3;
     let area = g.cell * g.cell * 1e-6;
     let mut over = vec![0.0; n * sheets];
     let mut settled = watts == 0.0;
@@ -502,7 +519,10 @@ pub fn run(d: &Design, ask: &Ask, stop: &AtomicBool) -> Result<Report, String> {
     };
     let face = |l: usize| -> Vec<Option<f32>> {
         (0..n)
-            .map(|i| (g.full[i] > 0.0).then(|| ((ask.air + over[l * n + i]) * 100.0).round() as f32 / 100.0))
+            .map(|i| {
+                (g.full[i] > 0.0)
+                    .then(|| ((ask.air + over[l * n + i]) * 100.0).round() as f32 / 100.0)
+            })
             .collect()
     };
     (r.front, r.back) = (face(0), face(last));
@@ -532,7 +552,10 @@ fn parts(d: &Design, ask: &Ask, feet: &[(u32, Vec<(usize, f64)>)], over: &[f64],
         let by_board = get("theta_jb").map(|t| (board + t * w, "from the board under it"));
         // Measured alone on the maker's test board: never cooler than the board here.
         let by_air = get("theta_ja").map(|t| {
-            ((ask.air + t * w).max(board), "from the maker's test board, not this one")
+            (
+                (ask.air + t * w).max(board),
+                "from the maker's test board, not this one",
+            )
         });
         let inner = by_board.or(by_air);
         let limit = get("max_temp");
@@ -550,14 +573,38 @@ fn parts(d: &Design, ask: &Ask, feet: &[(u32, Vec<(usize, f64)>)], over: &[f64],
         };
         let name = named(p);
         if let Some(most) = get("power").filter(|m| w > *m * 1.0001) {
-            find(true, "power", format!("{name} gives off {} but is made for {}. Take a larger one, or share the heat between two.", watt(w), watt(most)));
+            find(
+                true,
+                "power",
+                format!(
+                    "{name} gives off {} but is made for {}. Take a larger one, or share the heat between two.",
+                    watt(w),
+                    watt(most)
+                ),
+            );
         }
         if let Some(l) = limit {
-            let is = if inner.is_some() { "inside" } else { "at its pads" };
+            let is = if inner.is_some() {
+                "inside"
+            } else {
+                "at its pads"
+            };
             if known > l {
-                find(true, "hot", format!("{name} gets to about {known:.0} °C {is}; it may be {l:.0} °C at most. Give it more copper, more vias or less to do."));
+                find(
+                    true,
+                    "hot",
+                    format!(
+                        "{name} gets to about {known:.0} °C {is}; it may be {l:.0} °C at most. Give it more copper, more vias or less to do."
+                    ),
+                );
             } else if known > l - 15.0 {
-                find(false, "hot", format!("{name} gets to about {known:.0} °C {is}, close to its limit of {l:.0} °C. The air's part in this is easily out by a third, so leave more room."));
+                find(
+                    false,
+                    "hot",
+                    format!(
+                        "{name} gets to about {known:.0} °C {is}, close to its limit of {l:.0} °C. The air's part in this is easily out by a third, so leave more room."
+                    ),
+                );
             }
         }
         r.parts.push(Warm {
@@ -596,7 +643,10 @@ fn says(d: &Design, ask: &Ask, left_out: &[String], r: &mut Report) {
         r.notes.push("No part says how much heat it gives off, so all is as warm as the air. Fill in the heat of the parts that get warm, or run the circuit first.".into());
     }
     if !left_out.is_empty() {
-        r.notes.push(format!("{} has no pads on the board, so its heat is left out.", left_out.join(", ")));
+        r.notes.push(format!(
+            "{} has no pads on the board, so its heat is left out.",
+            left_out.join(", ")
+        ));
     }
     let bare = (r.parts.iter())
         .filter(|w| w.watts >= 0.1 && w.inside.is_none())
@@ -606,7 +656,10 @@ fn says(d: &Design, ask: &Ask, left_out: &[String], r: &mut Report) {
         r.notes.push(format!("Not known how much warmer {} gets inside than the board under it. Fill in theta_jb from the data sheet.", bare.join(", ")));
     }
     if !d.board.zones.is_empty() {
-        r.notes.push("Filled areas count as copper over their whole outline but for the gaps to other nets.".into());
+        r.notes.push(
+            "Filled areas count as copper over their whole outline but for the gaps to other nets."
+                .into(),
+        );
     }
     if ask.film.is_none() {
         r.notes.push("The air is still and free to move round the board. In a closed case it warms up: set the air to what it is inside, not to that of the room.".into());

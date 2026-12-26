@@ -32,6 +32,7 @@ fn around(name: &str, v: f64) -> Vec<f64> {
         .collect()
 }
 /// The nearest value there is, by ratio.
+#[cfg(test)]
 pub(super) fn nearest(name: &str, v: f64) -> f64 {
     let off = |x: &f64| (x / v).ln().abs();
     let all = around(name, v);

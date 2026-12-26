@@ -94,9 +94,7 @@ pub fn check(d: &Design, m: Option<&Model>) -> Result<Report, String> {
     let now = find(&pose.board).map(|i| bounds(&m.solids[i].transform(&to)));
     let should = bounds(&b.board());
     let same = now.is_some_and(|n| {
-        (0..3).all(|k| {
-            (n.0[k] - should.0[k]).abs() < 0.02 && (n.1[k] - should.1[k]).abs() < 0.02
-        })
+        (0..3).all(|k| (n.0[k] - should.0[k]).abs() < 0.02 && (n.1[k] - should.1[k]).abs() < 0.02)
     });
     let as_now = pose.from.as_ref().is_some_and(|f| alike(f, d));
     if !same || !as_now {
@@ -123,8 +121,9 @@ pub fn check(d: &Design, m: Option<&Model>) -> Result<Report, String> {
         })
         .collect();
     if others.is_empty() {
-        r.notes
-            .push("There is nothing in the model but the board, so there is nothing to fit.".into());
+        r.notes.push(
+            "There is nothing in the model but the board, so there is nothing to fit.".into(),
+        );
         return Ok(r);
     }
     for o in &b.openings {
@@ -153,7 +152,10 @@ pub fn check(d: &Design, m: Option<&Model>) -> Result<Report, String> {
     let touched = metal(d, &b, &others);
     // Said once: by the screw that is there, not again by the one that could be.
     r.findings.retain(|f| {
-        f.rule != "screw" || !touched.iter().any(|t| t.at.is_some() && near(t.at, f.at, 6.0))
+        f.rule != "screw"
+            || !touched
+                .iter()
+                .any(|t| t.at.is_some() && near(t.at, f.at, 6.0))
     });
     r.findings.extend(touched);
     r.findings.sort_by_key(|f| !f.bad);
@@ -186,7 +188,14 @@ fn near(a: Option<P>, b: Option<P>, by: f64) -> bool {
 pub fn alone(d: &Design, b: &Built) -> Vec<Finding> {
     let mut out = Vec::new();
     for o in b.openings.iter().filter(|o| o.way[2].abs() < 0.5) {
-        let Some(inset) = o.inset.filter(|v| *v > 1.0) else {
+        // A wire bends down to its terminal; the grip of a plug does not.
+        let part = d.parts.iter().find(|p| p.id == o.part);
+        let wire = part.is_some_and(|p| {
+            let f = d.footprint(&p.footprint);
+            f.is_some_and(|f| shape::look(p, &f) == shape::Look::Terminal)
+        });
+        let most = if wire { 3.0 } else { 1.0 };
+        let Some(inset) = o.inset.filter(|v| *v > most) else {
             continue;
         };
         out.push(Finding {
@@ -203,7 +212,8 @@ pub fn alone(d: &Design, b: &Built) -> Vec<Finding> {
     for h in b.holes.iter().filter(|h| !h.screw.is_empty()) {
         let head = Shape::disc(h.at, head(h.screw) / 2.0);
         // A pad round the hole is there to be touched, with all on its net.
-        let own = |c: &Copper| matches!(c.owner, Owner::Pad(i) if check::dist(pads[i].at, h.at) < 0.01);
+        let own =
+            |c: &Copper| matches!(c.owner, Owner::Pad(i) if check::dist(pads[i].at, h.at) < 0.01);
         let net = all.iter().find(|c| own(c)).map_or("", |c| c.net.as_str());
         let hit = all.iter().find(|c| {
             !own(c)
@@ -231,7 +241,10 @@ pub fn alone(d: &Design, b: &Built) -> Vec<Finding> {
     out
 }
 fn net_of(c: &Copper) -> Vec<String> {
-    Some(c.net.clone()).filter(|n| !n.is_empty()).into_iter().collect()
+    Some(c.net.clone())
+        .filter(|n| !n.is_empty())
+        .into_iter()
+        .collect()
 }
 fn what(c: &Copper, d: &Design, pads: &[check::PadOnBoard]) -> String {
     let net = if c.net.is_empty() {
@@ -296,7 +309,16 @@ fn plug(o: &Opening, others: &[Other]) -> Vec<Finding> {
         let deep = span(&hit, o.at, o.way);
         let share = hit.volume() / ((deep.1 - deep.0).max(1e-6) * o.width * o.height);
         if share > 0.9 {
-            out.push(find(true, format!("{} is shut in by \"{}\". Cut an opening of {} by {} there.", o.name, x.name, mm(o.width + 0.8), mm(o.height + 0.8))));
+            out.push(find(
+                true,
+                format!(
+                    "{} is shut in by \"{}\". Cut an opening of {} by {} there.",
+                    o.name,
+                    x.name,
+                    mm(o.width + 0.8),
+                    mm(o.height + 0.8)
+                ),
+            ));
             continue;
         }
         // Which side of the mouth is covered, and by how much.
@@ -366,7 +388,10 @@ fn clashes(
         if t.clash_mm3 > 0.0 {
             let size = [0, 1, 2].map(|k| mm(t.hi[k] - t.lo[k]));
             out.push(find(true, "clash", format!("{name} runs into \"{}\", in a space of {} by {} by {}. Move one of them or cut the other back.", x.name, size[0], size[1], size[2])));
-        } else if mine.1.is_some_and(|id| !b.openings.iter().any(|o| o.part == id)) {
+        } else if mine
+            .1
+            .is_some_and(|id| !b.openings.iter().any(|o| o.part == id))
+        {
             out.push(find(false, "close", format!("{name} is {} from \"{}\". Leave {} or more, so that they do not touch when sizes vary.", mm(t.gap), x.name, mm(CLOSE))));
         }
     }
@@ -394,7 +419,11 @@ fn above(c: &Comp, b: &Built, others: &[Other]) -> Room {
             continue;
         }
         let (l, h) = bounds(&hit);
-        let room = if c.place.back { -c.height - h[2] } else { l[2] - top };
+        let room = if c.place.back {
+            -c.height - h[2]
+        } else {
+            l[2] - top
+        };
         if best.is_none_or(|b| room < b.0) {
             best = Some((room.max(0.0), &x.name));
         }
@@ -415,14 +444,22 @@ fn held(b: &Built, others: &[Other]) -> Vec<Finding> {
             let r = h.d / 2.0 + 1.2;
             Manifold::cylinder(hi - lo, r, r, 24).translate(Vec3::new(h.at[0], h.at[1], lo))
         };
-        let near = [ring(-0.3, -0.02), ring(b.thickness + 0.02, b.thickness + 0.3)];
+        let near = [
+            ring(-0.3, -0.02),
+            ring(b.thickness + 0.02, b.thickness + 0.3),
+        ];
         let any = others
             .iter()
             .any(|x| near.iter().any(|n| x.solid.intersection(n).volume() > 0.01));
         if !any {
             out.push(Finding {
                 rule: "held".into(),
-                says: format!("Nothing holds the board at its {} hole at {}, {}. Put a post under it.", mm(h.d), crate::script::short(h.at[0]), crate::script::short(h.at[1])),
+                says: format!(
+                    "Nothing holds the board at its {} hole at {}, {}. Put a post under it.",
+                    mm(h.d),
+                    crate::script::short(h.at[0]),
+                    crate::script::short(h.at[1])
+                ),
                 parts: h.part.into_iter().collect(),
                 at: Some(h.at),
                 ..Finding::default()
@@ -450,19 +487,26 @@ fn metal(d: &Design, b: &Built, others: &[Other]) -> Vec<Finding> {
                 let sides = lines.iter().flat_map(|l| {
                     (0..l.len()).map(|i| Shape::line(l[i], l[(i + 1) % l.len()], 0.0))
                 });
-                s.core.iter().any(|p| inside(&lines, *p)) || sides.into_iter().any(|e| s.gap(&e).0 < 0.0)
+                s.core.iter().any(|p| inside(&lines, *p))
+                    || sides.into_iter().any(|e| s.gap(&e).0 < 0.0)
             };
-            let touched: Vec<&Copper> =
-                (all.iter()).filter(|c| c.on(layer) && hit(&c.shape)).collect();
+            let touched: Vec<&Copper> = (all.iter())
+                .filter(|c| c.on(layer) && hit(&c.shape))
+                .collect();
             // A screw in a plated hole may touch that hole's pad and its net.
             let mid = [(x.lo[0] + x.hi[0]) / 2.0, (x.lo[1] + x.hi[1]) / 2.0];
-            let net = b.holes.iter().find(|h| check::dist(h.at, mid) < 1.0).and_then(|h| {
-                let own = pads.iter().find(|p| check::dist(p.at, h.at) < 0.01)?;
-                Some((h.at, own.net.clone()))
-            });
+            let net = b
+                .holes
+                .iter()
+                .find(|h| check::dist(h.at, mid) < 1.0)
+                .and_then(|h| {
+                    let own = pads.iter().find(|p| check::dist(p.at, h.at) < 0.01)?;
+                    Some((h.at, own.net.clone()))
+                });
             let fine = |c: &&&Copper| {
                 net.as_ref().is_some_and(|(at, net)| {
-                    let own = matches!(c.owner, Owner::Pad(i) if check::dist(pads[i].at, *at) < 0.01);
+                    let own =
+                        matches!(c.owner, Owner::Pad(i) if check::dist(pads[i].at, *at) < 0.01);
                     own || (!net.is_empty() && c.net == *net)
                 })
             };

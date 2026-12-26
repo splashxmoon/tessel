@@ -16,7 +16,8 @@ struct Made {
 static MADE: Mutex<Option<(Arc<Design>, Arc<Made>)>> = Mutex::new(None);
 
 fn made() -> Res<Arc<Made>> {
-    let d = handed().ok_or("This project has no board yet. Draw one on the Electronics tab first")?;
+    let d =
+        handed().ok_or("This project has no board yet. Draw one on the Electronics tab first")?;
     let kept = MADE.lock().unwrap_or_else(|e| e.into_inner()).clone();
     if let Some((was, m)) = kept
         && (Arc::ptr_eq(&was, &d) || was == d)
@@ -43,15 +44,13 @@ fn made() -> Res<Arc<Made>> {
 }
 
 fn piece(f: &Form) -> Solid {
-    let body = match *f {
-        Form::Box(a, b) => Body::of(Step::Block([b[0] - a[0], b[1] - a[1], b[2] - a[2]])).moved(
-            (a[0] + b[0]) / 2.0,
-            (a[1] + b[1]) / 2.0,
-            a[2],
-        ),
-        Form::Rod(p, r, a, b) => Body::of(Step::Cylinder(r, b - a)).moved(p[0], p[1], a),
-        _ => Body::lost("a rounded part on the board"),
-    };
+    let body =
+        match *f {
+            Form::Box(a, b) => Body::of(Step::Block([b[0] - a[0], b[1] - a[1], b[2] - a[2]]))
+                .moved((a[0] + b[0]) / 2.0, (a[1] + b[1]) / 2.0, a[2]),
+            Form::Rod(p, r, a, b) => Body::of(Step::Cylinder(r, b - a)).moved(p[0], p[1], a),
+            _ => Body::lost("a rounded part on the board"),
+        };
     Solid::made(f.solid(), body)
 }
 /// As `shape::seat`, with the exact shape brought along.
@@ -177,7 +176,9 @@ pub(super) fn add(e: &mut Engine, state: &Arc<Mutex<State>>) {
         let out = map(&m, &p)?;
         let mut st = st.lock().unwrap();
         if st.extra.placed.is_some() {
-            return err("place_board() can stand in a script once; board() gives the solids as often as you like");
+            return err(
+                "place_board() can stand in a script once; board() gives the solids as often as you like",
+            );
         }
         // A name of its own, so the checks never take a part of the case for one of the board.
         let own = |st: &mut State, name: &str, color: &str, s: Solid| -> Res<String> {
@@ -192,9 +193,10 @@ pub(super) fn add(e: &mut Engine, state: &Arc<Mutex<State>>) {
             Ok(free)
         };
         p.board = own(&mut st, "Circuit board", "#2c6e49", moved(&m.board, &p)?)?;
-        st.made.push((p.board.clone(), "G10 / FR-4 glass epoxy".into()));
+        st.made
+            .push((p.board.clone(), "G10 / FR-4 glass epoxy".into()));
         for (c, s) in m.built.comps.iter().zip(&m.comps) {
-        let color = c.pieces.first().map_or("#2b2c30", |q| q.color);
+            let color = c.pieces.first().map_or("#2b2c30", |q| q.color);
             let name = own(&mut st, &c.name, color, moved(s, &p)?)?;
             p.parts.push((c.part, name));
         }
@@ -210,7 +212,12 @@ pub(super) fn add(e: &mut Engine, state: &Arc<Mutex<State>>) {
         Ok(out)
     };
     let one = stand.clone();
-    e.register_fn("place_board", move || one(Pose { from: handed(), ..Pose::default() }));
+    e.register_fn("place_board", move || {
+        one(Pose {
+            from: handed(),
+            ..Pose::default()
+        })
+    });
     let one = stand.clone();
     e.register_fn("place_board", move |p: Array| one(pose(p, None)?));
     e.register_fn("place_board", move |p: Array, r: Array| {
