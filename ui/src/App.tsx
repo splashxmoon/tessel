@@ -12,6 +12,7 @@ import { useDrafts } from "@/components/Chats";
 import { Hints, SuggestBar, SuggestCard } from "@/components/Suggest";
 import { Point } from "@/components/Words";
 import { useCompanion, type Companion } from "@/lib/companion";
+import { stepWords } from "@/lib/living";
 import { bare, named, pointed } from "@/lib/pointing";
 import { attach, attachPicture, MOST } from "@/lib/attach";
 import { cap, DesignPanel, type Tab } from "@/components/DesignPanel";
@@ -218,12 +219,13 @@ export function App() {
   const [sketchOn, setSketchOn] = useState<{ session: Session | null } | null>(null);
   const host = useRef<HTMLDivElement>(null);
   const view = useRef<Viewport | null>(null);
-  const live = useRef({ mode: "design" as Mode, tools: null as Tools | null, menu: (_i: number, _x: number, _y: number) => {}, handle: (_k: Handle, _v: [number, number, number], _d: boolean) => {}, script: "", prefs: DEFAULTS, rev: 0, items: 0, chatRev: 0, field: 0, flown: 0, /** The fast air has the view. */ swift: false, strained: "", flowing: false, slicing: false, polling: false, drawn: 0, frame: 0, shown: false, phase: "", name: "Claude", asked: "", line: "", version: "", tested: "", chat: "", newBed: () => {}, /** The drawing, until it is kept. */ doc: null as Doc | null, hidden: [] as number[], /** Settings that wait for their model to be built. */ after: null as (() => void) | null, settling: null as Record<string, unknown> | null, /** Opens files the computer hands over. */ take: (_l: string[]) => {}, /** When a key with ⌘ was last pressed here. */ keyed: 0 });
+  const live = useRef({ mode: "design" as Mode, tools: null as Tools | null, menu: (_i: number, _x: number, _y: number) => {}, handle: (_k: Handle, _v: [number, number, number], _d: boolean) => {}, script: "", prefs: DEFAULTS, rev: 0, items: 0, chatRev: 0, field: 0, flown: 0, /** The fast air has the view. */ swift: false, strained: "", flowing: false, slicing: false, polling: false, drawn: 0, frame: 0, shown: false, phase: "", name: "Claude", asked: "", line: "", version: "", tested: "", chat: "", newBed: () => {}, /** The drawing, until it is kept. */ doc: null as Doc | null, hidden: [] as number[], sel: [] as number[], /** What was chosen before the agent's model came on show. */ had: null as { rev: number; sel: number[] } | null, /** Settings that wait for their model to be built. */ after: null as (() => void) | null, settling: null as Record<string, unknown> | null, /** Opens files the computer hands over. */ take: (_l: string[]) => {}, /** When a key with ⌘ was last pressed here. */ keyed: 0 });
   /** The agent's drawing as it grows, one command at a time. */
   const sketch = useRef<{ engine: Engine; text: string; at: number; whole: boolean } | null>(null);
   live.current.script = script;
   live.current.mode = mode;
   live.current.hidden = hidden;
+  live.current.sel = sel;
   live.current.prefs = prefs;
 
   const say = useCallback((t: string, bad = false, at?: string) => setToast({ text: t, bad, path: at, id: Date.now() }), []);
@@ -262,7 +264,7 @@ export function App() {
       try {
         const r = await call<{ rev: number; model: ModelInfo }>("build", { script: src, set: opts.set ?? {}, ...(upto !== null && { upto: bytes(src.slice(0, upto)) }) });
         const data = await bin("mesh");
-        view.current?.setModel(data, r.model.parts.map((p) => p.color), r.model.min, r.model.max, !!opts.fit);
+        view.current?.setModel(data, r.model.parts.map((p) => p.color), r.model.min, r.model.max, !!opts.fit, false, r.model.parts.map((p) => p.name));
         live.current.rev = r.rev;
         live.current.shown = false;
         // The colours belong to the shape that was checked.
@@ -395,7 +397,7 @@ export function App() {
   };
   const travel = (d: number) => { if (mate.current?.peeking) mate.current.setSight("yours"); const v = d < 0 ? proj.undo : proj.redo; if (v) goTo(v.id); };
   /** What two versions differ by, on the model. */
-  const showVersus = (c: V.Compared) => void bin("work:versus").then((data) => { restore(); tools.close(); setMode("design"); setSelState([]); view.current?.setModel(data, c.colors ?? [], c.min!, c.max!, false, true); setVersus(c); }, (e) => say(text(e), true));
+  const showVersus = (c: V.Compared) => void bin("work:versus").then((data) => { restore(); tools.close(); setMode("design"); setSelState([]); view.current?.setModel(data, c.colors ?? [], c.min!, c.max!, false, true); if (view.current) view.current.looking = true; setVersus(c); }, (e) => say(text(e), true));
   const endVersus = () => { restore(); setVersus(null); };
   useEffect(() => { if (versus && mode !== "design") endVersus(); }, [mode]); // eslint-disable-line
   /** Puts opened work on the screen, with its drawing and its settings. */
@@ -456,6 +458,7 @@ export function App() {
     v.onPiece = (list) => live.current.tools?.onPiece(list);
     v.onPlace = (at) => live.current.tools?.setAt(at);
     v.onHandle = (kind, value, done) => live.current.handle(kind, value, done);
+    v.onDragLost = () => setGrab(null);
     void call<Start>("start").then((s) => {
       setBoot(s);
       boot_.current = s;
@@ -490,7 +493,7 @@ export function App() {
   const right = Math.max(298, Math.min(wide ? panels.wide : panels.right, room - (panels.showLeft ? left : 0)));
   const space = { left: panels.showLeft ? left + 26 : 0, right: rightOn ? right + 26 : 0 };
   const setPanels = (p: Partial<typeof PANELS>, done = true) => setPanelsState((o) => { const n = { ...o, ...p }; if (done) keep("panels", n); return n; });
-  useEffect(() => { view.current?.setInset(space.left, space.right); }, [space.left, space.right]);
+  useEffect(() => { view.current?.setInset(space.left, space.right, sizing); }, [space.left, space.right]); // eslint-disable-line
   const setEyes = (e: Partial<Eyes>) => setEyesState((o) => ({ ...o, ...(e.cutting !== undefined && { cut: e.cutting ? 0.5 : 1, by: null }), ...e }));
   useEffect(() => { view.current?.setLook(eyes.look); }, [eyes.look]);
   useEffect(() => { view.current?.setFlat(eyes.flat); }, [eyes.flat]);
@@ -672,7 +675,14 @@ export function App() {
   }, [sketching]);
 
   /** From the agent's model back to the person's, which waited underneath. */
-  const leave = () => { const l = live.current; if (!l.shown) return; l.shown = false; l.frame = 0; view.current?.endLive(); view.current?.endTrial(); view.current?.setHidden(l.hidden); };
+  const leave = (end = false) => {
+    const l = live.current, had = l.had;
+    if (!l.shown) return;
+    l.shown = false; l.frame = 0; l.had = null;
+    view.current?.leaveLive(end); view.current?.setHidden(l.hidden);
+    // What was chosen is chosen again, on the same model.
+    if (had?.rev === l.rev) setSelState(had.sel);
+  };
   const look = useCallback(async () => {
     const l = live.current;
     if (l.polling) return;
@@ -693,8 +703,8 @@ export function App() {
         if (!watching) leave();
         else if (c.live && c.live.rev && c.live.rev !== l.frame) {
           const v = view.current, data = await bin("live").catch(() => null);
-          if (v && data) { l.frame = v.setLive(data); l.shown = true; l.line = c.live.line; v.setHand(l.name, c.live.line); setLayers(0); setError(null); setSelState([]); }
-        } else if (c.live && l.shown && c.live.line !== l.line) { l.line = c.live.line; view.current?.setHand(l.name, c.live.line); }
+          if (v && data) { if (!l.shown) l.had = { rev: l.rev, sel: l.sel }; l.frame = v.setLive(data); l.shown = true; l.line = c.live.line; v.setHand(l.name, stepWords(c.live.line)); setLayers(0); setError(null); setSelState([]); }
+        } else if (c.live && l.shown && c.live.line !== l.line) { l.line = c.live.line; view.current?.setHand(l.name, stepWords(c.live.line)); }
         else if (!c.live && l.shown) view.current?.setHand(null);
         if (c.kind === "draft" && c.sketching) scribble(c.sketching, false);
       } else {
@@ -702,7 +712,7 @@ export function App() {
         l.frame = 0;
         setWork(null);
         // Stopped half way: back to the last model that was whole.
-        leave();
+        leave(true);
         if (sketch.current) { sketch.current = null; setGhost(null); }
       }
       if (p.chat.items.length || p.chat.from < l.items) {
@@ -909,6 +919,8 @@ export function App() {
   /** Undo and files do not wait for that while a suggestion is only looked at: they lead back to one's own model. */
   const held = locked && !companion.peeking;
   useEffect(() => { if (!companion.watching) leave(); }, [companion.watching]); // eslint-disable-line
+  // A menu speaks of the model it was opened on.
+  useEffect(() => setMenu(null), [rev, locked]);
   /** Lights up a place an agent or a hint points at. */
   const showAt = (name: string, at: [number, number, number] | null, box?: [[number, number, number], [number, number, number]]) => {
     const i = named(model?.parts.map((p) => p.name) ?? [], name), b = i >= 0 ? view.current?.boxOf(i) : null, r = Math.max((view.current?.across ?? 40) * 0.03, 1);
@@ -938,7 +950,7 @@ export function App() {
   live.current.name = account?.tool === "codex" ? "Codex" : "Claude";
   useEffect(() => { if (!working && queued.length) { const [q, ...rest] = queued; setQueued(rest); void ask(q.text, q.files, q.chat, q.about); } }, [working, queued]); // eslint-disable-line
   /** Stop means stop: what was waiting goes back in the box. */
-  const stop = () => { queued.forEach(drafts.back); setQueued([]); void call("ask_stop"); };
+  const stop = () => { queued.forEach(drafts.back); setQueued([]); void call("ask_stop").then(turned, turned); };
   useEffect(() => { if (account) void call<Skill[]>("skills", { dir: account.dir }).then(setSkills, () => {}); }, [account?.id]); // eslint-disable-line
   /** Read files one after another; each shows as soon as it is in. */
   const gather = async (jobs: (() => Promise<Attached>)[]) => {
@@ -1048,7 +1060,7 @@ export function App() {
     { label: eyes.cutting ? "Stop looking inside" : "Look inside", icon: Icons.cut, shortcut: "X", onSelect: () => setEyes({ cutting: !eyes.cutting }) },
   ];
   live.current.menu = (i, x, y) => {
-    if (mode === "design" && tools.chosen) return setMenu({ x, y, items: tools.pieceItems(), label: "Piece" });
+    if (mode === "design" && !locked && tools.chosen && view.current?.onBit) return setMenu({ x, y, items: tools.pieceItems(), label: "Piece" });
     if (i >= 0 && mode === "design") {
       const list = sel.includes(i) ? sel : [i];
       if (!sel.includes(i)) setSel([i]);
@@ -1250,7 +1262,7 @@ export function App() {
       }
       if (e.altKey) return;
       if (k === "?") return go(() => setKeys(true));
-      if (k === "escape") { if (asm.drag) asm.setDrag(false); else if (picking) stressStore.pick(null); else if (eyes.measure) setEyes({ measure: false }); else if (eyes.by === "pick") setEyes({ by: null }); else if (mode !== "design" || !tools.escape()) setPart(-1); return; }
+      if (k === "escape") { if (view.current?.back()) return; if (asm.drag) asm.setDrag(false); else if (picking) stressStore.pick(null); else if (eyes.measure) setEyes({ measure: false }); else if (eyes.by === "pick") setEyes({ by: null }); else if (mode !== "design" || !tools.escape()) setPart(-1); return; }
       const v = view.current, solo: Record<string, () => void> = {
         ...(mode === "design" && model && !locked && { b: () => asm.setShop(!asm.shop) }),
         f: () => v?.fit(mode === "design" ? part : -1), 1: () => v?.view("front"), 2: () => v?.view("right"), 3: () => v?.view("top"), 4: () => v?.view("back"), 5: () => v?.view("left"), 6: () => v?.view("bottom"),
@@ -1515,7 +1527,7 @@ export function App() {
         <WorkBar work={proj} say={say} onSave={() => void attempt(() => proj.save({ as: true }))} />
         {versus && <CompareKey c={versus} unit={unit} onClose={endVersus} />}
         {cut !== null && !locked && <div className="float rolled" role="status"><i>{Icons.undo}</i><p><b>Rolled back.</b> {model?.extra.rolled ? `${model.extra.rolled.replace(/^Rolled back: t/, "T").replace(/ out of this model$/, " out")}${mode === "design" ? "" : ", here too"}.` : "The steps below the bar are left out."}</p><Button size="sm" variant="secondary" onClick={() => roll(null)}>Roll forward</Button></div>}
-        {working && poll && <LiveBar watching={companion.watching} onWatch={flat ? null : (on) => { companion.setWatch(on); if (on && mode !== "design") setMode("design"); }} poll={poll} name={live.current.name} items={poll.chat.work?.id === poll.chat.id ? items : []} onStop={stop} />}
+        {working && poll && <LiveBar meeting={companion.meeting} watching={companion.watching} onWatch={flat ? null : (on) => { companion.setWatch(on); if (on && mode !== "design") setMode("design"); }} poll={poll} name={live.current.name} items={poll.chat.work?.id === poll.chat.id ? items : []} onStop={stop} />}
         {mode === "design" && !sketchOn && <SuggestBar s={companion} chat={panels.showLeft} onChat={() => setPanels({ showLeft: true })} />}
         {mode === "print" && !making && layers > 0 && !locked && <LayerBar pieces={bed.solid} setPieces={bed.setSolid} layers={layers} layer={layer} height={view.current?.heights[layer - 1] ?? 0} each={each[layer - 1]} setLayer={(n) => { setLayerState(n); view.current?.setLayer(n); }} />}
         {mode === "design" && asm.play && <StepsBar asm={asm} locked={locked} onKeep={() => shape(ordered(shown, model?.parts.map((p) => p.name) ?? [], asm.play!.plan.steps), "Wrote down the building order")} />}

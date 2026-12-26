@@ -15,6 +15,7 @@ import { RIBBON } from "./ribbon.ts";
 import { RibbonBar } from "@/components/RibbonBar";
 import { Side } from "./Side";
 import { portBox, size, type Port } from "./sheet.ts";
+import { ease, glideFlat } from "@/lib/camera";
 import "./draft.css";
 
 const STATUS: [keyof Modes, string, string, string][] = [["grid", "Grid", "F7", "Show the grid"], ["snap", "Snap", "F9", "Jump to grid points"], ["ortho", "Ortho", "F8", "Right angles only"], ["polar", "Polar", "F10", "Hold to set angles"], ["osnap", "Osnap", "F3", "Catch ends, middles, centres and crossings"], ["track", "Track", "F11", "Line up with points you passed over"], ["dyn", "Input", "F12", "Show sizes at the pointer"]];
@@ -44,7 +45,7 @@ export function DraftView({ engine, ghost, dark, inset, side, onSave, onOpen, on
   const [text, setText] = useState(""), [picked, setPicked] = useState(0), [print, setPrint] = useState<Print | null>(null), [styles, setStyles] = useState(false), [making, setMaking] = useState(false), [titling, setTitling] = useState(false), [tall, setTall] = useState(false), [snaps, setSnaps] = useState<P | null>(null);
   const s = useRef({ view: { x: 0, y: 0, k: 4 } as View, back: [] as View[], views: new Map<number, View>(), tab: -1, raw: [0, 0] as P, px: [0, 0] as P, on: false, drag: null as Drag | null, grip: null as { x: number; y: number; moved: boolean } | null, hot: [] as { id: number; i: number }[], held: null as Port | null, area: false, hover: undefined as Ent | undefined, aim: null as ReturnType<Engine["aim"]> | null, frame: 0, fitted: false, history: [] as string[], past: -1, dark, inset, ghost, W: 0, H: 0,
     /** The board without anything that follows the pointer, and how long it took to draw. */
-    base: null as HTMLCanvasElement | null, key: "", at: { x: 0, y: 0, k: 1 } as View, rest: "", cost: 0, stirred: 0, later: 0, wheel: { at: 0, mouse: false }, middle: 0, pinch: 0 });
+    base: null as HTMLCanvasElement | null, key: "", at: { x: 0, y: 0, k: 1 } as View, rest: "", cost: 0, stirred: 0, later: 0, /** On the way to another view, until a hand takes it. */ glide: null as { from: View; to: View; at: number } | null, wheel: { at: 0, mouse: false }, middle: 0, pinch: 0 });
   const c = s.current; c.dark = dark; c.inset = inset; c.ghost = ghost;
   /** The drawing on show. */
   const E = () => c.ghost?.engine ?? engine;
@@ -55,15 +56,16 @@ export function DraftView({ engine, ghost, dark, inset, side, onSave, onOpen, on
   const world = (x: number, y: number): P => toWorld(eye(), [x, y]), screen = (p: P): P => toScreen(eye(), p), onSheet = () => !c.ghost && engine.tab >= 0;
   /** A grid step that stays readable: 1, 2 or 5 of something. */
   const step = () => { const w = 14 / c.view.k, t = 10 ** Math.floor(Math.log10(w)); return [1, 2, 5, 10].map((n) => n * t).find((n) => n >= w)!; };
-  const look = (v: View) => { c.view = { ...v, k: Math.min(5e4, Math.max(1e-5, v.k)) }; c.stirred = performance.now(); paint(); };
+  const look = (v: View) => { c.glide = null; c.view = { ...v, k: Math.min(5e4, Math.max(1e-5, v.k)) }; c.stirred = performance.now(); paint(); };
   /** The board follows the engine to another sheet, and finds its old view again. */
-  const sync = () => { const t = engine.tab; if (t === c.tab) return; c.views.set(c.tab, c.view); c.tab = t; const v = c.views.get(t); if (v) c.view = v; else fit(); };
-  const fit = (box?: G.Box) => {
+  const sync = () => { const t = engine.tab; if (t === c.tab) return; c.views.set(c.tab, c.view); c.tab = t; const v = c.views.get(t); c.glide = null; if (v) c.view = v; else fit(undefined, true); };
+  const go = (v: View) => { if (matchMedia("(prefers-reduced-motion: reduce)").matches) return look(v); c.glide = { from: c.view, to: v, at: performance.now() }; paint(); };
+  const fit = (box?: G.Box, now = false) => {
     if (c.tab !== engine.tab) { c.views.set(c.tab, c.view); c.tab = engine.tab; }
     const sheet = onSheet() ? engine.doc.sheets[engine.tab] : null, b = box ?? (sheet ? ([0, 0, ...size(sheet)] as G.Box) : (E().span(E().shown) ?? [-60, -40, 60, 40]));
     const top = 164, bottom = engine.doc.sheets.length || engine.doc.edit ? 190 : 150, w = Math.max(100, c.W - c.inset.left - c.inset.right - 60), h = Math.max(100, c.H - top - bottom), k = Math.min(w / Math.max(1e-3, b[2] - b[0]), h / Math.max(1e-3, b[3] - b[1])) * 0.94;
     c.back = [...c.back.slice(-20), c.view];
-    look({ k, x: (b[0] + b[2]) / 2 - (c.inset.left - c.inset.right) / 2 / k, y: (b[1] + b[3]) / 2 + (top - bottom) / 2 / k });
+    (now ? look : go)({ k, x: (b[0] + b[2]) / 2 - (c.inset.left - c.inset.right) / 2 / k, y: (b[1] + b[3]) / 2 + (top - bottom) / 2 / k });
   };
   const zoom = (f: number, x = (c.W + c.inset.left - c.inset.right) / 2, y = c.H / 2) => { const p = world(x, y), k = Math.min(5e4, Math.max(1e-5, c.view.k * f)); look({ k, x: p[0] - (x - c.W / 2) / k, y: p[1] + (y - c.H / 2) / k }); };
   const turn = (tab: number) => { engine.cancel(); engine.sel.clear(); engine.tab = tab; engine.port = -1; engine.changed(); };
@@ -92,6 +94,7 @@ export function DraftView({ engine, ghost, dark, inset, side, onSave, onOpen, on
   };
   const draw = () => {
     const el = canvas.current; if (!el || !c.W) return;
+    if (c.glide) { const k = (performance.now() - c.glide.at) / 220; c.view = glideFlat(c.glide.from, c.glide.to, ease(k)); c.stirred = performance.now(); if (k >= 1) c.glide = null; else paint(); if (c.on) { c.raw = world(...c.px); track(); } }
     const g = clear(el), { view } = c, accent = c.dark ? "#ff855f" : "#e4572e", blue = c.dark ? "#7ab0ff" : "#2468d8", v = eye();
     if (c.ghost) {
       if (engine.modes.grid) grid(g);
@@ -127,10 +130,12 @@ export function DraftView({ engine, ghost, dark, inset, side, onSave, onOpen, on
   // ---- The pointer ----
 
   const reach = () => 7 / c.view.k;
+  /** What a click means: the object there, or the next one behind it when that is chosen already. ⇧ lets go of a chosen one. */
+  const under = () => { const e = engine.at(c.raw, reach()), a = engine.ask; return e && engine.sel.has(e.id) && !engine.shifted && (!a || a.k === "select") ? engine.at(c.raw, reach(), engine.sel) ?? e : e; };
   const track = () => {
     const a = engine.ask, base = a?.base;
     c.aim = a && !onSheet() ? engine.aim(c.raw, 11 / c.view.k, step()) : null; if (onSheet()) engine.cursor = c.raw;
-    c.hover = !onSheet() && !c.area && !c.drag && (!a || a.k === "pick" || a.k === "select") ? engine.at(c.raw, reach()) : undefined;
+    c.hover = !onSheet() && !c.area && !c.drag && (!a || a.k === "pick" || a.k === "select") ? under() : undefined;
     const p = c.aim?.p ?? c.raw;
     if (coords.current) coords.current.textContent = `${engine.len(p[0], 2)}, ${engine.len(p[1], 2)}`;
     const t = tip.current; if (!t) return;
@@ -166,7 +171,7 @@ export function DraftView({ engine, ghost, dark, inset, side, onSave, onOpen, on
     if (c.area) { capture(e, { ...at, kind: "area", a: c.raw }); return; }
     if (a?.k === "point" || a?.k === "num") { setText(""); engine.click(c.aim?.p ?? c.raw); after(); return; }
     if (onSheet()) { hitPort(e, at); return; }
-    const hit = engine.at(c.raw, reach());
+    const hit = under();
     if (a?.k === "pick") { if (!hit && a.fence) capture(e, { ...at, kind: "fence", line: [c.raw], shift: e.shiftKey }); else { engine.click(c.raw, hit, e.shiftKey); track(); } return; }
     if (a && a.k !== "select") return;
     if (!a && grab(e.shiftKey)) { c.grip = c.hot.length && engine.ask ? at : null; track(); paint(); return; }
@@ -226,11 +231,11 @@ export function DraftView({ engine, ghost, dark, inset, side, onSave, onOpen, on
   const send = (raw: string) => { const t = raw.trim(); if (t) { c.history = [...c.history.filter((h) => h !== t), t].slice(-50); } c.past = -1; setText(""); setPicked(0); engine.type(raw); after(); };
   const run = (name: string) => { if (name === "MAKEDRAWING" && !engine.ask) { setText(""); setMaking(true); return; } setText(""); c.area = false; engine.start(name); input.current?.focus({ preventScroll: true }); };
   useLayoutEffect(() => {
-    const el = canvas.current!, resize = () => { const w = el.clientWidth, h = el.clientHeight, r = devicePixelRatio || 1; if (!w || !h) return; c.W = w; c.H = h; setWide(w); el.width = w * r; el.height = h * r; if (!c.fitted) { c.fitted = true; c.tab = engine.tab; fit(); c.back = []; } draw(); };
+    const el = canvas.current!, resize = () => { const w = el.clientWidth, h = el.clientHeight, r = devicePixelRatio || 1; if (!w || !h) return; c.W = w; c.H = h; setWide(w); el.width = w * r; el.height = h * r; if (!c.fitted) { c.fitted = true; c.tab = engine.tab; fit(undefined, true); c.back = []; } draw(); };
     const seen = new ResizeObserver(resize); seen.observe(el); resize();
     engine.shell = {
       store,
-      zoom: (how) => { if (how === "extents") fit(); else if (how === "previous") { const v = c.back.pop(); if (v) look(v); } else if (how === "in" || how === "out") zoom(how === "in" ? 1.6 : 1 / 1.6); else if (typeof how === "number") zoom(how); else if ("by" in how) look({ ...c.view, x: c.view.x - how.by[0], y: c.view.y - how.by[1] }); else fit(G.boxOf([how.a, how.b])); },
+      zoom: (how) => { if (how === "extents") fit(); else if (how === "previous") { const v = c.back.pop(); if (v) go(v); } else if (how === "in" || how === "out") zoom(how === "in" ? 1.6 : 1 / 1.6); else if (typeof how === "number") zoom(how); else if ("by" in how) look({ ...c.view, x: c.view.x - how.by[0], y: c.view.y - how.by[1] }); else fit(G.boxOf([how.a, how.b])); },
       action: (n) => { if (n === "PLOT") setPrint({ what: engine.tab >= 0 ? "sheet" : "all" }); if (n === "DIMSTYLE") setStyles(true); if (n === "DXFOUT") live.current.onSave(); if (n === "DXFIN") live.current.onOpen(); if (n === "NEW") live.current.onNew(); if (n === "FLATSHOT") live.current.onViews(); },
       // The 3D side works in millimetres.
       solid: (kind, ents, value, axis) => { const f = UNIT_MM[engine.doc.units.unit], m = G.spin([0, 0], 0, f); return f === 1 ? live.current.onSolid(kind, ents, value, axis) : live.current.onSolid(kind, ents.map((e) => ({ ...e, ...G.move(e, m) }) as Ent), kind === "extrude" ? value * f : value, axis && [G.mul(axis[0], f), G.mul(axis[1], f)]); },
@@ -248,7 +253,7 @@ export function DraftView({ engine, ghost, dark, inset, side, onSave, onOpen, on
   useEffect(() => {
     if (!ghost) return paint();
     const b = E().span(E().shown);
-    if (b) { const p = screen([b[0], b[3]]), q = screen([b[2], b[1]]); if (p[0] < c.inset.left || p[1] < 120 || q[0] > c.W - c.inset.right || q[1] > c.H - 130 || q[0] - p[0] < 160) fit(b); }
+    if (b && !c.glide) { const p = screen([b[0], b[3]]), q = screen([b[2], b[1]]); if (p[0] < c.inset.left || p[1] < 120 || q[0] > c.W - c.inset.right || q[1] > c.H - 130 || q[0] - p[0] < 160) fit(b); }
     paint();
   }, [ghost]); // eslint-disable-line
   useEffect(() => {

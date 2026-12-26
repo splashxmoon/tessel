@@ -145,6 +145,11 @@ struct State {
     closed: bool,
     line: String,
     row: usize,
+    /// Where each statement written so far ends, the one last begun, and since
+    /// when it is being built.
+    ends: Vec<usize>,
+    step: usize,
+    since: Option<Instant>,
     frame: Option<Arc<Frame>>,
 }
 /// The model in the making.
@@ -163,7 +168,7 @@ impl Live {
         let mut s = self.lock();
         // The closing fence can arrive in pieces; that is not another script.
         if !script.starts_with(s.script.trim_end_matches(['`', '\n', ';'])) {
-            (s.seen, s.busy) = (0, false);
+            (s.seen, s.busy, s.step, s.since) = (0, false, 0, None);
             s.todo.clear();
         }
         s.script = script.into();
@@ -171,6 +176,7 @@ impl Live {
         let from = s.seen;
         s.todo.extend(ends.iter().filter(|e| **e > from));
         s.seen = ends.last().copied().unwrap_or(s.seen).max(s.seen);
+        s.ends = ends;
         self.news.notify_all();
     }
     /// Begin a new script; what is on show stays until its first piece.
@@ -213,6 +219,17 @@ impl Live {
         (s.script.clone(), s.line.clone(), s.row)
     }
 
+    /// The step on show, how many are written so far, and how long the one
+    /// being built has taken. How many are still to come nobody knows.
+    pub fn progress(&self) -> (usize, usize, Duration) {
+        let s = self.lock();
+        (
+            s.step,
+            s.ends.len(),
+            s.since.map_or(Duration::ZERO, |t| t.elapsed()),
+        )
+    }
+
     /// Build each step in turn until closed. Runs on a thread of its own.
     pub fn run(&self, stop: &Arc<AtomicBool>) {
         loop {
@@ -229,6 +246,8 @@ impl Live {
                     }
                     if let Some(end) = s.todo.pop_front() {
                         s.busy = true;
+                        s.step = s.ends.partition_point(|e| *e <= end);
+                        s.since = Some(Instant::now());
                         let from = s.script[..end - 1].rfind([';', '}']).map_or(0, |i| i + 1);
                         let line = bare(&s.script[from..end])
                             .lines()
@@ -252,6 +271,7 @@ impl Live {
                 .ok()
                 .filter(|p| !p.0.is_empty());
             let mut s = self.lock();
+            s.since = None;
             // Something else may have been started meanwhile.
             let current = s.script.get(..end) == Some(script.as_str());
             if let (true, Some((parts, active))) = (current, shown) {
@@ -342,6 +362,9 @@ mod tests {
                 "{seen:?}"
             );
             assert_eq!(live.text().2, 9);
+            // All of it is on show, and nothing is being waited for.
+            let (step, steps, took) = live.progress();
+            assert_eq!((step, steps, took), (steps, 8, Duration::ZERO));
         });
     }
     #[test]

@@ -574,10 +574,11 @@ export class Engine {
     const b = this.span(d.ents) ?? [0, 0, 0, 0];
     return [`${d.ents.length} objects, from ${n([b[0], b[1]])} to ${n([b[2], b[3]])}.${unit} Layers: ${d.layers.map((l) => l.name).join(", ")}. Current layer: ${d.layer}.${sheets}`, ...d.ents.slice(0, limit).map((e) => `${NAMES_OF[e.t]} [${e.layer}] ${one(e)}`), ...(d.ents.length > limit ? [`and ${d.ents.length - limit} more`] : []), ...(this.model ? [GUIDE] : [])].join("\n");
   }
-  at(p: P, reach: number): Ent | undefined {
+  /** What is under a point, leaving out what `past` holds. */
+  at(p: P, reach: number, past?: Set<number>): Ent | undefined {
     let best: { e: Ent; d: number } | null = null; const want = this.ask?.want, spot: G.Box = [p[0], p[1], p[0], p[1]];
     for (const e of this.doc.ents) {
-      if (e.t !== "xline" && !G.boxHit(this.box(e), spot, reach)) continue;
+      if (past?.has(e.id) || (e.t !== "xline" && !G.boxHit(this.box(e), spot, reach))) continue;
       const deep = !!this.ask?.into && isView(e, this.doc.blocks); if (!this.visible(e) || (want && !want(e) && !deep)) continue;
       if (deep) { const x = this.within(e, p, want), q = x ? G.nearest(x.e, p).d : Infinity; if (q <= reach && (!best || q <= best.d)) best = { e, d: q }; continue; }
       let d = Infinity;

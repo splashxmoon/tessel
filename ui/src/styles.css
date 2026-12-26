@@ -395,6 +395,7 @@ li:hover .on-hover, li:focus-within .on-hover, .on-hover[aria-expanded="true"] {
 .live-bar > div { flex: 1; min-width: 0; }
 .live-bar b { font-weight: 600; display: block; }
 .live-bar code { display: block; background: none; padding: 0; color: var(--aui-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; animation: line var(--fast) ease-out; }
+.live-bar .live-meet { margin: var(--s-2) 0 0; color: var(--aui-muted); font-size: var(--t-2); line-height: 1.4; }
 .live-bar .bar { margin: var(--s-3) 0 var(--s-2); }
 .live-bar small, .live-bar time { color: var(--aui-muted); font-size: var(--t-2); font-variant-numeric: tabular-nums; white-space: nowrap; }
 @keyframes line { from { opacity: 0; transform: translateY(5px); } }
@@ -409,6 +410,8 @@ li:hover .on-hover, li:focus-within .on-hover, .on-hover[aria-expanded="true"] {
 .overlay .faint { opacity: 0.25; }
 .overlay .dim-end { fill: var(--aui-ink); }
 .overlay .measure { stroke: var(--accent); stroke-width: 2; }
+.overlay .guide { stroke: var(--accent); stroke-width: 1.5; stroke-dasharray: 5 4; }
+.overlay .about { fill: var(--accent); fill-opacity: 0.35; stroke: var(--accent); stroke-width: 1.5; }
 .overlay .spot { fill: var(--accent); stroke: #fff; stroke-width: 1.5; }
 .overlay .aim { fill: none; stroke: var(--accent); stroke-width: 2; }
 .overlay .aim[data-on="false"] { fill: var(--accent); stroke: none; }
@@ -422,7 +425,10 @@ li:hover .on-hover, li:focus-within .on-hover, .on-hover[aria-expanded="true"] {
 .agent-hand[hidden] { display: none; }
 .agent-hand p { margin: 0 0 0 var(--s-6); background: var(--accent); color: var(--on-accent); border-radius: 4px var(--r-2) var(--r-2) var(--r-2); padding: var(--s-2) var(--s-5); max-width: 300px; display: flex; gap: var(--s-4); align-items: baseline; white-space: nowrap; }
 .agent-hand b { font-weight: 650; }
-.agent-hand span { font: var(--t-1) var(--mono); overflow: hidden; text-overflow: ellipsis; }
+/* Its part is out of sight: the name waits at the side where it is. */
+.agent-hand[data-off="true"] > svg { visibility: hidden; }
+.agent-hand[data-off="true"] p { opacity: 0.85; }
+.agent-hand span { overflow: hidden; text-overflow: ellipsis; }
 .say { position: relative; }
 .say-tools { position: absolute; right: 0; bottom: -13px; display: flex; gap: 1px; opacity: 0; transition: opacity var(--fast); background: var(--aui-surface); border-radius: var(--r-2); box-shadow: var(--lift); z-index: 1; }
 .say:hover .say-tools, .say:focus-within .say-tools { opacity: 1; }

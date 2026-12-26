@@ -1,4 +1,5 @@
 import type { Vec3 } from "./api";
+import { pin } from "./camera.ts";
 
 export type Project = (p: Vec3) => [number, number];
 const NS = "http://www.w3.org/2000/svg";
@@ -28,10 +29,15 @@ export class Overlay {
   /** Names of planes and axes, and a line between the closest points of two picks. */
   tags: { p: Vec3; text: string }[] = [];
   gap: [Vec3, Vec3] | null = null;
+  /** The line to what a drag has caught on, and the point the view is turning about. */
+  guide: [Vec3, Vec3] | null = null;
+  about: Vec3 | null = null;
+  /** Until then the agent's pointer glides to where it goes next; after that it stays with the model. */
+  private going = 0;
   /** The box being dragged; one from the right takes all it touches. */
   rect: { x0: number; y0: number; x1: number; y1: number; touch: boolean } | null = null;
 
-  constructor(host: HTMLElement, private pick: (from: Vec3) => void, spin: (dx: number, dy: number) => void = () => {}) {
+  constructor(host: HTMLElement, private pick: (from: Vec3) => void, spin: (dx: number, dy: number, first: boolean) => void = () => {}) {
     this.svg.setAttribute("class", "overlay");
     this.hand.className = "agent-hand";
     this.hand.hidden = true;
@@ -47,8 +53,8 @@ export class Overlay {
       let x = e.clientX, y = e.clientY, moved = false;
       const move = (m: PointerEvent) => {
         if (!moved && Math.hypot(m.clientX - e.clientX, m.clientY - e.clientY) < 4) return;
+        spin(m.clientX - x, m.clientY - y, !moved);
         moved = true;
-        spin(m.clientX - x, m.clientY - y);
         x = m.clientX; y = m.clientY;
       };
       const up = () => { removeEventListener("pointermove", move, true); removeEventListener("pointerup", up, true); if (!moved) this.pick(a.split(",").map(Number) as Vec3); };
@@ -60,6 +66,7 @@ export class Overlay {
 
   /** Where the agent is working and what it is doing; null hides it. */
   point(p: { at: Vec3; name: string; text: string } | null) {
+    if (p && (!this.at || p.at.some((v, i) => Math.abs(v - this.at![i]) > 1e-3))) this.going = this.at ? performance.now() + 260 : 0;
     this.hand.hidden = !p;
     this.at = p?.at ?? null;
     if (!p) return;
@@ -95,6 +102,8 @@ export class Overlay {
     }
     for (const t of this.tags) { const p = to(t.p); label(p[0], p[1], t.text.replace(/[<&>]/g, ""), "tag-ref"); }
     if (this.gap) { const [p, q] = this.gap.map(to); line(p, q, "measure"); for (const e of [p, q]) out.push(`<circle class="spot" cx="${e[0].toFixed(1)}" cy="${e[1].toFixed(1)}" r="3.5"/>`); }
+    if (this.guide) { const [p, q] = this.guide.map(to); line(p, q, "guide"); for (const e of [p, q]) out.push(`<circle class="spot" cx="${e[0].toFixed(1)}" cy="${e[1].toFixed(1)}" r="3"/>`); }
+    if (this.about) { const p = to(this.about); out.push(`<circle class="about" cx="${p[0].toFixed(1)}" cy="${p[1].toFixed(1)}" r="4"/>`); }
     if (this.rect) { const r = this.rect; out.push(`<rect class="box-pick" data-touch="${r.touch}" x="${Math.min(r.x0, r.x1)}" y="${Math.min(r.y0, r.y1)}" width="${Math.abs(r.x1 - r.x0)}" height="${Math.abs(r.y1 - r.y0)}"/>`); }
     const pts = this.points.map(to);
     const next = this.aim && to(this.aim.p);
@@ -136,6 +145,11 @@ export class Overlay {
     // Unchanged while only the air moves: leave the page's layout alone.
     const html = out.join("");
     if (html !== this.drawn) { this.drawn = html; this.svg.innerHTML = html; }
-    if (this.at) { const p = to(this.at); this.hand.style.transform = `translate(${p[0].toFixed(1)}px, ${p[1].toFixed(1)}px)`; }
+    if (!this.at) return;
+    // Always in sight: when its part is not, it waits at the side where the part is.
+    const w = this.hand.offsetWidth, p = pin(to(this.at), { x0: left + 12, y0: 130, x1: Math.max(left + 40, right - w - 12), y1: bottom - 150 });
+    this.hand.dataset.off = String(p.off);
+    this.hand.style.transition = performance.now() < this.going ? "" : "none";
+    this.hand.style.transform = `translate(${p.at[0].toFixed(1)}px, ${p.at[1].toFixed(1)}px)`;
   }
 }

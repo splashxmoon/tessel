@@ -6,6 +6,7 @@ import { SegmentedControl } from "@/components/ui/segmented-control";
 import { Tooltip } from "@/components/ui/tooltip";
 import type { ChatItem, Poll, Reference, Vec3 } from "@/lib/api";
 import { keyOf } from "@/lib/keys";
+import { stepWords, waited } from "@/lib/living";
 import { length } from "@/lib/overlay";
 import type { Axis, Look, Paint, Unit } from "@/lib/viewport";
 import { Icons } from "./icons";
@@ -113,19 +114,20 @@ export function LayerBar({ layers, layer, height, each, setLayer, pieces, setPie
 
 const clock = (s: number) => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, "0")}`;
 /** What the agent is doing this moment, over the model it is doing it to. */
-export function LiveBar({ poll, name, items, onStop, watching, onWatch }: { /** The agent's model grows in place of the person's. */ watching: boolean; onWatch: ((on: boolean) => void) | null; poll: Poll; name: string; items: ChatItem[]; onStop: () => void }) {
+export function LiveBar({ poll, name, items, onStop, watching, onWatch, meeting }: { /** How the person's own changes and the agent's come together. */ meeting: string | null; /** The agent's model grows in place of the person's. */ watching: boolean; onWatch: ((on: boolean) => void) | null; poll: Poll; name: string; items: ChatItem[]; onStop: () => void }) {
   const [began] = useState(Date.now), [, tick] = useState(0);
   useEffect(() => { const t = setInterval(() => tick((n) => n + 1), 1000); return () => clearInterval(t); }, []);
   const c = poll.chat, step = items.findLast((i) => i.kind === "step" && i.state === "running");
   const busy = atWork(poll.sims);
   const test = poll.flow.running ? { what: "Running the wind tunnel", at: poll.flow.progress } : poll.stress.running ? { what: "Checking the stress", at: poll.stress.progress } : busy ? { what: SIMS[busy].what, at: poll.sims[busy].progress } : null, drawing = c.kind === "draft";
-  const what = test ? test.what : c.live ? "Building" : drawing ? "Drawing" : step ? step.name! : c.status || "Working";
+  const what = test ? test.what : c.live ? stepWords(c.live.line) : drawing ? "Drawing" : step ? step.name! : c.status || "Working";
   const line = test ? `${Math.round(test.at * 100)}%` : c.live ? c.live.line : drawing ? c.sketching.trimEnd().split("\n").at(-1) : step?.summary;
+  const long = c.live ? waited(c.live.took) : null;
   return (
     <div className="float live-bar" role="status">
       <span className="live-dot" />
-      <div><b>{name} · {what}</b>{line && (test ? <div className="bar"><i style={{ width: line }} /></div> : <code key={line}>{line}</code>)}</div>
-      {c.live && c.live.row > 0 && <small>line {c.live.row}</small>}
+      <div><b>{name} · {what}</b>{line && (test ? <div className="bar"><i style={{ width: line }} /></div> : <code key={line}>{line}</code>)}{meeting && <p className="live-meet">{meeting}</p>}</div>
+      {c.live && !test && c.live.steps > 0 && <small title="How many of the steps written so far are on show">{long ? `${long} on ` : ""}step {c.live.step}{c.live.step < c.live.steps ? ` of ${c.live.steps}` : ""}</small>}
       <time>{clock((Date.now() - began) / 1000)}</time>
       {onWatch && <button className="link live-watch" onClick={() => onWatch(!watching)}>{watching ? "Back to my model" : "Watch it build"}</button>}
       <IconButton icon={Icons.stop} label="Stop the agent" size="sm" onClick={onStop} />

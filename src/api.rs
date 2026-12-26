@@ -1987,7 +1987,9 @@ fn live_json(live: &Live) -> Value {
         .frame()
         .filter(|f| !f.parts.is_empty())
         .map_or(0, |f| f.rev);
-    json!({"script": script, "line": line, "row": row, "rev": rev})
+    let (step, steps, took) = live.progress();
+    json!({"script": script, "line": line, "row": row, "rev": rev,
+        "step": step, "steps": steps, "took": took.as_millis() as u64})
 }
 
 fn model_json(m: &Model) -> Value {

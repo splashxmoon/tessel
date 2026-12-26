@@ -3,6 +3,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { bin, call, keep as store, recall, type Poll } from "./api";
 import type { Compared } from "./differ";
 import { arrives, belongs, chosen, follow, kept, NOTHING, read, same, taking, type Offer, type Picked, type Reading } from "./suggest";
+import { meet } from "./living";
 import type { Viewport } from "./viewport";
 
 /** Yours alone, yours with the changes drawn on it, or as it would be. */
@@ -56,8 +57,10 @@ export function useCompanion(h: Host) {
 
   /** This turn: the version that went in last, and whether something of the person's stood in the way. */
   const turn = useRef<{ last: string | null; clashed: boolean; next: Open | null; done: number}>({ last: null, clashed: false, next: null, done: 0 });
+  /** The model as it was when the agent was asked, with what the agent has put in since: anything else in it is the person's own. */
+  const [began, setBegan] = useState<{ doc: string; script: string } | null>(null);
   const running = !!c?.running, came = c?.rev ?? 0, seen = useRef(0);
-  const begin = () => { turn.current = { last: null, clashed: false, next: null, done: 0 }; setWatch(null); };
+  const begin = () => { turn.current = { last: null, clashed: false, next: null, done: 0 }; setWatch(null); setBegan({ doc: host.current.doc, script: host.current.script }); };
   useEffect(() => {
     if (!came || !c || c.level !== "do" || came === seen.current) return;
     seen.current = came;
@@ -82,9 +85,11 @@ export function useCompanion(h: Host) {
     t.last = o.script; t.next = null; t.done = o.rev;
     setHolding(false);
     if (same(r.src, now.script)) return;
+    // It takes the place of the person's model under their eyes, so it says what is new in it.
+    now.view?.announce();
     now.put(r.src, `${now.name}: ${o.asked || "a new version"}`, read(o.base, now.script, o.script).fresh, (ok) => {
       // It did not build on what the person has: it is offered instead, and the next version brings all of it again.
-      if (!ok) { t.clashed = true; t.last = before; }
+      if (!ok) { t.clashed = true; t.last = before; } else setBegan((b) => b && { ...b, script: b.script === now.script ? r.src : o.script });
     });
   }); // Looked at with every poll, so that it goes in as soon as the person's hands are free.
 
@@ -122,7 +127,7 @@ export function useCompanion(h: Host) {
   const peeking = some && shown === "theirs" && h.design && h.cut === null && !problem;
   useEffect(() => {
     if (!peeking) return;
-    host.current.trial(src, (e) => { if (e) setProblem(e); });
+    host.current.trial(src, (e) => { if (e) setProblem(e); else if (host.current.view) host.current.view.looking = true; });
     return () => host.current.restore();
   }, [peeking, src, h.rev]);
 
@@ -130,6 +135,7 @@ export function useCompanion(h: Host) {
     if (!offer || !reading || !ready || bad) return;
     const note = kept(reading, picked);
     h.view?.showDiff(null, null);
+    h.view?.announce();
     h.put(src, `${h.name}: ${offer.asked || "a suggestion"}`, fresh);
     settle(offer, { state: "kept", skip: picked.skip, script: src, note });
   };
@@ -138,6 +144,8 @@ export function useCompanion(h: Host) {
   /** Opened as a model of its own: it is decided on. */
   const opened = () => { if (offer) settle(offer, { state: "kept", script: offer.script, note: "Opened the suggestion as its own model." }); };
   const pick = (p: Partial<Picked>) => setPicked((o) => ({ ...o, ...p }));
+
+  const level = c?.level ?? "", meeting = useMemo(() => (running ? meet(began, { doc: h.doc, script: h.script }, level, h.name, offer) : null), [running, began, h.doc, h.script, level, h.name, offer]);
 
   // ---- Hints: what the checks see by themselves ----
 
@@ -156,10 +164,12 @@ export function useCompanion(h: Host) {
   return {
     offer, reading, picked, pick, active, here, ready: ready && !bad, problem, bad, taken, keeping, holding, working, fresh, some,
     diff: ready ? diff!.c : null, sight: shown, setSight, peeking,
-    /** Kept or dropped before, and not all of it is in the model. */
-    aside: !!offer && offer.state !== "open" && here && left.length > 0,
+    /** Kept or dropped before, and not all of it is in the model. What went in by itself went in whole: what differs since is the person's own doing. */
+    aside: !!offer && offer.state !== "open" && here && left.length > 0 && !(offer.level === "do" && offer.state === "kept" && !offer.skip.length),
     keep, drop, again, opened, begin,
     watching, setWatch,
+    /** Both are at work on the model: how the two will come together. */
+    meeting,
     hints: open.slice(0, 3), hidden: off.length,
     mute: (x: Hint, kind: boolean) => quiet([...off, kind ? `kind:${x.kind}` : `${h.doc}|${x.key}`]), unmute: () => quiet([]),
   };

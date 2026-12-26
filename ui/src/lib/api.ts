@@ -169,7 +169,7 @@ export type Poll = {
     /** The answer being written, the kind of block it is in, and a drawing's commands so far. */
     typing: string; kind: "" | "rhai" | "draft" | "flow" | "stress" | "goals" | SimId; sketching: string;
     /** The model being written: its text, the step on show, and the number of the picture of it. */
-    live: { script: string; line: string; row: number; rev: number } | null };
+    live: { script: string; line: string; row: number; rev: number; /** Which of the steps written so far is on show, and the ms the one being built has taken. */ step: number; steps: number; took: number } | null };
   printer: PrinterState;
   explore: ExplorePoll;
 };
